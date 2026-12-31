@@ -1,10 +1,10 @@
 # 0.3.0 验收记录
 
-验收时间为 2026-12-31。运行环境是 Windows x64、DeepSeek Harness Desktop 0.4.0-rc.2、Node 26.13.1、DSH Web 0.4.0-rc.1、iCode 0.42.0、Chrome 158.0.8127.108。
+当前有效基线与复验口径（2027-01-01 Round 3，产品 `0ff57d5`）：Windows x64、DeepSeek Harness Desktop/Web 0.4.0-rc.2、iCode-TUI 0.43.0、受支持 Node `^24.22.3 || >=26.13.1`、真实 Chrome + Playwright-core 1.66.1。官方 Node 24.22.3 完成受支持 Node `full` **13/13 PASS**（`npm test` 79/79、TUI、Web 23/23、真实 Windows Desktop PASS）；官方 Node 26.13.1 仅历史严格 offline 已证（本轮未重跑），**原生 `full` 尚未运行（待 t23）**；系统 Node 24.12.0 仅诊断、不受支持；远端托管 offline 四 job 已绿，自托管 native job skipped。**Round 3 总体结论仍为 FAIL（Wave 1 未闭合）**：8 项 P0 与 15 项 Wave 1 P1 仍是证据缺口（见 [Round 3 报告](compat/VERIFICATION-WAVE1-ROUND3.md)），不得称“完美兼容/全部已验证”。旧文档的 2026-12-31、DSH Web 0.4.0-rc.1、Node 26.13.1、iCode 0.42.0、Chrome 158 为历史口径，不作为当前已验证证据。
 
 ## 验收范围
 
-- `npm test` 共 71 项，`npm run test:browser` 共 23 组。桌面端另跑 `npm run test:desktop`，原生 iCode 对照运行 `npm run test:tui`。发布包复验结果记录在 `dist/dsh-icode-0.3.0.tests.md`。
+- `npm test` 当前共 **79 项**（Round 3 官方 Node 24.22.3 实测 **79/79**；旧 71 项/69 项为历史或旧文档口径）。`npm run test:browser` 共 23 组（Round 3 真实 Chrome + bundled DSH Web **23/23**）。桌面端 `npm run test:desktop` 在真实 Windows Desktop 0.4.0-rc.2 全场景 PASS，原生 iCode 对照 `npm run test:tui` PASS；`node scripts/ci/verify.mjs --suite full --require-supported-node` 在 Node 24.22.3 上 13/13 PASS、0 FAIL、0 SKIP。Node 26.13.1 原生 full 尚未运行、远端 native job skipped；上述分项通过不等于 Wave 1 总门禁通过（仍有 8 项 P0/15 项 P1 证据缺口）。发布包复验与打包校验记录见 [Round 3 报告](compat/VERIFICATION-WAVE1-ROUND3.md) 与 [CI 文档](compat/CI.md)；当前 `npm run package` 只生成 ZIP、TGZ 与 SHA-256，`dist/` 不包含历史 `dsh-icode-0.3.0.tests.md`。
 - `npm run package` 生成 ZIP、npm TGZ 和 SHA-256，ZIP 文件列表和内容逐项校验通过。
 - 浏览器测试覆盖 DSH 原标签、iCode 标签、同一个 DSH 插件工具、审批、附件、图片、UTF-16 任务文件导入、文件引用、会话引用、工作流、终端交接和原生 CLI 续写。
 
@@ -71,15 +71,15 @@
 ## 功能范围
 
 - 28 条 iCode 主命令、5 个别名和 22 条扩展命令已注册到 DSH 输入框。
-- iCode 0.42.0 的设置面板按本机定义生成，验收配置包含 83 个可持久化字段。
+- iCode 0.43.0 的设置面板按本机定义生成，当前精确锁定 **85 个可持久化字段**（`tests/configuration.test.js` 精确键集合与浏览器字段集合一致；旧 0.42.0 的 83 项为历史口径）。
 - iCode 原生 `ChrysSessionHost`、状态存储、上下文压缩、审批、MCP、插件、技能、Hook、工作流和 RSI 管理由插件后端直接调用。
-- DSH 的全局独立工具可按会话、子 Agent 和工作流节点授权给 iCode。工具结果的文本、图片、文件和错误均有测试。
+- DSH 工具按会话、子 Agent 和工作流节点显式授权给 iCode。默认策略为 `host:'independent'` 且排除已知共享/会话状态族（含 `team_task_*`、`agent_teams_*`、`session_*`、`terminal_*`、`schedule_*`、插件管理、MCP、Skill 等），仅显式 `allow` 可授权共享/状态工具；Round 3 真机默认探针确认 `/tools`、runtime 与模型默认零 `dsh_*`，显式 allow 真机回归通过。文本/图片/文件/错误有测试，但真实 DSH each-ask/guard/hook 与真实 attachments/ToolFailure/offload 合同日志仍是未闭合证据缺口（见 Round 3），不写成全部已验证。
 - iCode 标签由原生 iCode 后端处理对话，避开 DSH Agent 框架和 iCode ACP。DSH 标签仍使用原有后端。Web 所有者连接向 DSH 插件发送请求，插件通过本机管道与 iCode 通信。
 
 ## 适配边界
 
 测试使用真实 DSH、iCode、Chrome 和本机回环模型，数据、工具及配置在测试目录内独立创建。文件夹选择和系统通知在浏览器接口处模拟。新终端和文件管理器测试在 Windows 系统调用前拦截，检查了真实 iCode 生成的恢复参数、工作目录和存档路径，没有弹出实际窗口。外部模型、远程 MCP 和付费 RSI 的实际可用性取决于本机配置，未逐个联机验证。
 
-本机 Windows 上 iCode 0.42.0 缺少可用的原生文件沙箱。测试覆盖了强制启用时拒绝启动和允许降级时发出提示。DSH 的账号、自动化及电脑操作留在原标签。使用说明中的 Web 界面限本机所有者窗口。
+本机 Windows 上 iCode 0.43.0 缺少可用的原生文件沙箱。测试覆盖了强制启用时拒绝启动和允许降级时发出提示。DSH 的账号、自动化及电脑操作留在原标签。使用说明中的 Web 界面限本机所有者窗口。
 
 具体操作和与终端的差异见 [入口核对表](ENTRY-AUDIT.md) 与 [功能核对表](COVERAGE.md)。启动方式见 [README](../README.md)。

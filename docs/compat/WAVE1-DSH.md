@@ -1,8 +1,18 @@
 # Wave 1A — DSH 生态与运行时硬化实现记录（t6）
 
+## 后续修订 / 最新状态（2027-01-01，晚于 t6 原始记录）
+
+> 本文件 §0–§4 保留为 t6（2026-12-31）的原始实现记录，不重写历史。后续修复与独立复验已改变其中多项状态；**当前事实以本顶部说明、[WAVE1-ICODE.md](WAVE1-ICODE.md) §6/§7、[VERIFICATION-WAVE1-ROUND3.md](VERIFICATION-WAVE1-ROUND3.md)（Round 3，产品 `0ff57d5`）及冻结合同/矩阵/路线为准**。下方“环境阻塞/未验证/仅 independent 默认暴露”等句子仅为 t6 当时状态，不得当作当前事实。
+>
+> - **工具默认策略已被 t20 修订（R3-F01，P1，已在 `0ff57d5` 关闭）**：真实 DSH 0.4.0-rc.2 元数据把共享 Team 任务板 `team_task_create/list/get/update` 也标为 `host:'independent'`，t6 的“仅 `independent` 默认暴露”因此会把这 4 个共享状态工具暴露给 iCode `/tools`、runtime 与模型（Round 3 独立 survey 确认真实元数据 `host:'independent'`）。**当前默认 = `host==='independent'` 且不属于已知共享/会话状态族**（前缀 `agent_teams_`、`team_task_`、`session_`、`terminal_`、`user_terminal_`、`remote_ssh_`、`mover_`、`subagent_`、`job_`、`ops_`、`schedule_`、`mcp__`、`skill_`，以及精确名 `enter_worktree`/`exit_worktree`、`list_agents`/`wait_agent`/`list_subagent_models`/`subagent_fork`、`read_image`、`ask_user_question`、`get_goal`/`create_goal`/`update_goal`、`web_search`/`web_fetch`、`bash`/`pwsh`、`write`/`edit`/`apply_patch`、`skill`、`present`、`plugin_manager`、`cordis_inspect`、`sidebar_open`、`cua_run_code`、`render_ui`/`validate_dsh_ui`/`write_visual_file` 等）；**显式 `allow` 是授权这些共享/状态工具的唯一路径**，`deny` 优先，`enabled:false`/unload/abort 不变。真实默认探针 `tests/compat/probe-real-default-tools.mjs`（受支持 Node 24.22.3 + 真实 DSH 0.4.0-rc.2 + iCode 0.43.0）输出 `REAL_DEFAULT_TOOLS_OK`：`items:[]`、`runtimeDshTools:[]`、`modelDshTools:[]`；显式 allow 真机 Web 回归通过；`tests/tools.test.js` 由 t6 的 6 项扩为 7 项。**残余**：未知第三方若自报 `independent` 且内部写共享状态仍可能绕过默认；87 个可见工具逐项 host/逐项 allow 尚未完备映射；真实 each-ask/guard/hook、真实 attachments/ToolFailure/offload 合同日志仍为 blocked 证据缺口（Round 3 R3-F03）。
+> - **最新独立复验（Round 3，2027-01-01，产品 `0ff57d5`）**：官方 Node 24.22.3 上 `node scripts/ci/verify.mjs --suite full --require-supported-node` **exit 0，13/13 PASS、warnings 0、skipped 0**（`npm test` 79/79、TUI 10.4s、真实 Web 23/23、真实 Desktop 0.4.0-rc.2 全场景 PASS）；官方 Node 26.13.1 为历史严格 offline 已证（本轮未重跑其 native full），**原生 `full` 尚未运行（待 t23）**；远端离线四 job 绿（run 52998693663），自托管 native job **skipped**、无成功日志。**Round 3 总体仍为 FAIL/未完全通过**：P0 26 为 18 pass / 0 fail / 8 blocked（`BASE-02/03/04/09`、`DSH-INT-07/25/32/33`）、Wave 1 必达 P1 56 为 41 pass / 0 fail / 15 blocked；R3-F01 已关闭，R3-F02..R3-F05 是证据缺口而非新的产品失败。**不得把本轮分项 PASS 写成“完美兼容/全部已验证”或“远端 native 通过”。**
+> - **后续独立复验纠正的旧句范围**：除上述工具默认策略外，下文 P1-03 传输拒绝/allowlist、P0-03 primitives loader/导出探测、P0-04 私有适配守卫、P0-05 CI、真实 iframe/PTY/Desktop 状态均已被 t18/t20/t21 改写或补证；当前状态以 WAVE1-ICODE.md、Round 3 报告与合同/矩阵/路线为准。
+
 日期：2026-12-31。基线：**最新版 DSH Desktop 0.4.0-rc.2 + iCode 0.43.0 + 受支持 Node `^24.22.3 || >=26.13.1`**。本轮不专门实现或验证 DSH 0.3.0-rc.1 / 0.4.0-rc.1 / iCode 0.42.0；保留由 `package.json engines.dsh` 解析出的 `supportedDshVersions` 列表与能力探测/适配层接口，方便未来扩展多代兼容而不把实现锁死到单一版本。
 
 验证口径：【代码/单元】=改动已落地且离线单测通过；【专项实测】=本机针对性执行并通过；【环境阻塞】=因本机系统 Node 24.12.0 不受支持、缺少 Playwright/兼容 npm CLI/真实 iframe 操作而未执行或未通过，未把 SKIP 当通过；【未验证】=需真实 Desktop/Web UI 或受支持 Node runner。
+
+> **阅读提示（历史标记）**：以下 §0–§4 为 t6 当时的实现记录；已被后续修复/复验改写的条目（尤其 §0 的 `src/tools.js` 默认策略、§1 的 P1-02/P1-03/P0-03/P0-04 状态与 §2–§3 的环境阻塞）不是当前状态。现行状态见顶部“后续修订 / 最新状态”、WAVE1-ICODE.md 与 Round 3 报告。
 
 ## 0. 本轮改动文件
 
@@ -13,7 +23,7 @@
 - `scripts/desktop.js`：Desktop 入口 Node 门禁；旧链接升级时先显式 `plugin remove dsh-icode` 再 `add`（避免 DSH “已安装同名包”拒绝）；错误提示保留。
 - `scripts/package.py`：内置 `required` 扩展到 `locale/*.json`、`icon.svg`、`cordis.patch.yml`、`README.md`、`docs/**/*`（含 compat）、`scripts/**/*`、`src/**/*`、`tests/**/*`（含 CI 文件），并显式要求 `docs/compat/contract.md|matrix.json|roadmap.md`；打包由内置校验直接发现缺项。
 - `src/index.js`：Host `inject` 仅保留传输必需 `webServer`、`connection`；`tools`/`attachments`/`clientModules` 经 `ctx.get` 可选获取；`pluginEvents/follow` 在 `clientModules.graphFor` 缺失/失败时返回最小合法 baseline 并记录诊断；`DshTools` 接收 logger。
-- `src/tools.js`：默认策略由名称正则改为 **`independent` 元数据分类**：仅 `definition.host === 'independent'` 默认暴露；`agent_teams_*`/`session_search*`/`terminal_*`/`bash`/`write`/`edit`/`apply_patch`/`cua_run_code`/`ops_*`/`remote_ssh_*`/`skill`/未知工具默认 0 泄漏；仅 `config.tools.allow` 显式授权才可见；`deny` 优先；`getAll` 冲突/Registry 不可用被捕获为 `status().problem` 并降级为空清单；`ToolFailure` 读取 `error.info.reason/message/info.code`；附件服务缺失或图片/文件块缺引用时明确失败而非静默丢字节；`status()` 给出模式/生效 allow/deny/摘要。
+- `src/tools.js`（**t6 历史记录；默认策略已被 t20/t21 修订，现行策略见顶部“后续修订 / 最新状态”，不得把本句当作现行事实**）：默认策略由名称正则改为 **`independent` 元数据分类**：仅 `definition.host === 'independent'` 默认暴露；`agent_teams_*`/`session_search*`/`terminal_*`/`bash`/`write`/`edit`/`apply_patch`/`cua_run_code`/`ops_*`/`remote_ssh_*`/`skill`/未知工具默认 0 泄漏；仅 `config.tools.allow` 显式授权才可见；`deny` 优先；`getAll` 冲突/Registry 不可用被捕获为 `status().problem` 并降级为空清单；`ToolFailure` 读取 `error.info.reason/message/info.code`；附件服务缺失或图片/文件块缺引用时明确失败而非静默丢字节；`status()` 给出模式/生效 allow/deny/摘要。
 - `src/worker.js`、`backend/main.py`、`src/views.js`：工具调用消息附带 `toolStatus`；后端在 `session/tools`、`icode/runtime`、`backend/info` 响应中回传 `bridge` 状态；`/tools` 面板显示生效规则/告警。
 - `src/client.js`：新增集中 `loadUi(require)` 适配器：受控 `try/catch` 加载 primitives，对 iCode 使用的每个控件/图标逐项探测；`Button/Tooltip/Menu/UserMessageBubble/writeClipboard` 与全部图标缺失时使用内置控件/备用 SVG，缺失清单进入可见诊断，slot 不抛 `slot item crashed`；`configForms` 形状检查；`forkSession`/`layout.panelInfo`/`uiWorkspace.selection`/会话投影/`entriesOfSlot`/`entries`/label 改写均加存在性/可扩展性/形状守卫与可见诊断；可选 Client 服务缺失时逐项报告；`panel.install*` 失败不崩。
 - `src/boot.js`：集成诊断数组与 `window.dshIcode.reportCapability/integration()`（去重、日志+诊断面板可见）；Desktop 传输地址形状异常时先记录诊断再抛可读错误；shortcuts registry/config 缺失或冻结时记录降级（原生快捷键与菜单可用）；iframe 传输对 DSH 原生外壳功能（pluginManager 除 listBundles、account、connectorAccounts、connectors、mcpManager、cuaAccess、deviceHub、schedule、automation）返回明确“请在 DSH 标签使用”错误并记录诊断，不再默认落入 iCode RPC worker。
@@ -23,6 +33,8 @@
 - 测试：`tests/client.test.js`（+2 项适配器/标记/诊断）、`tests/tools.test.js`（重写为元数据过滤/降级/附件失败/终端解析测试共 6 项）、`tests/launcher.test.js`（版本/CLI 诊断/Node 门禁，共 3 项）、`tests/fixture.js`（测试插件在 fixture 中显式 `tools.allow: [test_echo, test_media]`，真实生产默认仍保守）。
 
 ## 1. 路线项逐项结果（如实状态）
+
+> **§1 表说明（历史）**：表中“实施状态/仍需验证”为 t6 当时记录；其中 P1-02（默认工具策略与真机默认探针）、P0-02（Web/PTY）、P0-03、P0-04、P1-03、P1-04、P1-08 等在 t18/t20/t21 已被修复、补证或改写为 Round 3 的 pass/blocked 状态。当前以顶部说明、WAVE1-ICODE.md 与 Round 3 报告为准；下文原句仅作历史证据保留。
 
 | 路线/合同项 | 实施状态 | 本轮证据 | 仍需验证/剩余 |
 | --- | --- | --- | --- |

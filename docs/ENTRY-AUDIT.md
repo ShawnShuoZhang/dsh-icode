@@ -1,8 +1,8 @@
 # iCode 入口和操作核对
 
-2026-12-31 对照 iCode 0.42.0、DSH Web 0.4.0-rc.1、DSH Desktop 0.4.0-rc.2 和 dsh-icode 0.3.0。以下操作只在 iCode 标签开放。原生的 28 条主命令、5 个别名和 22 条扩展命令均可通过 DSH 输入框访问。技能、插件和快捷提示随工作目录、Agent 和配置变化。完整清单见[功能核对表](COVERAGE.md)。
+当前基线（2027-01-01）：iCode-TUI 0.43.0、DSH Web 0.4.0-rc.2（bundled CLI）、DSH Desktop 0.4.0-rc.2 和 dsh-icode 0.3.0，受支持 Node `^24.22.3 || >=26.13.1`（官方 Node 24.22.3 原生 `full` 已实测，Node 26.13.1 仅历史严格 offline 已证、原生 `full` 待 t23）。原 2026-12-31 记录中的 iCode 0.42.0 / DSH Web 0.4.0-rc.1 为历史口径，不作为当前支持或已验证证据。以下操作只在 iCode 标签开放。原生的 28 条主命令、5 个别名和 22 条扩展命令均可通过 DSH 输入框访问。技能、插件和快捷提示随工作目录、Agent 和配置变化。完整清单见[功能核对表](COVERAGE.md)。
 
-Windows [Desktop 实测](../tests/desktop.js)覆盖应用内的安装和卸载、原生标题栏和快捷键、双后端并发、工具审批、伙伴、工作区、右侧「开始」和重启恢复。其余详细场景在共享后端、Web 和 TUI 中核对。
+Windows [Desktop 实测](../tests/desktop.js)覆盖应用内的安装和卸载、原生标题栏和快捷键、双后端并发、工具审批、伙伴、工作区、右侧「开始」和重启恢复。其余详细场景在共享后端、Web 和 TUI 中核对。Round 3（产品 `0ff57d5`）在官方 Node 24.22.3 上 `full --require-supported-node` 13/13 PASS（`npm test` 79/79、TUI、Web 23/23、真实 Desktop PASS）；Node 26.13.1 原生 `full` 未跑（待 t23），远端 native job skipped；Wave 1 总门禁仍 FAIL（8 项 P0/15 项 P1 证据缺口，见 [Round 3 报告](compat/VERIFICATION-WAVE1-ROUND3.md)），不能写成全部已验证/完美兼容。
 
 ## 主界面
 
@@ -34,7 +34,7 @@ Windows [Desktop 实测](../tests/desktop.js)覆盖应用内的安装和卸载�
 | [后台任务](tasks.png)和[钩子](hooks.png) | 在「运行状态」或 `/tasks` 中查看命令输出和复制日志路径。后台命令和钩子列表分别隐藏或恢复已结束项，保留日志。 | `widgets/sidebar/tasks.py`、`widgets/sidebar/hooks.py`、`screens/dialogs/background_task.py` |
 | [普通编辑](editor.png)和[Vim 键位](editor-vim.png) | `Ctrl+O` 或 `/editor`，用下拉框或 F3 切换标准、Emacs、Vim。调用 iCode 原生编辑器处理命令。保存回草稿，发出前仍可检查。 | `screens/dialogs/editor.py`、`widgets/editor/` |
 
-表中 TUI 路径均相对 `chrys/app/tui/`。桌面窗口操作在测试中核对传给本机 API 的会话 ID、工作目录和存档目录，未实际弹出终端或文件管理器。
+表中 TUI 路径均相对 `chrys/app/tui/`。桌面窗口操作在测试中核对传给本机 API 的会话 ID、工作目录和存档目录；Desktop 内置 PTY 与目录选择已在真实 Desktop 场景覆盖，`openTerminal`/新终端窗口与文件管理器的真实系统弹出仍未作为当前已验收项。
 
 ## 与原版的交互差异
 

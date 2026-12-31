@@ -1,12 +1,12 @@
 # iCode 功能核对表
 
-适用版本为 dsh-icode 0.3.0、DSH Desktop 0.4.0-rc.2、DSH Web 0.4.0-rc.1、iCode 0.42.0。以下逐项对照 iCode 的 `MainSlashCommandRegistry`。在 iCode 标签可以直接输入命令。需要选择、填写参数、检查影响范围或确认的操作会打开放在 DSH 界面中的面板。
+当前适用基线为 dsh-icode 0.3.0、DSH Desktop 0.4.0-rc.2、DSH Web 0.4.0-rc.2（bundled CLI，真实 Chrome 实测）、iCode（iCode-TUI）0.43.0，受支持 Node 为 `^24.22.3 || >=26.13.1`（官方 Node 24.22.3 原生 `full` 已实测；Node 26.13.1 仅历史严格 offline 已证、原生 `full` 待 t23）。以下逐项对照 iCode 0.43.0 的 `MainSlashCommandRegistry`。在 iCode 标签可以直接输入命令。需要选择、填写参数、检查影响范围或确认的操作会打开放在 DSH 界面中的面板。旧文档中的 iCode 0.42.0、DSH Web 0.4.0-rc.1、Node 26.13.1 原生验收、69 项/83 字段为历史口径，不作为当前支持或已验证证据。
 
 新增操作、入口和终端交互差异见[入口核对表](ENTRY-AUDIT.md)。下表的覆盖范围以命令和主要路径为准。
 
 ## iCode TUI 一级界面对照
 
-用 iCode 0.42.0 的 Textual 应用打开空会话、完成两轮本地对话并逐项查看侧栏、底栏和设置。下表给出在 DSH 界面中的对应操作。左上角切换后端，iCode 扩展只在选中 iCode 时生效。
+用 iCode 0.43.0 的 Textual 应用打开空会话、完成两轮本地对话并逐项查看侧栏、底栏和设置。下表给出在 DSH 界面中的对应操作。左上角切换后端，iCode 扩展只在选中 iCode 时生效。
 
 | TUI | DSH Desktop / Web |
 | --- | --- |
@@ -51,7 +51,7 @@
 | `/reload` | 重新加载当前会话配置，更新模型、Agent、技能和快捷提示。 | admin、configuration、native |
 | `/runtime` | 查看运行中的 Agent、模型、原生与 DSH 工具、记忆、MCP、技能、扩展和 Hook。 | reports、admin |
 | `/usage` | 按日、周、小时、模型、配置、目录和调用来源分析用量，含日历周合计、趋势和缓存指标。 | reports、activity |
-| `/settings` | 按本机 iCode 可持久化设置生成表单。0.42.0 共 83 项，可搜索设置、查看来源、重置及保存。即时项更新活跃宿主。 | extended、support、configuration |
+| `/settings` | 按本机 iCode 可持久化设置生成表单。当前基线 iCode 0.43.0 实测 **85 个**可持久化字段（测试精确锁定 85 键集合；旧 0.42.0 的 83 项为历史口径），可搜索设置、查看来源、重置及保存。即时项更新活跃宿主。 | extended、support、configuration |
 | `/plugins` | 管理用户或工作目录范围的 iCode 插件，检查来源、预览变更、确认、配置、启停和移除。 | admin、configuration |
 | `/workflow` | 发现、源码检查、七阶段校验与报告、运行目录、预览、绑定、流程图、运行、回答、重试、取消、继续、历史、回退和导出。 | extended、review、workflow、handoff |
 | `/help` | DSH 中使用 iCode 的操作指南和快捷键。 | activity |
@@ -65,7 +65,7 @@
 | --- | --- |
 | `/retry`、`/inject`、`/steer` | 重试中断或失败任务，补充重试说明，插入、撤回和立即调整指令。后端测试覆盖队列、重试等待、跳过等待和停止。「运行状态」可跳过正在执行的休眠，`activity` 核对 iCode 回执。 |
 | `/tasks` | 查看进度、待办、工具参数和结果、子 Agent 调用树、暂停时的重试和中止、运行中命令转后台、输出和停止。可复制日志路径，分别隐藏或恢复已结束的命令和钩子。 |
-| `/tools` | DSH 工具按会话授权，主会话、子 Agent 和工作流可分别控制。验证了文本、图片、文件及真实 DSH 测试插件回执。 |
+| `/tools` | DSH 工具按会话授权，主会话、子 Agent 和工作流可分别控制。默认为 `host:'independent'` 且排除已知共享/会话状态族（含 `team_task_*`、`agent_teams_*`、`session_*`、`terminal_*`、`schedule_*`、MCP/Skill 等），仅显式 `allow` 可授权共享工具。Round 3 真机默认探针确认 `/tools`、runtime、模型默认零 `dsh_*`，显式 allow 真机回归通过；真实 each-ask/guard/hook、附件/ToolFailure 仍待补证，不写成全部已验证。 |
 | `/permission` | 兼容 DSH 底部权限选择器，选择自动或跳过审批时保留确认。 |
 | `/trajectory`、`/export`、`/logs` | 响应和计算关键路径、等待和耗时定位、只读浏览原始 `session.json`，导出 JSON、Perfetto、CSV 等，下载 iCode 会话 ZIP、复制 Markdown。 |
 | `/history`、`/editor` | 查找提示历史，用标准、Emacs 或 Vim 键位编辑草稿、导入任务文本、查找文字、移动和预览文件、图片及会话等引用。支持关闭提示历史。 |
@@ -84,7 +84,7 @@
 
 在解压后的插件目录运行以下测试。准备环境参见 [README](../README.md)。
 
-- `npm test` 运行 69 项测试，覆盖前端脚本、后端和工具。
+- `npm test` 运行 **79 项**测试（Round 3 在官方 Node 24.22.3 实测 **79/79**；历史口径 71 项与旧文档 69 项均不适用于当前基线），覆盖前端脚本、后端、工具与兼容证据。
 - `npm run test:tui` 使用本机 iCode 的 Textual 无窗口模式，核对聊天和工作流切换、侧栏各页、快捷键、斜杠菜单、设置分组和回复中的操作。
 - `npm run test:browser` 逐组启动真实 DSH Web、Chrome 和 iCode。`missing-icode` 单独模拟 iCode 不可用。可用 `npm run test:browser -- tabs layout entries activity` 复测主界面。
 - `npm run test:desktop` 在 Windows 正式应用内验证独立插件配置、双后端、原生按键、窗口操作、会话恢复、审批和侧栏。表中的其他测试组针对共享后端及 Web 客户端。平台差异见[桌面操作](DETAIL.md)。
@@ -93,7 +93,7 @@
 | --- | --- |
 | tabs | 会话顶部三个常用标签、运行事件筛选、底部两个摘要和三个详情弹窗、DSH 轨迹、五种轨迹下载、阅读时延后刷新、草稿和切换恢复、手机溢出菜单 |
 | icons | 检查 DSH 主题实际绘制的图标、悬停提示、复制反馈、选中引用、键盘追问、输入法、发送与停止，以及浅色和深色下的消息与按钮样式 |
-| layout、entries | 与 DSH 设置弹窗对照、83 个字段、桌面和手机布局、侧栏、草稿、菜单、快捷键、逐轮撤回和后端隔离 |
+| layout、entries | 与 DSH 设置弹窗对照、**85 个字段**（iCode 0.43.0 精确键集合）、桌面和手机布局、侧栏、草稿、菜单、快捷键、逐轮撤回和后端隔离 |
 | standard、installed、missing-icode | 双后端切换、工具审批、重启恢复、常驻安装和移除、缺少 iCode 时回到 DSH |
 | commands | 从 DSH 输入框逐个执行 55 个固定命令名，核对本地面板和操作，检查命令不会误作普通提示发送 |
 | side | 「开始」页入口、键盘打开、复用标签、右栏随会话及后端切换、草稿保留、手机侧边弹窗、会话信息、恢复自动标题及沙箱状态 |
@@ -109,5 +109,7 @@
 - [后端测试](../tests/) 与 [浏览器场景](../tests/run-web.js) 使用临时目录及本机回环模型。命令测试检查每条固定命令的名称与入口，功能用例检查主要执行路径。并非每个可选参数、主题组合和远端提供商均逐一运行。
 - 验收针对本机 DSH Desktop 和 Web 所有者窗口。DSH TUI 和远程访客不在本次范围内。账号、电脑操作与定时任务由 DSH 原标签提供。插件直接使用原生 iCode 后端，依赖 ACP 的外部 Agent 不在选择列表。
 - 浏览器端和 iCode 终端的界面各有外观和语言设置。iCode 终端专用的键位、字体渲染等设置由 iCode TUI 使用。通知测试验证到浏览器接口，真实系统弹窗和声音取决于浏览器权限及系统设置。
-- 本机 Windows 上 iCode 0.42.0 缺少可用的原生文件沙箱后端。已测试强制启用时拒绝启动和允许降级时给出提示。未验证其他系统的内核隔离。
+- 本机 Windows 上 iCode 0.43.0 缺少可用的原生文件沙箱后端。已测试强制启用时拒绝启动和允许降级时给出提示。未验证其他系统的内核隔离。
 - 尚未逐个连接外部模型、远程 MCP 或真实第三方插件服务，也未执行付费 RSI 优化。测试重现的是本机可控场景，不承诺第三方网络或版本组合的可用性。
+
+**当前验证状态（Round 3，2027-01-01，产品 `0ff57d5`）**：官方 Node 24.22.3 上受支持 Node `full --require-supported-node` 13/13 PASS（`npm test` 79/79、TUI、Web 23/23、真实 Windows Desktop PASS）；Node 26.13.1 仅历史严格 offline 已证、原生 `full` 待 t23；远端托管 offline 四 job 已绿，自托管 native job skipped。**Wave 1 总门禁仍 FAIL**：8 项 P0（`BASE-02/03/04/09`、`DSH-INT-07/25/32/33`）与 15 项 Wave 1 必达 P1 仍是证据缺口，见 [Round 3 报告](compat/VERIFICATION-WAVE1-ROUND3.md)。本表只列功能覆盖与验收位置，不表示每个可选参数、主题组合或旧版均已验证；“未来前向兼容原则”不是当前支持。

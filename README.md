@@ -46,7 +46,7 @@ npm start -- --port 0
 
 ### 环境与模型
 
-验证环境为 Windows x64、Desktop 0.4.0-rc.2、DSH Web 0.4.0-rc.1、Node 26.13.1、iCode 0.42.0。桌面版内置 Node 24.22.3。iCode 没有可用模型时，点左下角「更多」→「iCode 设置」→「新建模型」。两边各自读取原有模型配置。未找到 iCode 时 DSH 仍可使用。
+当前合同基线为 Windows x64、DSH Desktop/Web **0.4.0-rc.2**、iCode（iCode-TUI）**0.43.0**，Node 需满足 `^24.22.3 || >=26.13.1`。截至 2027-01-01 的独立 Round 3 复验（产品 `0ff57d5`，见 [Round 3 报告](docs/compat/VERIFICATION-WAVE1-ROUND3.md)）：官方 Node **24.22.3** 上 `full --require-supported-node` **13/13 PASS**（`npm test` 79/79、TUI、Web 23/23、真实 Windows Desktop PASS）；官方 Node 26.13.1 目前仅离线验证已通过（历史严格 offline），**原生 `full` 尚未运行（待 t23）**；系统 Node 24.12.0 低于门槛，只作诊断、不受支持；远端托管 offline 四 job 已绿，自托管 native job 仍 **skipped**、无成功日志。Round 3 总体结论仍为 **FAIL（Wave 1 未闭合）**：8 项 P0 与 15 项 Wave 1 P1 仍是证据缺口，**不得称“完美兼容/全部已验证”**。旧版 iCode 0.42.0、DSH 0.3.0-rc.1/0.4.0-rc.1 属历史或未来前向兼容边界，不是当前支持范围。桌面版内置 Node 24.22.3。iCode 没有可用模型时，点左下角「更多」→「iCode 设置」→「新建模型」。两边各自读取原有模型配置。未找到 iCode 时 DSH 仍可使用。
 
 Web 启动器会查找本地依赖、全局安装目录及匹配版本的 npx 缓存。两种客户端都会查找 uv 的 `icode-tui` 环境。可用 `DSH_ICODE_PYTHON` 指定 iCode 的 Python，或用 `DSH_ICODE_WORKDIR` 指定已有的默认工作目录。桌面版需在启动应用前设置。Web 示例见下。
 
@@ -101,7 +101,7 @@ npm start
 
 ![iCode 设置](docs/settings.png)
 
-[功能核对表](docs/COVERAGE.md) 列出 28 条原生主命令、5 个别名、22 条扩展命令及验收范围。`/settings` 按本机安装生成设置表单，测试版本有 83 个可持久化字段。[接入说明](docs/DETAIL.md) 介绍任务文件导入、数据归属和工具共享。[验收记录](docs/ACCEPTANCE.md) 给出测试结果和适用范围。
+[功能核对表](docs/COVERAGE.md) 列出 28 条原生主命令、5 个别名、22 条扩展命令及验收范围。`/settings` 按本机安装生成设置表单，当前基线 iCode 0.43.0 实测 **85 个**可持久化字段（测试精确锁定 85 键集合；旧 0.42.0 的 83 项为历史口径）。[接入说明](docs/DETAIL.md) 介绍任务文件导入、数据归属和工具共享。[验收记录](docs/ACCEPTANCE.md) 给出测试结果和适用范围。
 
 [入口核对与新增操作](docs/ENTRY-AUDIT.md) 说明各项功能放在哪里、怎样验证，以及与终端的交互差异。`F12` 的「查看 session.json」会在确认后加载完整原始存档，可能包含对话和工具输出。
 
@@ -112,7 +112,7 @@ npm start
 ![iCode 会话的 DSH 工具初始范围](docs/tools.png)
 
 - `/tools` 可按会话勾选主会话和子 Agent 的工具。主会话范围保存在本机，子 Agent 默认关闭，释放会话或重启后需重新选择。工作流的 Agent 节点和子 Agent 分别按次开启。
-- DSH 全局 `ctx.tools` 注册表中的独立工具可通过 iCode 调用。只存在于 DSH Agent 对象上的工具没有所需上下文。团队、会话、计划任务、插件管理等依赖 DSH 自身状态的工具默认排除。
+- DSH 全局 `ctx.tools` 注册表中的工具默认按 `host:'independent'` 元数据并结合已知共享/会话状态族排除：前缀 `agent_teams_`、`team_task_`、`session_`、`terminal_`、`user_terminal_`、`remote_ssh_`、`mover_`、`subagent_`、`job_`、`ops_`、`schedule_`、`mcp__`、`skill_`，以及精确名（`enter_worktree`/`exit_worktree`、`list_agents`/`wait_agent`/`list_subagent_models`/`subagent_fork`、`read_image`、`ask_user_question`、`get_goal`/`create_goal`/`update_goal`、`web_search`/`web_fetch`、`bash`/`pwsh`、`write`/`edit`/`apply_patch`、`skill`、`present`、`plugin_manager`、`cordis_inspect`、`sidebar_open`、`cua_run_code`、`render_ui`/`validate_dsh_ui`/`write_visual_file` 等）。只有显式 `allow` 才能授权这些共享/状态工具。只存在于 DSH Agent 对象上的工具没有所需上下文。Round 3 真机默认探针确认 `/tools`、runtime 与模型请求默认零 `dsh_*`（旧版“仅 `independent` 默认暴露”曾泄漏 `team_task_*`，已在 `0ff57d5` 修复）；显式 `allow` 真机回归通过。未知第三方若自报 `independent` 且内部写共享状态仍可能绕过默认；真实 DSH each-ask/guard/hook、附件/ToolFailure/offload 等证据仍待补，不把工具共享写成全部已验证。
 - 工具名称、描述、参数结构和模型可见的结果会送到选中的 iCode 模型。插件在 DSH 宿主内运行。涉及文件路径时应核对工作区并优先使用绝对路径。iCode 文件沙箱不约束 DSH 插件或手动终端。
 
 可以用 DSH 注册原名配置整个服务的允许和排除列表。将下面内容另存为 `tools.yml`，运行 `npm start -- --patch .\tools.yml`。
@@ -126,7 +126,7 @@ npm start
       deny: [my_build]
 ```
 
-省略 `allow` 时执行默认过滤，显式提供 `allow` 时以该列表为准，`deny` 始终优先。`allow: []` 或 `enabled: false` 关闭桥接。
+省略 `allow` 时执行默认过滤（`host:'independent'` 且排除已知共享/会话状态族），显式提供 `allow` 时以该列表为准（可授权共享/状态工具），`deny` 始终优先。`allow: []` 或 `enabled: false` 关闭桥接。
 
 ## 可选的常驻安装
 
@@ -146,5 +146,7 @@ npm run test:browser -- layout entries side reports editor support
 `npm test` 检查前端脚本并运行后端和工具测试。`test:tui` 启动本机原版 iCode 的无窗口终端界面，核对一级入口。`test:web` 运行一次 Chrome 主流程，`test:browser` 串行运行全部浏览器场景，也可传入测试组名称。浏览器测试需要 Playwright、Chromium 或 Chrome、Git、可用的 DSH 和 iCode。可以通过 `PLAYWRIGHT_MODULE`、`CHROME_PATH`、`ICODE_CLI` 指定路径。测试使用隔离的临时目录和只监听本机的回环模型。
 
 `npm run test:desktop` 使用 Playwright 启动真实 Windows Desktop，单独创建临时用户数据和插件配置。需要已安装的客户端或独立的官方应用目录，可用 `DSH_DESKTOP_EXE` 指定。测试经过桌面端的目录选择接口，在系统文件夹对话框处提供测试目录。详见[验收记录](docs/ACCEPTANCE.md)。
+
+当前验证状态（2027-01-01，Round 3 复验，产品 `0ff57d5`，详见 [Round 3 报告](docs/compat/VERIFICATION-WAVE1-ROUND3.md)）：受支持 Node 24.22.3 上 `node scripts/ci/verify.mjs --suite full --require-supported-node` 实跑 **13/13 PASS、0 FAIL、0 SKIP**，其中 `npm test` **79/79**、`test:tui`、`test:browser` **23/23**、`test:desktop` 真实 Windows Desktop 全场景通过；离线检查本轮在官方 Node 24.22.3 通过，Node 26.13.1 为历史严格 offline 已证（本轮未重跑其原生 full）；两次打包摘要一致。**尚未验证/未通过**：Node 26.13.1 原生 `full` 未运行（待 t23）；远端自托管 native job `skipped`（托管 offline 四 job 已绿）；旧版整进程加载、真实 each-ask/guard/hook、真实 attachments/ToolFailure/offload、逐 RPC/7 stub 穷尽、逐私有全局故障矩阵等仍是 Round 3 证据缺口（8 项 P0 blocked、15 项 Wave 1 P1 blocked）；Wave 1 总门禁结论仍为 **FAIL/未完全通过**。因此当前分项 PASS 只说明所列场景，不构成“完美兼容/全部已验证”；旧版“未来前向兼容原则”也不构成当前支持。
 
 本插件面向本机 Desktop 和 Web 所有者窗口。DSH 账号、自动化、电脑操作等继续在原标签使用。使用了两套程序的内部接口，升级后建议重新跑测试。
