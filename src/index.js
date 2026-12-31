@@ -20,10 +20,15 @@ const failure = message => ({code:'gateway/internal', message, details:{}})
 const accountLinks = {usageUrl:'https://platform.deepseek.com/usage', topUpUrl:'https://platform.deepseek.com/top_up'}
 // A stream frame error the real DSH Remote client can consume. These endpoints
 // have no truthful iCode data; never fabricate []/false as if they were real.
-const disabledStream = (endpoint, feature) => Object.assign(
-  new Error(`请在 DSH 标签使用 ${feature}（iCode 标签未提供 ${endpoint}；DSH 原标签不受影响）`),
+export const disabledStream = (endpoint, feature) => Object.assign(
+  new Error(`请在 DSH 标签使用${feature}（iCode 标签未提供 ${endpoint}；DSH 原标签不受影响）`),
   {stubUnavailable:true, code:'gateway/invocation-unavailable', details:{endpoint}},
 )
+// Stream namespaces owned by DSH's connector/MCP shell. iCode has no truthful
+// source for these; all other stream families keep their existing route.
+export const dshOnlyStreamFeature = endpoint =>
+  endpoint.startsWith('connectors/') ? '连接器/自定义服务器'
+    : endpoint.startsWith('mcpManager/') ? 'MCP 服务器管理' : null
 const isOwner = peer => peer?.principal?.kind === 'owner' && !peer.signal.aborted
 const limit = 24 * 1024 * 1024
 
@@ -123,6 +128,11 @@ function streams(ws, peer, worker, ctx, instanceId, terminals) {
         streams.set(streamId, terminals.stream(endpoint,payload?.args??{},sinks))
       } else if (endpoint === 'workspaceFiles/changes') {
         streams.set(streamId, watchFiles(ctx, worker, payload?.args ?? {}, sinks))
+      } else if (dshOnlyStreamFeature(endpoint)) {
+        // DSH-only connector/MCP server watches have no truthful iCode event
+        // source. Fail explicitly here, never by opening an iCode worker stream
+        // that would surface a generic gateway/internal "no event source" error.
+        throw disabledStream(endpoint, dshOnlyStreamFeature(endpoint))
       } else streams.set(streamId, worker.open(endpoint, payload?.args ?? {}, sinks))
     } catch (error) { sinks.fail(error) }
   })

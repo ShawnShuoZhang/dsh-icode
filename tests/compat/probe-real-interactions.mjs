@@ -70,7 +70,7 @@ async function openAuditPage(url) {
   const wsEvents = [], wsMap = new Map(), net = []
   cdp.on('Network.webSocketCreated', e => wsMap.set(e.requestId, e.url))
   cdp.on('Network.webSocketFrameSent', e => { if (!wsMap.get(e.requestId)?.includes('/icode/')) return; let d = null; try { d = JSON.parse(e.response.payloadData) } catch {}; wsEvents.push({kind: 'sent', type: d?.type, streamId: d?.streamId, endpoint: d?.endpoint}) })
-  cdp.on('Network.webSocketFrameReceived', e => { if (!wsMap.get(e.requestId)?.includes('/icode/')) return; let d = null; try { d = JSON.parse(e.response.payloadData) } catch {}; if (['item', 'error', 'end'].includes(d?.type)) wsEvents.push({kind: 'recv', type: d.type, streamId: d.streamId, error: d.error?.message?.slice(0, 180), code: d.error?.code}) })
+  cdp.on('Network.webSocketFrameReceived', e => { if (!wsMap.get(e.requestId)?.includes('/icode/')) return; let d = null; try { d = JSON.parse(e.response.payloadData) } catch {}; if (['item', 'error', 'end'].includes(d?.type)) wsEvents.push({kind: 'recv', type: d.type, streamId: d.streamId, error: d.error?.message?.slice(0, 180), code: d.error?.code, details: d.error?.details ?? null}) })
   page.on('request', r => {
     let frame = ''
     try { frame = r.frame()?.url() || '' } catch {}
@@ -137,7 +137,7 @@ function summarizeObservation(label, raw, ctx) {
       else if (destination === 'none' && /^请在 DSH 标签使用/.test(a.error || '')) kind = 'denied-explicit'
       else kind = 'unknown-error'
     } else kind = 'transport-error'
-    const entry = {input: a.input, path, destination, kind, status: a.status, rpcOk: a.rpcOk, code: a.code, error: a.error, valueBrief: a.valueBrief}
+    const entry = {input: a.input, path, destination, kind, status: a.status, rpcOk: a.rpcOk, code: a.code, error: a.error, details: a.details ?? null, valueBrief: a.valueBrief}
     obs.attempts.push(entry)
     audit.stats.attempts++
     if (kind === 'native-success') audit.stats.nativeSuccess++
@@ -161,7 +161,7 @@ function summarizeObservation(label, raw, ctx) {
     if (e.type === 'item') { obs.wsItems++; audit.stats.wsItems++; continue }
     if (e.type === 'error') {
       const endpoint = ctx.wsStreams.get(e.streamId) || '<unknown>'
-      const err = {endpoint, code: e.code, error: e.error}
+      const err = {endpoint, code: e.code, error: e.error, details: e.details ?? null}
       obs.wsErrors.push(err)
       if (e.code === 'gateway/invocation-unavailable' && /请在 DSH 标签使用/.test(e.error || '')) audit.stats.wsDisabledExplicit++
       else if (/iCode 未提供此事件源/.test(e.error || '')) { audit.stats.wsWorkerError++; audit.violations.push({type: 'ws-worker-error', case: ctx.caseId, step: label, ...err}) }
@@ -236,19 +236,38 @@ const scenarios = [
     assert.ok(r.final.selected.includes('深色'), 'theme dark should be selected in native settings UI')
     assert.match(r.final.text, /15 px/, 'font-size native mutate should show 15 px')
     assert.ok(r.attempts.some(a => a.input === 'api/settings/mutate' && a.destination === 'native' && a.kind === 'native-success'))
-    assert.ok(r.attempts.filter(a => a.input === 'api/settings/mutate' && a.destination === 'worker' && a.kind === 'worker-error').length === 2)
+    const toggles = r.attempts.filter(a => a.input === 'api/settings/mutate' && a.kind === 'denied-explicit')
+    assert.equal(toggles.length, 2, 'both unsupported UI settings/mutate toggles must be explicit denied, never worker errors')
+    for (const a of toggles) {
+      assert.equal(a.destination, 'none')
+      assert.equal(a.rpcOk, false)
+      assert.equal(a.code, 'gateway/invocation-unavailable')
+      assert.deepEqual(a.details, {endpoint:'settings/mutate'})
+      assert.ok(a.error.startsWith('请在 DSH 标签使用DSH 设置'), a.error)
+      assert.ok(a.error.includes('settings/mutate'), a.error)
+    }
+    assert.equal(r.attempts.filter(a => a.kind === 'worker-error').length, 0)
     assert.match(r.final.text, /保存失败，请重试/, 'unsupported settings UI masks backend error generically')
-    return {nativeThemeAndFont: true, selected: r.final.selected, fontVisible: /15 px/, unsupportedToggleUI: '保存失败，请重试', workerErrors: r.attempts.filter(a => a.kind === 'worker-error').map(a => [a.path, a.error])}
+    assert.ok(r.final.dialogs.some(([role, t]) => role === 'alert' && t.includes('请在 DSH 标签使用DSH 设置') && t.includes('settings/mutate')),
+      'iCode visible notice must surface DSH-tab guidance when DSH settings UI masks the error: ' + JSON.stringify(r.final.dialogs))
+    return {nativeThemeAndFont: true, selected: r.final.selected, fontVisible: /15 px/, unsupportedToggleUI: '保存失败，请重试', explicitDenied: toggles.map(a => [a.path, a.kind, a.code, a.details]), visibleNotice: '请在 DSH 标签使用DSH 设置（iCode 标签未提供 settings/mutate…）'}
   }},
   {id: 'settings-agent-default-update', steps: openSettings().concat([
     {click: {text: 'Agent 预设'}, wait: 900},
     {click: {aria: '设为新任务默认: Q&A Agent'}, wait: 1100},
   ]), check(r) {
-    const e = r.attempts.find(a => a.input === 'api/settings/update' && a.kind === 'worker-error')
-    assert.ok(e, 'settings/update should expose the unsupported route result')
-    assert.match(r.final.text, /此功能需要切换至 DSH：settings\/update/)
-    assert.ok(r.final.dialogs.some(([, t]) => t.includes('此功能需要切换至 DSH：settings/update')))
-    return {workerError: e.error, uiAlertShown: true, presetStillDefaultCode: r.final.text.includes('新任务默认 Code')}
+    const e = r.attempts.find(a => a.input === 'api/settings/update' && a.kind === 'denied-explicit')
+    assert.ok(e, 'settings/update should be explicit denied without worker call')
+    assert.equal(e.destination, 'none')
+    assert.equal(e.rpcOk, false)
+    assert.equal(e.code, 'gateway/invocation-unavailable')
+    assert.deepEqual(e.details, {endpoint:'settings/update'})
+    assert.ok(e.error.startsWith('请在 DSH 标签使用DSH 设置'), e.error)
+    assert.ok(e.error.includes('settings/update'), e.error)
+    assert.equal(r.attempts.filter(a => a.kind === 'worker-error').length, 0)
+    assert.match(r.final.text, /请在 DSH 标签使用DSH 设置/)
+    assert.ok(r.final.dialogs.some(([role, t]) => role === 'alert' && t.includes('请在 DSH 标签使用DSH 设置') && t.includes('settings/update')), 'DSH alert must display the explicit gateway message: ' + JSON.stringify(r.final.dialogs))
+    return {deniedError: e.error, code:e.code, details:e.details, uiAlertShown: true, visibleNotice: true, presetStillDefaultCode: r.final.text.includes('新任务默认 Code')}
   }},
   {id: 'settings-model-add-provider-dialog', steps: openSettings().concat([
     {click: {text: '模型'}, wait: 700},
@@ -263,22 +282,43 @@ const scenarios = [
     {click: {text: '远程连接'}, wait: 1300},
   ]), check(r) {
     assert.ok(r.attempts.some(a => a.input === 'api/deviceHub/list' && a.kind === 'denied-explicit'))
-    assert.ok(r.attempts.some(a => a.path === 'remoteConnection/pairingRequests' && a.kind === 'worker-error'))
-    assert.ok(r.attempts.some(a => a.path === 'remoteConnection/loginUrl' && a.kind === 'worker-error'))
-    return {explicitDenied: r.attempts.filter(a => a.kind === 'denied-explicit').map(a => a.path), workerErrors: r.attempts.filter(a => a.kind === 'worker-error').map(a => [a.path, a.error]), uiDialogs: r.final.dialogs.map(d => d[1].slice(0, 220))}
+    for (const path of ['remoteConnection/pairingRequests', 'remoteConnection/loginUrl']) {
+      const e = r.attempts.find(a => a.path === path && a.kind === 'denied-explicit')
+      assert.ok(e, path + ' must be explicit denied without worker call')
+      assert.equal(e.destination, 'none')
+      assert.equal(e.code, 'gateway/invocation-unavailable')
+      assert.deepEqual(e.details, {endpoint:path})
+      assert.ok(e.error.startsWith('请在 DSH 标签使用远程连接'), e.error)
+      assert.ok(e.error.includes(path), e.error)
+    }
+    assert.equal(r.attempts.filter(a => a.kind === 'worker-error').length, 0)
+    assert.ok(r.final.dialogs.some(([role, t]) => role === 'alert' && t.includes('请在 DSH 标签使用远程连接') && t.includes('remoteConnection/')),
+      'iCode visible notice must explain remote-connection exclusion even when remote UI uses generic retry copy: ' + JSON.stringify(r.final.dialogs))
+    return {explicitDenied: r.attempts.filter(a => a.kind === 'denied-explicit').map(a => a.path), deniedErrors: r.attempts.filter(a => a.kind === 'denied-explicit').map(a => [a.path, a.code, a.details]), visibleRemoteNotice: true, uiDialogs: r.final.dialogs.map(d => d[1].slice(0, 220))}
   }},
   {id: 'plugins-open-refresh-retry', steps: [
     {click: {aria: '插件', hidden: true}, wait: 1700},
     {click: {aria: '重试'}, wait: 1000},
   ], check(r) {
     assert.ok(r.attempts.some(a => a.input === 'api/pluginManager/listPlugins' && a.kind === 'denied-explicit'))
+    const denied = r.attempts.filter(a => a.input === 'api/pluginManager/listPlugins' && a.kind === 'denied-explicit')
+    for (const a of denied) {
+      assert.equal(a.destination, 'none')
+      assert.equal(a.code, 'gateway/invocation-unavailable')
+      assert.deepEqual(a.details, {endpoint:'pluginManager/listPlugins'})
+      assert.ok(a.error.startsWith('请在 DSH 标签使用插件管理'), a.error)
+      assert.ok(a.error.includes('pluginManager/listPlugins'), a.error)
+    }
     assert.ok(r.attempts.some(a => a.input === 'api/pluginManager/listBundles' && a.destination === 'worker' && a.kind === 'worker-success'))
     assert.ok(r.attempts.some(a => a.input === 'api/pluginInventory/list' && a.destination === 'native' && a.kind === 'native-success'))
     assert.match(r.final.text, /插件/)
     assert.match(r.final.text, /连接器/, 'experimental connectors section should be available in isolated profile')
     assert.match(r.final.text, /未能加载全部插件/)
     assert.ok(r.final.dialogs.some(([, t]) => /刷新失败，请重试/.test(t)), 'retry failure UI alerts should be captured')
-    return {listPlugins: 'denied-explicit (UI generic missing-plugins/refresh-failed alerts)', listBundles: 'worker success (iCode backend)', pluginInventory: 'native success', visibleGenericAlerts: r.final.dialogs.map(d => d[1].slice(0, 120))}
+    assert.ok(r.final.dialogs.some(([role, t]) => role === 'alert' && t.includes('请在 DSH 标签使用插件管理') && t.includes('pluginManager/listPlugins')),
+      'iCode visible plugin notice must surface concrete DSH-tab plugin-management guidance: ' + JSON.stringify(r.final.dialogs))
+    assert.equal(r.attempts.filter(a => a.kind === 'worker-error').length, 0)
+    return {listPlugins: 'denied-explicit gateway/invocation-unavailable + endpoint details', listBundles: 'worker success (iCode backend)', pluginInventory: 'native success', dshUiGenericTextStillVisible: true, pluginNoticeVisible: '请在 DSH 标签使用插件管理', visibleGenericAlerts: r.final.dialogs.map(d => d[1].slice(0, 120))}
   }},
   {id: 'plugins-add-install-intent', steps: [
     {click: {aria: '插件', hidden: true}, wait: 1700},
@@ -288,10 +328,17 @@ const scenarios = [
   ], check(r) {
     assert.ok(r.attempts.some(a => a.input === 'api/pluginManager/registries' && a.kind === 'denied-explicit'))
     assert.ok(r.attempts.some(a => a.input === 'api/pluginManager/inspect' && a.kind === 'denied-explicit'))
+    for (const a of r.attempts.filter(a => a.input === 'api/pluginManager/inspect' && a.kind === 'denied-explicit')) {
+      assert.equal(a.destination, 'none')
+      assert.equal(a.code, 'gateway/invocation-unavailable')
+      assert.deepEqual(a.details, {endpoint:'pluginManager/inspect'})
+      assert.ok(a.error.startsWith('请在 DSH 标签使用插件管理'), a.error)
+    }
     assert.ok(!r.attempts.some(a => a.input === 'api/pluginManager/install'), 'install must be stopped at denied inspect before any mutation/network')
-    assert.match(r.final.text, /无法获取插件信息：请在 DSH 标签使用此 DSH 功能（iCode 标签未提供）：pluginManager\/inspect/)
-    assert.ok(r.final.dialogs.some(([role, t]) => role === 'alert' && /无法获取插件信息：请在 DSH 标签使用/.test(t)))
-    return {registries: 'denied-explicit', inspect: 'denied-explicit', installReached: false, uiExplicitRefusal: true}
+    assert.match(r.final.text, /无法获取插件信息：请在 DSH 标签使用插件管理（iCode 标签未提供 pluginManager\/inspect/)
+    assert.ok(r.final.dialogs.some(([role, t]) => role === 'alert' && /无法获取插件信息：请在 DSH 标签使用插件管理/.test(t) && t.includes('pluginManager/inspect')))
+    assert.equal(r.attempts.filter(a => a.kind === 'worker-error').length, 0)
+    return {registries: 'denied-explicit', inspect: 'denied-explicit gateway/invocation-unavailable + endpoint details', installReached: false, uiExplicitRefusal: true, uiMessageIncludesSpecificPluginManagement: true}
   }},
   {id: 'connectors-official-detail-install', steps: [
     {click: {aria: '插件', hidden: true}, wait: 1700},
@@ -302,8 +349,9 @@ const scenarios = [
     assert.match(r.final.text, /无法安装此插件/)
     assert.ok(r.attempts.some(a => a.input === 'api/pluginManager/registries' && a.kind === 'denied-explicit'))
     assert.ok(r.attempts.some(a => a.input === 'api/pluginManager/inspect' && a.kind === 'denied-explicit'))
-    assert.ok(r.final.dialogs.some(([, t]) => /无法获取插件信息：请在 DSH 标签使用此 DSH 功能/.test(t)))
+    assert.ok(r.final.dialogs.some(([role, t]) => role === 'alert' && /无法获取插件信息：请在 DSH 标签使用插件管理/.test(t) && t.includes('pluginManager/inspect')))
     assert.ok(!r.attempts.some(a => a.input === 'api/pluginManager/install'))
+    assert.equal(r.attempts.filter(a => a.kind === 'worker-error').length, 0)
     return {connectorDetailVisible: true, registries: 'denied-explicit', inspect: 'denied-explicit', installReached: false, uiExplicitAlert: true}
   }},
   {id: 'connectors-mcp-add-dialog', steps: [
@@ -313,19 +361,35 @@ const scenarios = [
   ], check(r) {
     assert.match(r.final.text, /添加 MCP 服务器/)
     assert.match(r.final.text, /无法读取自定义服务器/)
-    assert.ok(r.wsErrors.some(e => e.endpoint === 'connectors/watchServers' && /iCode 未提供此事件源/.test(e.error || '')), 'add-MCP dialog failure came from the connectors/watchServers realtime stream')
+    const wsDisabled = r.wsErrors.find(e => e.endpoint === 'connectors/watchServers' && e.code === 'gateway/invocation-unavailable')
+    assert.ok(wsDisabled, 'connectors/watchServers must be explicitly disabled in the streams shell: ' + JSON.stringify(r.wsErrors))
+    assert.ok(wsDisabled.error.startsWith('请在 DSH 标签使用连接器/自定义服务器'), wsDisabled.error)
+    assert.ok(wsDisabled.error.includes('connectors/watchServers'), wsDisabled.error)
+    assert.deepEqual(wsDisabled.details, {endpoint:'connectors/watchServers'})
+    assert.ok(!r.wsErrors.some(e => /iCode 未提供此事件源/.test(e.error || '')), 'must not fall into iCode worker.open internal event-source error')
     assert.equal(r.attempts.filter(a => a.path.startsWith('connectors/') || a.path.startsWith('mcpManager/')).length, 0, 'opening the add-MCP dialog must not issue a fetch attempt; only plugin page baseline fetch exists')
-    return {mcpAddDialog: 'visible generic 无法读取自定义服务器', connectorFetchAttempts: 0, wsWorkerErrorExpected: true}
+    return {mcpAddDialog: 'visible generic 无法读取自定义服务器', connectorFetchAttempts: 0, wsExplicitDisabled: {endpoint:wsDisabled.endpoint, code:wsDisabled.code, error:wsDisabled.error, details:wsDisabled.details}, wsWorkerError: false}
   }},
   {id: 'connectors-mcp-import-dialog', steps: [
     {click: {aria: '插件', hidden: true}, wait: 1700},
     {click: {aria: '添加 MCP 服务器'}, wait: 700},
     {click: {text: '导入 MCP 服务器'}, wait: 1200},
   ], check(r) {
-    assert.ok(r.wsErrors.some(e => e.endpoint === 'connectors/watchServers' && e.code === 'gateway/internal'))
+    const wsDisabled = r.wsErrors.find(e => e.endpoint === 'connectors/watchServers' && e.code === 'gateway/invocation-unavailable')
+    assert.ok(wsDisabled, 'connectors/watchServers must be explicit disabled gateway/invocation-unavailable: ' + JSON.stringify(r.wsErrors))
+    assert.ok(wsDisabled.error.startsWith('请在 DSH 标签使用连接器/自定义服务器'), wsDisabled.error)
+    assert.deepEqual(wsDisabled.details, {endpoint:'connectors/watchServers'})
     assert.ok(r.attempts.some(a => a.input === 'api/connectors/scanImports' && a.kind === 'denied-explicit'))
-    assert.match(r.final.text, /未能列出可导入的服务器：请在 DSH 标签使用此 DSH 功能（iCode 标签未提供）：connectors\/scanImports/)
-    return {mcpImport: 'connectors/scanImports denied-explicit with explicit UI alert', wsWorkerErrors: r.wsErrors.filter(e => /iCode 未提供此事件源/.test(e.error || '')), note: 'connectors/watchServers is not explicitly disabled and falls into iCode worker'}
+    const scan = r.attempts.find(a => a.input === 'api/connectors/scanImports' && a.kind === 'denied-explicit')
+    assert.equal(scan.destination, 'none')
+    assert.equal(scan.code, 'gateway/invocation-unavailable')
+    assert.deepEqual(scan.details, {endpoint:'connectors/scanImports'})
+    assert.ok(scan.error.startsWith('请在 DSH 标签使用连接器/自定义服务器'), scan.error)
+    assert.ok(scan.error.includes('connectors/scanImports'), scan.error)
+    assert.match(r.final.text, /未能列出可导入的服务器：请在 DSH 标签使用连接器\/自定义服务器（iCode 标签未提供 connectors\/scanImports/)
+    assert.ok(!r.wsErrors.some(e => /iCode 未提供此事件源/.test(e.error || '')))
+    assert.equal(r.attempts.filter(a => a.kind === 'worker-error').length, 0)
+    return {mcpImport: 'connectors/scanImports denied-explicit gateway/invocation-unavailable + endpoint details with explicit UI alert', wsExplicitDisabled: {endpoint:wsDisabled.endpoint, code:wsDisabled.code, error:wsDisabled.error, details:wsDisabled.details}, wsWorkerErrors: []}
   }},
   {id: 'terminal-new-right-sidebar', steps: [
     {click: {aria: '打开右侧边栏'}, wait: 1000},
@@ -418,6 +482,7 @@ try {
             rec.rpcOk = result?.ok
             rec.code = result?.error?.code
             rec.error = result?.error?.message?.slice(0, 220)
+            rec.details = result?.error?.details ?? null
             const v = result?.value
             if (v?.entries && Array.isArray(v.entries)) rec.valueBrief = 'pluginInventory entries=' + v.entries.length
             else if (Array.isArray(v)) rec.valueBrief = 'array length=' + v.length
@@ -470,7 +535,7 @@ try {
     summary.evidence = evidence
     summary.attemptKinds = Object.fromEntries([...new Set(summary.attempts.map(a => a.kind))].map(k => [k, summary.attempts.filter(a => a.kind === k).length]))
     delete summary.final.text
-    audit.cases.push({id: scenario.id, startupAttempts: summary.startupAttempts, attemptKinds: summary.attemptKinds, attempts: summary.attempts.map(a => [a.path, a.destination, a.kind, a.rpcOk, a.code, a.error?.slice(0, 100)]), wsOpens: [...new Set(summary.wsOpens)], wsErrors: summary.wsErrors, wsItems: summary.wsItems, silentFakeSuccess: summary.silentFakeSuccess, pageErrors: summary.pageErrors, evidence})
+    audit.cases.push({id: scenario.id, startupAttempts: summary.startupAttempts, attemptKinds: summary.attemptKinds, attempts: summary.attempts.map(a => [a.path, a.destination, a.kind, a.rpcOk, a.code, a.error?.slice(0, 100), a.details]), wsOpens: [...new Set(summary.wsOpens)], wsErrors: summary.wsErrors, wsItems: summary.wsItems, silentFakeSuccess: summary.silentFakeSuccess, pageErrors: summary.pageErrors, evidence})
     console.log('INTERACTION_CASE_OK ' + JSON.stringify({id: scenario.id, attempts: summary.attempts.length, kinds: summary.attemptKinds, wsItems: summary.wsItems, wsOpens: [...new Set(summary.wsOpens)], wsErrors: summary.wsErrors, evidence}).slice(0, 2400))
     assert.equal(ctx.pageErrors.length, 0, scenario.id + ': uncaught page errors ' + ctx.pageErrors.join(' | '))
     assert.equal(summary.silentFakeSuccess.length, 0, scenario.id + ': unsupported shell method must not fake a worker success')
@@ -482,7 +547,7 @@ try {
     violationKinds: audit.violations.map(v => [v.type, v.case, v.path || v.endpoint, v.error || v.code])}))
   if (audit.violations.length) {
     failed = new Error('DSH-INT-34 interaction audit found ' + audit.violations.length + ' unexpected iCode-worker errors; DSH-INT-34 remains blocked')
-    console.error('INTERACTION_AUDIT_FAIL ' + failed.message + ' ' + JSON.stringify(audit.violations.map(v => ({type: v.type, case: v.case, path: v.path, endpoint: v.endpoint, error: v.error, code: v.code}))).slice(0, 3000))
+    console.error('INTERACTION_AUDIT_FAIL ' + failed.message + ' ' + JSON.stringify(audit.violations.map(v => ({type: v.type, case: v.case, path: v.path, endpoint: v.endpoint, error: v.error, code: v.code, details: v.details}))).slice(0, 3000))
   } else console.log('INTERACTION_AUDIT_OK all operations had native/denied/worker-implemented expected outcomes')
 } catch (error) {
   failed = error

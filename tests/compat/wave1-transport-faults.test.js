@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
 import test from 'node:test'
-import {apply as applyHost} from '../../src/index.js'
+import {apply as applyHost, disabledStream, dshOnlyStreamFeature} from '../../src/index.js'
 
 const clientSource = readFileSync(new URL('../../src/client.js', import.meta.url), 'utf8')
 const bootSource = readFileSync(new URL('../../src/boot.js', import.meta.url), 'utf8')
@@ -395,6 +395,88 @@ test('DSH-INT-32: output bridges repair a replaceable write interceptor, reject 
     // outer shell displays as its notice.
     assert.equal(broken.integration().length, 0)
     assert.ok(broken.warnings.some(line => line.includes(feature) && line.includes(word)))
+  }
+})
+
+test('R5-01 DSH-INT-34: DSH-only settings/remote/plugin RPCs are explicit gateway errors with endpoint details and no worker call; shared native and worker methods stay intact', async () => {
+  const h = bootVm()
+  let seq = 0
+  const call = (path, args = {}) => h.win.__DSH_TRANSPORT__.fetch('api/' + path, {
+    method:'POST', headers:{'content-type':'application/json'},
+    body:JSON.stringify({type:'client-request',rpcId:'r5-' + (++seq),method:path,payload:{args}}),
+  })
+  const denied = [
+    ['settings/mutate', {ns:'ui.personalization', value:true}, 'DSH 设置'],
+    ['settings/mutate', {ns:'developerTools.enabled', value:true}, 'DSH 设置'],
+    ['settings/update', {agent:'QA Agent', target:'new-task-default'}, 'DSH 设置'],
+    ['remoteConnection/pairingRequests', {refresh:true}, '远程连接'],
+    ['remoteConnection/loginUrl', {}, '远程连接'],
+    ['pluginManager/listPlugins', {}, '插件管理'],
+    ['pluginManager/inspect', {name:'dsh-plugin-whale-pet'}, '插件管理'],
+    ['connectors/scanImports', {}, '连接器/自定义服务器'],
+    ['mcpManager/list', {}, '连接器/自定义服务器'],
+  ]
+  for (const [path, args, feature] of denied) {
+    const before = h.nativeCalls.length
+    const res = await call(path, args)
+    assert.equal(res.status, 200, path)
+    const body = await res.json()
+    assert.equal(body.type, 'server-response')
+    assert.match(body.rpcId, /^r5-\d+$/)
+    assert.equal(body.result.ok, false, path + ' must never fake success')
+    assert.equal(body.result.error.code, 'gateway/invocation-unavailable')
+    assert.deepEqual(body.result.error.details, {endpoint:path})
+    assert.ok(body.result.error.message.startsWith('请在 DSH 标签使用' + feature), body.result.error.message)
+    assert.ok(body.result.error.message.includes(path), 'error names exact endpoint: ' + body.result.error.message)
+    assert.equal(h.nativeCalls.length, before, path + ' must not issue native/worker network: ' + JSON.stringify(h.nativeCalls.slice(before)))
+  }
+  // Only interactive settings/remote/plugin-manager categories surface one
+  // visible iCode notice each; background CUA/device/schedule probes do not.
+  const notices = h.noticesNow()
+  assert.equal(notices.filter(t => t.startsWith('请在 DSH 标签使用DSH 设置')).length, 1)
+  assert.equal(notices.filter(t => t.startsWith('请在 DSH 标签使用远程连接')).length, 1)
+  assert.equal(notices.filter(t => t.startsWith('请在 DSH 标签使用插件管理')).length, 1)
+  assert.equal(notices.filter(t => t.startsWith('请在 DSH 标签使用连接器/自定义服务器')).length, 0)
+  assert.equal(notices.length, 3, 'one visible notice per affected interactive category, got ' + JSON.stringify(notices))
+
+  // Real native shared paths still go to the Host API, including the two iCode
+  // theme/font settings/mutate namespaces that must not be blocked.
+  for (const [path, args] of [['settings/mutate', {ns:'ui-theme', value:'dark'}], ['settings/mutate', {ns:'locale', value:'zh'}],
+    ['settings/describe', {}], ['remoteConnection/status', {}], ['pluginInventory/list', {}], ['web/listProviders', {}],
+    ['directoryPicker/pick', {}]]) {
+    const before = h.nativeCalls.length
+    const res = await call(path, args)
+    assert.equal(res.status, 200, path)
+    assert.equal(h.nativeCalls.length, before + 1, path + ' must reach native fetch once')
+    assert.equal(h.nativeCalls.at(-1).url, 'api/' + path, path + ' native destination must be preserved')
+    assert.ok(!h.nativeCalls.slice(before).some(c => c.url.includes('icode/rpc')), path + ' must not fall to worker')
+  }
+  // iCode's real worker RPCs remain routed to /icode/rpc rather than denied.
+  for (const [path, args] of [['agentPresets/list', {}], ['config/saveSettings', {updates:{},revision:'r1',confirm:true}],
+    ['pluginManager/listBundles', {sessionId:'icode-test'}]]) {
+    const before = h.nativeCalls.length
+    const res = await call(path, args)
+    assert.equal(res.status, 200, path)
+    assert.equal(h.nativeCalls.length, before + 1, path + ' must reach worker fetch once')
+    assert.equal(h.nativeCalls.at(-1).url, 'icode/rpc', path + ' must keep real iCode worker route')
+  }
+  assert.equal(h.noticesNow().length, 3, 'allowed native/worker requests must not add denial notices')
+})
+
+test('R5-02 DSH-INT-19/34: connector/MCP watch streams are classified explicit disabled while all real iCode stream families stay routed', () => {
+  for (const endpoint of ['connectors/watchServers', 'connectors/oauth/watch', 'connectors/customServers/follow'])
+    assert.equal(dshOnlyStreamFeature(endpoint), '连接器/自定义服务器')
+  for (const endpoint of ['mcpManager/watchServers', 'mcpManager/customServers/follow'])
+    assert.equal(dshOnlyStreamFeature(endpoint), 'MCP 服务器管理')
+  const err = disabledStream('connectors/watchServers', '连接器/自定义服务器')
+  assert.equal(err.stubUnavailable, true)
+  assert.equal(err.code, 'gateway/invocation-unavailable')
+  assert.deepEqual(err.details, {endpoint:'connectors/watchServers'})
+  assert.ok(err.message.startsWith('请在 DSH 标签使用连接器/自定义服务器'), err.message)
+  for (const endpoint of ['remoteAccess/follow', 'pluginEvents/follow', 'deviceHub/presence', 'account/watch', 'connectorAccounts/watch',
+    'cuaAccess/sessionApps', 'productAnalytics/watchPolicy', 'terminal/stream', 'workspaceFiles/changes', 'session/follow', 'workspace/follow',
+    'sessionStatus/follow', '$events', 'session/control']) {
+    assert.equal(dshOnlyStreamFeature(endpoint), null, endpoint + ' must keep its existing real route/shell')
   }
 })
 

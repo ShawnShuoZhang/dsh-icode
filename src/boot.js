@@ -344,6 +344,37 @@
       'directoryPicker/pick', 'directoryPicker/list', 'directoryPicker/createDirectory',
       'remoteConnection/status',
     ])
+    // DSH-native shell features that the iCode backend does not emulate:
+    // classify them by method/prefix and fail readably in this document instead
+    // of sending them to the iCode worker. `shared` methods above still go to
+    // the real Host API; iCode's own settings/usage/model RPCs use `config/*`,
+    // `icode/*` and the dedicated worker methods, never these DSH shell paths.
+    const dshOnlyFeature = path => path.startsWith('pluginManager/') ? '插件管理'
+      : path.startsWith('settings/') ? 'DSH 设置'
+      : path.startsWith('remoteConnection/') ? '远程连接'
+      : path.startsWith('connectors/') || path.startsWith('mcpManager/') ? '连接器/自定义服务器'
+      : path.startsWith('account/') ? '账号'
+      : path.startsWith('connectorAccounts/') ? '连接器账号'
+      : path.startsWith('cuaAccess/') ? 'CUA 与电脑操作'
+      : path.startsWith('deviceHub/') ? '设备中心'
+      : path.startsWith('schedule/') ? '计划任务'
+      : path.startsWith('automation/') ? '自动化任务' : '此 DSH 功能'
+    const deniedNotices = new Set()
+    const denyDshOnly = (path, rpcId) => {
+      const feature = dshOnlyFeature(path)
+      const message = `请在 DSH 标签使用${feature}（iCode 标签未提供 ${path}；DSH 原标签不受影响）`
+      window.dshIcode.reportCapability?.('transport.denied', path + ' 未在 iCode 标签中实现；' + message)
+      // Settings/remote/plugin-manager views often replace the gateway error
+      // with their own generic retry copy. Surface the same truthful guidance
+      // once per affected category in iCode's visible notice strip. Never shown
+      // for background CUA/device/schedule probes at startup.
+      if (/^(?:pluginManager\/|settings\/|remoteConnection\/)/.test(path) && !deniedNotices.has(feature)) {
+        deniedNotices.add(feature)
+        try { window.dshIcode.notice?.(message) } catch {}
+      }
+      return Response.json({type:'server-response',rpcId,result:{ok:false,
+        error:{code:'gateway/invocation-unavailable',message,details:{endpoint:path}}}})
+    }
     const transportBridge = {
       streamBaseUrl: new URL('icode/', streamBase).href,
       fetch(input, init) {
@@ -375,19 +406,17 @@
           return fetch('icode/rpc',{...init,body:JSON.stringify(body)})
         }
         if (path==='settings/mutate') {
-          const args=JSON.parse(init.body)?.payload?.args
+          let args
+          try { args=JSON.parse(init.body)?.payload?.args } catch { return new Response(null,{status:400}) }
           if (['ui-theme','locale'].includes(args?.ns)) return fetch(input,init)
         }
-        // DSH-native shell features that the iCode backend does not emulate:
-        // fail readably instead of routing them to the iCode RPC worker.
-        if (/^(?:pluginManager\/(?!listBundles)|account\/|connectorAccounts\/|connectors\/|mcpManager\/|cuaAccess\/|deviceHub\/|schedule\/|automation\/)/.test(path)) {
+        if (shared.has(path)) return fetch(input, init)
+        if (/^(?:pluginManager\/(?!listBundles)|account\/|connectorAccounts\/|connectors\/|mcpManager\/|cuaAccess\/|deviceHub\/|schedule\/|automation\/|remoteConnection\/(?!status$)|settings\/)/.test(path)) {
           let rpcId=''
           try { rpcId=JSON.parse(init.body).rpcId || '' } catch { return new Response(null,{status:400}) }
-          window.dshIcode.reportCapability?.('transport.denied',path+' 未在 iCode 标签中实现；请在 DSH 标签使用此功能')
-          return Response.json({type:'server-response',rpcId,result:{ok:false,
-            error:{code:'gateway/internal',message:'请在 DSH 标签使用此 DSH 功能（iCode 标签未提供）：'+path,details:{}}}})
+          return denyDshOnly(path,rpcId)
         }
-        return fetch(shared.has(path) ? input : 'icode/rpc', init)
+        return fetch('icode/rpc', init)
       },
     }
     if (!publishOutput('__DSH_TRANSPORT__', transportBridge, 'transport.bridge')) return
