@@ -56,6 +56,37 @@ export function apply(ctx) {
         content: result.content.map(part => ({type: part.type, text: part.type === 'text' ? part.text.slice(0, 240) : undefined}))})
     })
   }
+  if (process.env.DSH_ICODE_APPROVAL_ANSWERER) {
+    // Test-only controllable approval answerer for bounded real-host timeout
+    // evidence. Never installed unless the probe sets its private fixture env.
+    const mode = process.env.DSH_ICODE_APPROVAL_ANSWERER
+    ctx.on('approval/request', async (req, next) => {
+      const started = Date.now()
+      audit('approval-request', {name: 'approval/request', tool: req.toolName, agent: req.agent?.id ?? null, mode})
+      if (mode === 'allow-once' || mode === 'rejected') {
+        const outcome = mode === 'allow-once' ? 'allowed-once' : 'rejected'
+        audit('approval-answer', {name: 'fixture-answer', outcome, elapsedMs: Date.now() - started, reason: 'controlled-fixture'})
+        return outcome
+      }
+      if (mode.startsWith('timeout:')) {
+        const ms = Number(mode.slice('timeout:'.length)) || 250
+        return await new Promise(resolve => {
+          let done = false
+          const finish = (outcome, why) => {
+            if (done) return
+            done = true
+            clearTimeout(timer)
+            audit('approval-answer', {name: 'fixture-answer', outcome, elapsedMs: Date.now() - started, why})
+            resolve(outcome)
+          }
+          const timer = setTimeout(() => finish('cancelled', 'controlled-fixture-timeout'), ms)
+          req.signal?.addEventListener('abort', () => finish('cancelled', 'signal-abort'), {once: true})
+          if (req.signal?.aborted) finish('cancelled', 'signal-already-aborted')
+        })
+      }
+      return next()
+    }, {prepend:true})
+  }
   ctx.tools.register({
     name:'test_media',
     description:'Return a single pixel with a text label and a file.',

@@ -32,6 +32,12 @@ function sharedStateTool(name) {
   return typeof name === 'string' && (SHARED_STATE_NAMES.has(name) || SHARED_STATE_PREFIXES.some(prefix => name.startsWith(prefix)))
 }
 
+// Real DSH 0.4.0-rc.2 `serviceAsk` fails closed before approval.request when
+// the tool call has no Agent. The bridge intentionally uses standalone
+// registry.execute, so explain that boundary instead of making it look like an
+// iCode approval or a DSH user rejection.
+const AGENTLESS_ASK_GUIDANCE = '无 Agent 时不支持 DSH each-ask：当前 iCode 工具桥为独立调用，DSH 返回 APPROVAL_UNAVAILABLE 并拒绝，工具未执行；请在 DSH 原标签使用需要 each-ask 审批的工具（或改用 DSH 支持的无 each-ask 策略）。'
+
 export class DshTools {
   constructor(registry, options = {}, attachments, logger) {
     this.registry = registry
@@ -42,6 +48,7 @@ export class DshTools {
     this.deny = new Set(options.deny || [])
     this.problem = ''
     this.mode = this.allow ? 'explicit-allow' : 'independent-metadata'
+    this.askUnavailableNoted = false
   }
 
   note(message) {
@@ -67,10 +74,11 @@ export class DshTools {
     return {
       enabled: this.enabled, mode: this.mode, allow: this.allow ? [...this.allow] : null,
       deny: [...this.deny], problem: this.problem,
+      approval: {agentless:true, eachAsk:'unsupported-without-agent', code:'APPROVAL_UNAVAILABLE', message:AGENTLESS_ASK_GUIDANCE},
       summary: !this.enabled ? 'DSH 工具桥已关闭（config.tools.enabled=false）'
         : this.problem ? ('DSH 工具桥不可用：' + this.problem + '；iCode 原生功能仍可用')
         : this.allow ? '仅显式 allow 列表可用'
-        : '默认仅暴露定义标记为 independent 且不属于已知共享/会话状态族的 DSH 工具（如 team_task_* 默认隐藏）；其他工具需在 config.tools.allow 显式授权',
+        : '默认仅暴露定义标记为 independent 且不属于已知共享/会话状态族的 DSH 工具（如 team_task_* 默认隐藏）；其他工具需在 config.tools.allow 显式授权；'+AGENTLESS_ASK_GUIDANCE,
     }
   }
 
@@ -105,6 +113,15 @@ export class DshTools {
     const text = result.content.filter(x => x.type === 'text').map(x => x.text).join('\n')
     if (result.isError) {
       const detail = result.error?.info?.reason || result.error?.message || result.error?.info?.code
+      if (result.error?.info?.code === 'APPROVAL_UNAVAILABLE') {
+        if (!this.askUnavailableNoted) {
+          this.askUnavailableNoted = true
+          this.logger?.warn?.('[dsh-icode] DSH 工具桥：' + AGENTLESS_ASK_GUIDANCE)
+        }
+        const original = text || result.error?.message || result.error?.info?.reason || ''
+        this.trace({phase:'agentless-ask', name, code:'APPROVAL_UNAVAILABLE', guidance:AGENTLESS_ASK_GUIDANCE, original})
+        throw new Error(AGENTLESS_ASK_GUIDANCE + (original ? '（DSH 原错误：' + original + '）' : ''))
+      }
       throw new Error(text || detail || 'DSH tool failed')
     }
     const content=[]

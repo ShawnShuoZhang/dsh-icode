@@ -139,6 +139,16 @@ test('DSH-INT-32/33: real boot baseline exposes expected globals, prefix-isolate
   assert.equal(typeof h.win.__DSH_TRANSPORT__.fetch, 'function')
   assert.equal(typeof h.win.__DSH_FILE_UPLOAD__.fetch, 'function')
   assert.equal(h.win.__DSH_FILE_UPLOAD__.fetch.constructor.name, 'AsyncFunction')
+  for (const name of ['__DSH_TRANSPORT__', '__DSH_FILE_UPLOAD__']) {
+    const descriptor = Object.getOwnPropertyDescriptor(h.win, name)
+    assert.equal(descriptor.writable, false, name + ' must publish read-only')
+    assert.equal(descriptor.configurable, false, name + ' must not be deletable/redispatchable')
+    assert.equal(Object.isFrozen(h.win[name]), true, name + ' nested fetch cannot be reshaped')
+  }
+  assert.throws(() => { h.win.__DSH_TRANSPORT__.fetch = 'not-a-function' }, TypeError)
+  assert.throws(() => { h.win.__DSH_FILE_UPLOAD__.fetch = undefined }, TypeError)
+  assert.equal(typeof h.win.__DSH_TRANSPORT__.fetch, 'function')
+  assert.equal(typeof h.win.__DSH_FILE_UPLOAD__.fetch, 'function')
 
   // localStorage wrapper: DSH outer keys are byte-for-byte untouched; iCode
   // writes are prefixed and invisible to outer raw storage.
@@ -320,6 +330,72 @@ test('DSH-INT-32: valid Desktop transport but malformed picker/hostPaths/shortcu
   assert.equal(ok.win.__DSH_HOST_PATHS__.pathFor('sample.txt'), '')
   assert.equal(await ok.win.__DSH_DIRECTORY_PICKER__.pick(), null)
   assert.equal(typeof ok.win.__DSH_FILE_UPLOAD__.fetch, 'function')
+
+  // Missing parent.dshDesktop and missing parent.dshIcode.shortcutConfig are
+  // diagnosed too; the desktop shortcut bridge is not silently assumed.
+  for (const omission of ['dshDesktop', 'dshIcode']) {
+    const missing = bootVm({desktop: true, mutate: ({parent, parentShell}) => {
+      parentShell.dataset.platform = 'win32'
+      parent.__DSH_TRANSPORT__ = transport
+      parent.__DSH_DIRECTORY_PICKER__ = {pick: async () => 'picked-path'}
+      parent.__DSH_HOST_PATHS__ = {pathFor: file => 'host/' + file}
+      parent.dshDesktop = {keyboard: {subscribe: () => () => {}}, shortcuts: {subscribe: () => () => {}}}
+      parent.dshIcode = {shortcutConfig: () => ({revision: 1})}
+      delete parent[omission]
+    }})
+    assert.equal(missing.win.dshIcode.isIcode, true, omission + ' must only degrade shortcuts')
+    assert.equal(missing.win.dshDesktop, undefined, omission + ' must not build a fake bridge')
+    const shortcut = missing.integration().filter(i => i.feature === 'desktop.shortcuts')
+    assert.equal(shortcut.length, 1, omission + ': exactly one readable desktop.shortcuts diagnostic')
+    assert.match(shortcut[0].message, /快捷键父桥缺失或形状不兼容/)
+    assert.match(shortcut[0].message, /原生快捷键与 iCode 菜单仍可用/)
+  }
+})
+
+test('DSH-INT-32: output bridges repair a replaceable write interceptor, reject unrepairable/occupied globals visibly, and stay immutable after publication', () => {
+  // A configurable interceptor tries to replace boot's assignments with
+  // missing/malformed bridge values. Boot verifies the actual write, repairs
+  // it, then locks the contract; iCode stays usable and reports no false loss.
+  let uploadWrite, transportWrite
+  let repaired
+  assert.doesNotThrow(() => {
+    repaired = bootVm({mutate: ({win}) => {
+      Object.defineProperty(win, '__DSH_FILE_UPLOAD__', {configurable: true, get: () => uploadWrite, set: value => { uploadWrite = {fetch: 'not-a-function'} }})
+      Object.defineProperty(win, '__DSH_TRANSPORT__', {configurable: true, get: () => transportWrite, set: value => { transportWrite = {streamBaseUrl: value?.streamBaseUrl} }})
+    }})
+  })
+  assert.equal(repaired.win.dshIcode.isIcode, true)
+  assert.equal(repaired.win.__DSH_ICODE_BOOT_PROBLEM__, undefined)
+  assert.equal(repaired.integration().length, 0)
+  assert.equal(typeof repaired.win.__DSH_FILE_UPLOAD__.fetch, 'function')
+  assert.equal(typeof repaired.win.__DSH_TRANSPORT__.fetch, 'function')
+  assert.equal(repaired.win.__DSH_TRANSPORT__.streamBaseUrl, 'http://127.0.0.1:5555/icode/')
+  for (const name of ['__DSH_FILE_UPLOAD__', '__DSH_TRANSPORT__']) {
+    assert.equal(Object.getOwnPropertyDescriptor(repaired.win, name).writable, false)
+    assert.equal(Object.getOwnPropertyDescriptor(repaired.win, name).configurable, false)
+    assert.equal(Object.isFrozen(repaired.win[name]), true)
+  }
+
+  // When another script has occupied the global non-configurably with a
+  // malformed value, boot must fail readably before exposing dshIcode.
+  for (const [name, feature, word] of [['__DSH_FILE_UPLOAD__', 'upload.bridge', '__DSH_FILE_UPLOAD__'],
+    ['__DSH_TRANSPORT__', 'transport.bridge', '__DSH_TRANSPORT__']]) {
+    let broken
+    assert.doesNotThrow(() => {
+      broken = bootVm({mutate: ({win}) => {
+        Object.defineProperty(win, name, {configurable: false, get: () => ({fetch: 'not-a-function'}), set() {}})
+      }})
+    })
+    assert.equal(broken.win.dshIcode, undefined, name + ' occupied with malformed shape must not expose iCode')
+    assert.match(broken.win.__DSH_ICODE_BOOT_PROBLEM__, /私有输出桥/)
+    assert.ok(broken.win.__DSH_ICODE_BOOT_PROBLEM__.includes(word))
+    assert.match(broken.win.__DSH_ICODE_BOOT_PROBLEM__, /DSH 原标签保持可用/)
+    // dshIcode is intentionally not exposed after the failed publication, so
+    // the readable diagnostic is the console warning plus bootProblem that the
+    // outer shell displays as its notice.
+    assert.equal(broken.integration().length, 0)
+    assert.ok(broken.warnings.some(line => line.includes(feature) && line.includes(word)))
+  }
 })
 
 function hostRouteHarness({register = 'ok', upgrade = 'ok', read = 'html'} = {}) {

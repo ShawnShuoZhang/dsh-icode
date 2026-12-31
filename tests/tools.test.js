@@ -119,6 +119,36 @@ test('tool failures propagate readable error info; registry faults and getAll co
   assert.ok(missing.status().problem)
 })
 
+test('agentless DSH each-ask is documented in status/UI data and fails closed with readable guidance without executing a body', async () => {
+  const reg=registry()
+  let bodyCalls=0
+  reg.map.get('demo').execute=()=>{ bodyCalls++ }
+  reg.map.get('demo').executeResult=()=>({isError:true,content:[{type:'text',text:'tool "demo" requires approval, but the call has no agent to route it through'}],
+    error:{message:'tool "demo" requires approval, but the call has no agent to route it through',info:{code:'APPROVAL_UNAVAILABLE'}}})
+  const warnings=[]
+  const tools=new DshTools(reg,undefined,{}, {warn:m=>warnings.push(String(m))})
+  const status=tools.status()
+  assert.deepEqual(status.approval,{agentless:true,eachAsk:'unsupported-without-agent',code:'APPROVAL_UNAVAILABLE',message:status.approval.message})
+  assert.match(status.approval.message,/无 Agent 时不支持 DSH each-ask/)
+  assert.match(status.approval.message,/APPROVAL_UNAVAILABLE/)
+  assert.match(status.approval.message,/工具未执行/)
+  assert.match(status.approval.message,/DSH 原标签/)
+  assert.match(status.summary,/不支持 DSH each-ask/)
+  const sig=new AbortController().signal
+  await assert.rejects(tools.execute('demo',{},sig),error=>{
+    assert.match(error.message,/^无 Agent 时不支持 DSH each-ask/)
+    assert.match(error.message,/APPROVAL_UNAVAILABLE/)
+    assert.match(error.message,/工具未执行/)
+    assert.match(error.message,/DSH 原标签/)
+    assert.match(error.message,/has no agent to route it through/)
+    return true
+  })
+  await assert.rejects(tools.execute('demo',{},sig),/请.*DSH 原标签|请在 DSH 原标签/)
+  assert.equal(bodyCalls,0,'policy-denied each-ask must never execute the tool body')
+  assert.equal(warnings.length,1,'agentless each-ask boundary diagnostic is logged once, not per call')
+  assert.equal(tools.status().problem,'','a policy denial is not a registry failure')
+})
+
 test('native workspace roots are authoritative for the file panel', async () => {
   const worker = {call: async (method,req) => {
     assert.equal(method,'session/roots')

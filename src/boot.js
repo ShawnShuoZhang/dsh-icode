@@ -22,6 +22,32 @@
   function resolveCapability(feature){
     for(let i=integration.length-1;i>=0;i--) if(integration[i].feature===feature) integration.splice(i,1)
   }
+  // Output bridges are written by this document for DSH's inner client. Verify
+  // the write actually landed as the expected callable shape, repair a
+  // replaceable interceptor once, then freeze the published contract so later
+  // removal/reshape cannot break DSH's shell silently.
+  function publishOutput(name,value,feature){
+    try{ window[name]=value }catch{}
+    try{
+      if(window[name]!==value||typeof window[name]?.fetch!=='function')
+        Object.defineProperty(window,name,{configurable:true,writable:true,enumerable:true,value})
+    }catch{}
+    const usable=()=>window[name]===value&&typeof window[name]?.fetch==='function'
+    if(!usable()){
+      const message='DSH 私有输出桥 '+name+' 未能在当前文档安全发布（写入被移除或改形）；iCode 连接未启动，DSH 原标签保持可用'
+      note(feature,message)
+      window.__DSH_ICODE_BOOT_PROBLEM__=message
+      return false
+    }
+    try{ Object.freeze(value); Object.defineProperty(window,name,{value,writable:false,configurable:false,enumerable:true}) }catch{}
+    if(!usable()){
+      const message='DSH 私有输出桥 '+name+' 锁定失败（其他脚本占用或改形）；iCode 连接未启动，DSH 原标签保持可用'
+      note(feature,message)
+      window.__DSH_ICODE_BOOT_PROBLEM__=message
+      return false
+    }
+    return true
+  }
   // A key event already queued for the previous document must not reach
   // either its DSH shortcut service or the iCode-specific handlers.
   window.addEventListener('keydown',event=>{
@@ -106,14 +132,15 @@
       // and collapsed New Session button. The native menu lives outside #root.
       const shell = parent.document.documentElement
       const doc = document.documentElement
-      if (shell.dataset.platform && parent.dshIcode?.shortcutConfig && parent.dshDesktop?.keyboard && parent.dshDesktop?.shortcuts &&
-          (typeof parent.dshDesktop.keyboard.subscribe!=='function' || typeof parent.dshDesktop.shortcuts.subscribe!=='function')) {
-        note('desktop.shortcuts','DSH Desktop 快捷键订阅接口形状不兼容；iCode 快捷键转发已关闭，原生快捷键与 iCode 菜单仍可用')
+      const shortcutBridge = parent.dshDesktop
+      const hasShortcutBridge = typeof parent.dshIcode?.shortcutConfig==='function' &&
+        typeof shortcutBridge?.keyboard?.subscribe==='function' && typeof shortcutBridge?.shortcuts?.subscribe==='function'
+      if (shell.dataset.platform && !hasShortcutBridge) {
+        note('desktop.shortcuts','DSH Desktop 快捷键父桥缺失或形状不兼容（需要 dshIcode.shortcutConfig 与 dshDesktop.keyboard/shortcuts.subscribe）；iCode 快捷键转发已关闭，原生快捷键与 iCode 菜单仍可用')
       }
-      if (shell.dataset.platform && parent.dshIcode?.shortcutConfig && parent.dshDesktop?.keyboard && parent.dshDesktop?.shortcuts &&
-          typeof parent.dshDesktop.keyboard.subscribe==='function' && typeof parent.dshDesktop.shortcuts.subscribe==='function') {
+      if (shell.dataset.platform && hasShortcutBridge) {
         doc.dataset.platform = shell.dataset.platform
-        const {keyboard,shortcuts} = parent.dshDesktop
+        const {keyboard,shortcuts} = shortcutBridge
         function subscribe(source,listener) {
           const off=source.subscribe(listener)
           const cleanup=()=>{
@@ -288,7 +315,7 @@
     }
     try{ Object.defineProperty(window, 'localStorage', { configurable: true, value: storage }) }
     catch(error){ note('storage','无法隔离当前文档的 localStorage：'+(error?.message||error)+'；DSH 外壳的存储未被改写，iCode 偏好持久化可能不可用') }
-    window.__DSH_FILE_UPLOAD__ = {
+    const uploadBridge = {
       async fetch(input, init) {
         const query = new URL(input,document.baseURI).searchParams
         const blob = init.body instanceof Blob ? init.body : await new Response(init.body).blob()
@@ -309,6 +336,7 @@
         return Response.json((await response.json()).result)
       },
     }
+    if (!publishOutput('__DSH_FILE_UPLOAD__', uploadBridge, 'upload.bridge')) return
     // Only UI preferences, the plugin inventory and native picker are shared.
     // No unknown request is allowed to fall through to the DSH agent.
     const shared = new Set([
@@ -316,7 +344,7 @@
       'directoryPicker/pick', 'directoryPicker/list', 'directoryPicker/createDirectory',
       'remoteConnection/status',
     ])
-    window.__DSH_TRANSPORT__ = {
+    const transportBridge = {
       streamBaseUrl: new URL('icode/', streamBase).href,
       fetch(input, init) {
         const path = String(input).replace(/^api\//, '')
@@ -362,6 +390,7 @@
         return fetch(shared.has(path) ? input : 'icode/rpc', init)
       },
     }
+    if (!publishOutput('__DSH_TRANSPORT__', transportBridge, 'transport.bridge')) return
   }
 
   // A terminal iCode instance may have registered a workspace or saved a

@@ -360,6 +360,7 @@
       button('关闭共享',()=>{toggle(false);all.box.checked=false}),primary('保存范围',save)),
       all.node,small('主会话选择保存在本机。子 Agent 默认关闭，交还终端或重启后需要重新开启。工作流每次运行单独确认。'),
       data.bridge?.summary?small((data.bridge.problem?'⚠ ':'')+data.bridge.summary):null,
+      data.bridge?.approval?.agentless?warn(data.bridge.approval.message):null,
       data.items.length?query:empty('DSH 没有提供可独立调用的工具。'),list)
   }
   pages.rollback=async({args,session,show,go,sessionId,messageId})=>{
