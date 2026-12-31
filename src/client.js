@@ -445,7 +445,9 @@
             try{dispose?.()}catch{}
           }
         }
-        if (api.bindShortcuts) ctx.inject(['shortcuts'],scope=>scope.effect(
+        const safeMode=window.__DSH_ICODE_SAFE_MODE__===true
+        if(safeMode) report('safeMode','安全模式已启用：DSH 工具共享、面板终端与 Desktop 快捷键转发已关闭；iCode 原生对话、双后端切换与 DSH 原标签仍可用')
+        if (api.bindShortcuts && !safeMode) ctx.inject(['shortcuts'],scope=>scope.effect(
           ()=>api.bindShortcuts(scope.shortcuts),'dsh-icode: route Desktop shortcuts'))
         ctx.inject(['configForms'],scope=>{
           const forms=scope.configForms

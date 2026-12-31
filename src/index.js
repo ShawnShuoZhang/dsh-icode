@@ -3,10 +3,12 @@ import { randomUUID } from 'node:crypto'
 import { WebSocketServer, WebSocket } from 'ws'
 import { Worker } from './worker.js'
 import { DshTools } from './tools.js'
+import {Config, normalizedConfig} from './config-schema.js'
 import { Terminals } from './terminal.js'
 import {fileRpc, watchFiles, binaryResponse} from './files.js'
 
 export const name = 'dsh-icode'
+export {Config}
 // Only the browser transport is mandatory. tools, attachments and clientModules
 // are optional capabilities obtained with ctx.get at use time so a profile
 // without them still gets the iCode switcher and native conversation.
@@ -143,8 +145,11 @@ function streams(ws, peer, worker, ctx, instanceId, terminals, tools) {
   })
 }
 
-export function apply(ctx, config = {}) {
-  const tools = new DshTools(ctx.get('tools'), config.tools, ctx.get('attachments'), ctx.logger)
+export function apply(ctx, rawConfig = {}) {
+  const config = normalizedConfig(rawConfig)
+  const safeMode = process.env.DSH_ICODE_SAFE_MODE === '1'
+  const tools = new DshTools(ctx.get('tools'), safeMode ? {...config.tools, enabled:false} : config.tools, ctx.get('attachments'), ctx.logger)
+  if (safeMode) tools.note('安全模式已启用：DSH 工具共享、面板终端与 Desktop 快捷键转发已关闭；iCode 原生对话、双后端切换与 DSH 原标签仍可用')
   // Optional route API shapes are guarded per registration: a missing/changed
   // webServer method must not abort plugin activation or take down DSH's own
   // pages. Each degraded capability is logged once with its exact feature.
@@ -161,7 +166,7 @@ export function apply(ctx, config = {}) {
     } catch (error) { warnRoute('webServer.' + method, error); return () => {} }
   }
   const worker = new Worker(tools, ctx.logger)
-  const terminals = new Terminals(worker)
+  const terminals = new Terminals(worker, {disabled:safeMode})
   const wss = new WebSocketServer({noServer:true, maxPayload:limit, perMessageDeflate:false})
   const instanceId = randomUUID()
   ctx.effect(() => async () => {
@@ -177,7 +182,7 @@ export function apply(ctx, config = {}) {
     // browser can then pick up style and panel edits without restarting chat.
     const css = styles.map(read).join('\n')
     const boot = scripts.map(read).join('\n;\n')
-    rows.push({kind:'style', text:css}, {kind:'script', placement:'body', text:boot})
+    rows.push({kind:'style', text:css}, {kind:'script', placement:'body', text:(safeMode?'window.__DSH_ICODE_SAFE_MODE__=true;':'')+boot})
   })
   // Desktop serves / from its archive and unlocks that document from a
   // main-frame-only preload. Use the Host's normal rendered Web index for

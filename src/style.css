@@ -20,6 +20,6 @@ html[data-di-desktop-active] #root {isolation:isolate;pointer-events:none}
 .di-notice {position:fixed;z-index:2147483640;top:14px;left:50%;transform:translateX(-50%);max-width:min(90vw,500px);padding:10px 16px;border:1px solid #8884;border-radius:12px;color:CanvasText;background:Canvas;box-shadow:0 4px 24px #0002;font:14px/1.5 system-ui,sans-serif}
 .di-notice button {color:inherit;cursor:pointer;font:inherit;border:none;background:transparent;margin-left:10px;text-decoration:underline}
 .di-notice[role=status] {pointer-events:none}
-html[data-windows-titlebar]:not([data-fullscreen]) .di-notice {top:calc(var(--dsh-windows-titlebar-height) + 14px)}
+html[data-windows-titlebar]:not([data-fullscreen]) .di-notice {top:calc(var(--dsh-windows-titlebar-height,0px) + 14px)}
 .di-buddy-notice {display:grid;gap:3px;overflow-wrap:anywhere;white-space:pre-wrap}
 .di-buddy-notice strong {font-size:13px}

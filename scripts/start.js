@@ -2,8 +2,8 @@ import {existsSync, mkdirSync, writeFileSync} from 'node:fs'
 import {spawnSync} from 'node:child_process'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
-import {findCliInfo, isInstalled, root} from './dsh.js'
-import {requireSupportedNode} from './runtime.js'
+import {findCliInfo, isInstalled, requireLaunchProfile, root} from './dsh.js'
+import {requireSupportedNode,requireSupportedPlatform} from './runtime.js'
 
 function runBundled(info, args) {
   const env = {...process.env}
@@ -27,20 +27,22 @@ function runBundled(info, args) {
 
 async function run() {
   requireSupportedNode('start')
+  requireSupportedPlatform('start')
+  const profile = requireLaunchProfile('web')
   const info = findCliInfo()
   const cli = info.path
   console.error(`[dsh-icode] DSH CLI：形态=${info.kind}，版本=${info.version}，路径=${cli}`)
   const args = process.argv.slice(2)
   let cliArgs
   if (args[0] === '--remove-web') {
-    if (!isInstalled()) return console.log('当前 web 配置没有安装 dsh-icode。')
-    cliArgs = ['plugin', '--profile', 'web', 'remove', 'dsh-icode']
+    if (!isInstalled(profile)) return console.log('当前 web 配置没有安装 dsh-icode。')
+    cliArgs = ['plugin', '--profile', profile, 'remove', 'dsh-icode']
   } else if (args[0] === '--install-web') {
-    if (isInstalled()) return console.log('dsh-icode 已安装到 DSH web。')
-    cliArgs = ['plugin', '--profile', 'web', 'add', root]
+    if (isInstalled(profile)) return console.log('dsh-icode 已安装到 DSH web。')
+    cliArgs = ['plugin', '--profile', profile, 'add', root]
   } else {
     const overlay = []
-    if (!isInstalled()) {
+    if (!isInstalled(profile)) {
       const dir = join(root, '.local')
       const path = join(dir, 'dsh-icode.yml')
       const url = pathToFileURL(join(root, 'src', 'index.js')).href

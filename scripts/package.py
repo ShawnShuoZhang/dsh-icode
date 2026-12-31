@@ -9,9 +9,34 @@ import tarfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
+REQUIRED_RESOURCES = {
+    "package.json", "src/index.js", "src/client.js", "src/config-schema.js", "backend/main.py",
+    "start.cmd", "start-desktop.cmd", "node_modules/ws/package.json",
+    "tests/fixtures/echo/package.json", "tests/run-web.js", "docs/DETAIL.md", "docs/COVERAGE.md",
+    "docs/ACCEPTANCE.md", "docs/ENTRY-AUDIT.md",
+    "locale/en.json", "locale/zh.json", "icon.svg", "cordis.patch.yml", "README.md",
+    "docs/compat/contract.md", "docs/compat/matrix.json", "docs/compat/roadmap.md",
+}
+DISCOVERY = [("backend", "*.py"), ("scripts", "**/*"), ("tests", "**/*"), ("src", "**/*"), ("docs", "**/*"), ("locale", "*.json")]
+
+
+def required_resources(root=ROOT):
+    """Return every shipped source member that must exist and reach the archive."""
+    required = set(REQUIRED_RESOURCES)
+    for folder, glob in DISCOVERY:
+        required.update(p.relative_to(root).as_posix() for p in (root / folder).glob(glob) if p.is_file())
+    return required
+
+
+def validate_sources(root=ROOT):
+    """Fail readably before packing when a mandatory resource is absent locally."""
+    missing = sorted(key for key in required_resources(root) if not (root / key).is_file())
+    if missing:
+        raise ValueError(f"Missing required source resources: {missing}")
 
 
 def main():
+    validate_sources()
     package = json.loads((ROOT / "package.json").read_text("utf-8"))
     version = package["version"]
     if package["name"] != "dsh-icode" or not re.fullmatch(r"\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?", version):
@@ -32,12 +57,7 @@ def main():
                     or node.parts[0] == "node_modules" and node.parts[1] != "ws"):
                 raise ValueError(f"Unexpected archive member {key}")
             files[key] = tar.extractfile(member).read()
-    required = {"src/index.js", "src/client.js", "backend/main.py", "start.cmd", "start-desktop.cmd", "node_modules/ws/package.json",
-                "tests/fixtures/echo/package.json", "tests/run-web.js", "docs/DETAIL.md", "docs/COVERAGE.md",
-                "locale/en.json", "locale/zh.json", "icon.svg", "cordis.patch.yml", "README.md",
-                "docs/compat/contract.md", "docs/compat/matrix.json", "docs/compat/roadmap.md"}
-    for folder, glob in [("backend", "*.py"), ("scripts", "**/*"), ("tests", "**/*"), ("src", "**/*"), ("docs", "**/*"), ("locale", "*.json")]:
-        required.update(p.relative_to(ROOT).as_posix() for p in (ROOT / folder).glob(glob) if p.is_file())
+    required = required_resources()
     if missing := required - files.keys():
         raise ValueError(f"Missing from npm pack: {missing}")
     files["package-lock.json"] = (ROOT / "package-lock.json").read_bytes()

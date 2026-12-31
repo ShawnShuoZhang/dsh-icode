@@ -132,10 +132,31 @@ export function findCli() {
   return findCliInfo().path
 }
 
+export function resolveProfileName(name) {
+  const raw = name === undefined || name === null ? (process.env.DSH_PROFILE?.trim() || 'web') : name
+  if (typeof raw !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(raw) || raw === '.' || raw === '..') {
+    throw new Error(`profile 名称无效：${JSON.stringify(raw)}。仅允许 1-64 位字母/数字开头，后续字母数字点横线下划线；不接受路径分隔符或 ..。请检查 DSH_PROFILE。`)
+  }
+  return raw
+}
+
+// The two product launchers own exactly web/desktop profiles. A conflicting
+// DSH_PROFILE is rejected before any profile write; custom profiles remain
+// available to the low-level profileFile(name)/DSH CLI plugin commands.
+export function requireLaunchProfile(requested = 'web') {
+  const profile = resolveProfileName(requested)
+  const declared = process.env.DSH_PROFILE?.trim()
+  if (declared && declared !== profile) {
+    throw new Error(`DSH_PROFILE=${declared} 与当前启动入口 ${profile} 不匹配：start 仅管理 web profile，Desktop 仅管理 desktop profile；不会改写其它 profile。自定义 profile 请使用 DSH CLI plugin --profile <name>。`)
+  }
+  return profile
+}
+
 export function profileFile(name) {
+  const profile = resolveProfileName(name)
   const dir = process.env.DSH_HOME?.trim() || '~/.dsh'
   const home = dir === '~' ? homedir() : /^~[\\/]/.test(dir) ? join(homedir(),dir.slice(2)) : resolve(dir)
-  return join(home,'profiles',name,'package.json')
+  return join(home,'profiles',profile,'package.json')
 }
 
 export function isInstalled(name='web') {

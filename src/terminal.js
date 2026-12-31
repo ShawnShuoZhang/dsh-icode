@@ -215,8 +215,9 @@ function localShells(){
 }
 
 export class Terminals {
-  constructor(worker){
+  constructor(worker,{disabled=false}={}){
     this.worker=worker
+    this.disabled=disabled
     this.groups=new Map()
     this.listeners=new Map()
     this.stopped=false
@@ -233,6 +234,7 @@ export class Terminals {
     return term
   }
   async command(method,args){
+    if(this.disabled) throw new Error('安全模式已启用：iCode 面板的 DSH 终端依赖已关闭；请在 DSH 原标签使用终端，iCode 原生对话与双后端切换仍可用')
     const sid=owner(args)
     const [cwd]=await this.worker.call('session/roots',{sessionId:sid})
     if(this.stopped) throw new Error('终端服务已停止')
@@ -299,6 +301,7 @@ export class Terminals {
     return info
   }
   stream(method,args,sinks){
+    if(this.disabled) throw new Error('安全模式已启用：iCode 面板的 DSH 终端流已关闭；请在 DSH 原标签使用终端')
     const sid=owner(args)
     if(method==='terminal/watch'){
       const listeners=this.listeners.get(sid)??new Set()

@@ -1,6 +1,6 @@
 import { spawn, execFileSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,8 +20,17 @@ export function backendCompatibilityProblem(method, reply) {
 
 // The Desktop Host starts in profiles/desktop, which contains the app's
 // plugin manifests, not a project. Keep new iCode work out of that directory.
-function workingDirectory() {
-  if (process.env.DSH_ICODE_WORKDIR) return process.env.DSH_ICODE_WORKDIR
+export function workingDirectory() {
+  if (process.env.DSH_ICODE_WORKDIR) {
+    const dir = process.env.DSH_ICODE_WORKDIR
+    if (!existsSync(dir)) throw new Error('DSH_ICODE_WORKDIR 指向的目录不存在：' + dir + '。请先创建它，或把 DSH_ICODE_WORKDIR 设为已有目录；启动器不会静默创建该路径。')
+    try {
+      if (!statSync(dir).isDirectory()) throw new Error('not a directory')
+    } catch {
+      throw new Error('DSH_ICODE_WORKDIR 不是可用的目录：' + dir + '。请修正该环境变量。')
+    }
+    return dir
+  }
   if (!process.versions.electron) return process.cwd()
   const dir = join(homedir(),'Documents','iCode')
   mkdirSync(dir,{recursive:true})

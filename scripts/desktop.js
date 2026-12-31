@@ -4,8 +4,8 @@ import {spawn,spawnSync} from 'node:child_process'
 import {once} from 'node:events'
 import {dirname,isAbsolute,join,relative,resolve,sep} from 'node:path'
 import {homedir} from 'node:os'
-import {profileFile,isInstalled,root} from './dsh.js'
-import {requireSupportedNode} from './runtime.js'
+import {profileFile,isInstalled,requireLaunchProfile,root} from './dsh.js'
+import {requireSupportedNode,requireSupportedPlatform} from './runtime.js'
 
 const windows = process.platform === 'win32'
 const mac = process.platform === 'darwin'
@@ -85,6 +85,8 @@ async function launch({exe},wait) {
 
 export async function desktop(action) {
   requireSupportedNode('desktop')
+  requireSupportedPlatform('desktop')
+  requireLaunchProfile('desktop')
   if (!['start','install','remove'].includes(action))
     throw new Error('用法  node scripts/desktop.js start | install | remove')
   const profile = profileFile('desktop')

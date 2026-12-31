@@ -23,7 +23,11 @@ function traceRegistry(resultFactory) {
 test('W1-R-07: bridge trace defaults to redacted digests, restricts paths to the temp dir, and needs explicit RAW opt-in for evidence', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-icode-trace-review-'))
   const traceFile = join(dir, 'bridge-trace.jsonl')
-  const outside = resolve('review-trace-outside-' + process.pid + '.jsonl')
+  // Use the parent of the OS temp directory as the "outside" target. A plain
+  // relative path is not outside temp when this test runs from a temporary
+  // clean worktree (release/QA verification), which made the guard assertion
+  // depend on checkout location.
+  const outside = resolve(tmpdir(), '..', 'dsh-icode-trace-outside-' + process.pid + '.jsonl')
   const oldTrace = process.env.DSH_ICODE_BRIDGE_TRACE
   const oldRaw = process.env.DSH_ICODE_BRIDGE_TRACE_RAW
   t.after(() => {

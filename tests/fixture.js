@@ -34,6 +34,10 @@ export async function fixture({models=['ic-test','ic-alt']}={}) {
     DSH_TEST_MODEL_KEY:'local-fixture',
     DSH_ICODE_RECEIPTS:join(dir, 'receipts.txt'),
   }
+  // The test runner may itself be hosted inside DSH Desktop (ambient
+  // DSH_PROFILE=desktop); isolated launcher fixtures always start from their
+  // own profile choice.
+  delete env.DSH_PROFILE
   const patch = join(dir, 'test.yml')
   if(!models.length)delete env.CHRYS_MODEL_PROFILE
   const testPlugin = pathToFileURL(join(root,'tests/fixtures/echo/index.js')).href

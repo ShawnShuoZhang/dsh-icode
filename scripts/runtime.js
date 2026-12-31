@@ -36,6 +36,21 @@ export function isSupportedNode(version = process.versions.node) {
   return typeof engines.node === 'string' && inRange(version, engines.node)
 }
 
+// Support is declared only for Windows x64 where the real DSH Desktop/Web/CLI
+// baseline has been exercised. Do not guess macOS/Linux paths or touch profiles
+// there; this is an explicit controlled refusal, not an untested support claim.
+export function platformSupport(platform = process.platform) {
+  return platform === 'win32'
+    ? {supported: true, platform, reason: 'Windows x64 是当前唯一实测与声明的支持平台'}
+    : {supported: false, platform, reason: `当前平台 ${platform} 未声明支持/未验证；dsh-icode 仅在 Windows x64 上实测量产基线，macOS/Linux 不启动、不改 profile`}
+}
+
+export function requireSupportedPlatform(action = 'start') {
+  const support = platformSupport()
+  if (support.supported) return support
+  throw new Error(`${action} 已拒绝：${support.reason}。离线静态/打包检查可在其它平台运行，但不构成原生支持证据。`)
+}
+
 // Product entry points call this before touching a profile or starting a server.
 // Unsupported runtimes are refused unless an explicit diagnostic override is set.
 export function requireSupportedNode(action = 'start') {

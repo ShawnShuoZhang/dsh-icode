@@ -9,6 +9,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from chrys.service.workspaces.registry import WorkspaceRegistry
 from chrys.foundation.platform.files import atomic_write_owner_only_text
+from viewlock import ViewWriteLock
 
 
 def identity(path):
@@ -154,7 +155,11 @@ class Workspaces:
 
     def save(self):
         self.path.parent.mkdir(exist_ok=True, parents=True)
-        atomic_write_owner_only_text(self.path, json.dumps(self.state, ensure_ascii=False))
+        # Serialize writers from other Web/Desktop Host processes, then keep the
+        # existing owner-only atomic replace. Conflict times out readably; the
+        # last lock holder wins deterministically without corrupting view.json.
+        with ViewWriteLock(self.path):
+            atomic_write_owner_only_text(self.path, json.dumps(self.state, ensure_ascii=False))
 
     def add(self, path, title=None, uid=None):
         key = uid or identity(path)
