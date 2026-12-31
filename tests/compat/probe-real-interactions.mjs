@@ -25,6 +25,7 @@ import {createRequire} from 'node:module'
 import {setTimeout as delay} from 'node:timers/promises'
 import {fixture} from '../fixture.js'
 import {findCli, root} from '../../scripts/dsh.js'
+import '../../src/transport-contract.js'
 
 const require = createRequire(import.meta.url)
 const playwright = require(process.env.PLAYWRIGHT_MODULE || 'playwright')
@@ -33,10 +34,13 @@ let child, browser
 let failed = null
 const DSH_VERSION = '0.4.0-rc.2'
 const DSH_PACKAGE = '@deepseek-ai/dsh-client-ui-connectors'
-const SHARED = new Set(['settings/describe', 'pluginInventory/list', 'web/listProviders', 'directoryPicker/pick', 'directoryPicker/list', 'directoryPicker/createDirectory', 'remoteConnection/status'])
-const DENY_PATH = /^(?:pluginManager\/(?!listBundles)|account\/|connectorAccounts\/|connectors\/|mcpManager\/|cuaAccess\/|deviceHub\/|schedule\/|automation\/)/
-const SPECIAL_RPC = new Set(['pluginManager/listBundles'])
-const audit = {dshVersion: DSH_VERSION, iCodeVersion: '0.43.0', node: process.versions.node,
+const transportContract = globalThis.__DSH_ICODE_TRANSPORT_CONTRACT__
+const NATIVE_SHARED = new Set(transportContract.nativeShared)
+const WORKER_ALLOWED = new Set(transportContract.workerRpc)
+const NATIVE_CONDITIONAL = new Map(transportContract.nativeConditional.map(rule => [rule.path, new Set(rule.namespaces)]))
+const expectedRoute = attempt => NATIVE_SHARED.has(attempt.path) || NATIVE_CONDITIONAL.get(attempt.path)?.has(attempt.ns) ? 'native'
+  : WORKER_ALLOWED.has(attempt.path) ? 'worker' : 'denied'
+const audit = {contract: transportContract.schema, contractRevision: transportContract.revision, dshVersion: transportContract.dshVersion, iCodeVersion: '0.43.0', node: process.versions.node,
   baseline: null, cases: [], violations: [], stats: {attempts: 0, nativeSuccess: 0, deniedExplicit: 0, workerSuccess: 0, workerError: 0, nativeError: 0, unknown: 0, wsItems: 0, wsDisabledExplicit: 0, wsWorkerError: 0, wsOtherError: 0}}
 
 // The temp profile is isolated under %TEMP%/dsh-icode-test-*; adding this
@@ -129,15 +133,17 @@ function summarizeObservation(label, raw, ctx) {
     let destination = 'none'
     if (net.some(r => r.path === '/api/' + path) || net.some(r => r.path === '/api/' + a.input)) destination = 'native'
     else if (net.some(r => r.path === '/icode/rpc' && r.rpc === path)) destination = 'worker'
+    a.path = path
+    const expected = expectedRoute(a)
     let kind
-    if (a.rpcOk === true) kind = destination === 'native' ? 'native-success' : destination === 'worker' ? 'worker-success' : 'unknown-success'
-    else if (a.rpcOk === false) {
-      if (destination === 'worker') kind = 'worker-error'
-      else if (destination === 'native') kind = 'native-error'
-      else if (destination === 'none' && /^请在 DSH 标签使用/.test(a.error || '')) kind = 'denied-explicit'
-      else kind = 'unknown-error'
-    } else kind = 'transport-error'
-    const entry = {input: a.input, path, destination, kind, status: a.status, rpcOk: a.rpcOk, code: a.code, error: a.error, details: a.details ?? null, valueBrief: a.valueBrief}
+    if (expected === 'native' && destination === 'native' && a.rpcOk === true) kind = 'native-success'
+    else if (expected === 'worker' && destination === 'worker' && a.rpcOk === true) kind = 'worker-success'
+    else if (expected === 'denied' && destination === 'none' && a.rpcOk === false && a.code === 'gateway/invocation-unavailable' && a.details?.endpoint === path && /^请在 DSH 标签使用/.test(a.error || '')) kind = 'denied-explicit'
+    else if (expected === 'denied' && destination === 'worker' && a.rpcOk === true) kind = 'silent-fake-success'
+    else if (destination === 'worker') kind = 'worker-error'
+    else if (destination === 'native') kind = 'native-error'
+    else kind = 'unknown-error'
+    const entry = {input: a.input, path, expected, destination, kind, status: a.status, rpcOk: a.rpcOk, code: a.code, error: a.error, details: a.details ?? null, valueBrief: a.valueBrief}
     obs.attempts.push(entry)
     audit.stats.attempts++
     if (kind === 'native-success') audit.stats.nativeSuccess++
@@ -145,15 +151,8 @@ function summarizeObservation(label, raw, ctx) {
     else if (kind === 'worker-success') audit.stats.workerSuccess++
     else if (kind === 'worker-error') { audit.stats.workerError++; audit.violations.push({type: 'worker-error', case: ctx.caseId, step: label, ...entry}) }
     else if (kind === 'native-error') { audit.stats.nativeError++; audit.violations.push({type: 'native-error', case: ctx.caseId, step: label, ...entry}) }
+    else if (kind === 'silent-fake-success') { audit.stats.unknown++; obs.silentFakeSuccess.push(entry); audit.violations.push({type: 'silent-fake-success', case: ctx.caseId, step: label, ...entry}) }
     else { audit.stats.unknown++; audit.violations.push({type: kind, case: ctx.caseId, step: label, ...entry}) }
-    if (kind === 'worker-success' && DENY_PATH.test(path) && !SPECIAL_RPC.has(path)) {
-      obs.silentFakeSuccess.push(entry)
-      audit.violations.push({type: 'silent-fake-success', case: ctx.caseId, step: label, ...entry})
-    }
-    if (kind === 'worker-success' && !SHARED.has(path) && !SPECIAL_RPC.has(path) && !a.valueBrief) {
-      // A worker success with no concrete result value is suspicious only when
-      // backend marks optional placeholders; keep explicit list of observed successes.
-    }
   }
   for (const e of raw.ws) {
     if (e.kind === 'sent' && e.type === 'open') { ctx.wsStreams.set(e.streamId, e.endpoint); obs.wsOpens.push(e.endpoint); continue }
@@ -473,6 +472,7 @@ try {
       const native = value.fetch.bind(value)
       value.fetch = async function(input, init) {
         const rec = {input: String(input), method: init?.method || 'GET'}
+        try { rec.ns = JSON.parse(init?.body || 'null')?.payload?.args?.ns } catch {}
         try {
           const res = await native(input, init)
           rec.status = res.status
@@ -497,18 +497,20 @@ try {
       transport = value
     }})
   }, {dir: pickerDir})
-  // First page establishes the per-page startup baseline (41 attempts) and is
-  // reused for the first scenario; every later scenario is a fresh real iframe.
+  // First page establishes the per-page startup baseline (39 attempts after
+  // W1-R-12 removed the follow-up deviceHub/list HTTP probe) and is reused for
+  // the first scenario; every later scenario is a fresh real iframe.
   for (let index = 0; index < scenarios.length; index++) {
     const scenario = scenarios[index]
     const ctx = await openAuditPage(url)
     ctx.caseId = scenario.id; ctx.wsStreams = new Map()
     if (index === 0) {
-      // The first default-profile iframe must reproduce both the early shell
-      // probes and the slower cuaAccess probes (41 total). Wait for all of them.
-      for (let i = 0; i < 100; i++) {
+      // The first default-profile iframe must reproduce all expected early shell
+      // probes and the slower cuaAccess/schedule probes (39 total after W1-R-12).
+      // Wait for them; some startup notices can lag beyond 15s on a cold profile.
+      for (let i = 0; i < 220; i++) {
         const n = await ctx.frame().evaluate(() => window.__T25_TRANSPORT_LOG__?.length || 0).catch(() => 0)
-        if (n >= 41) break
+        if (n >= 39) break
         await delay(150)
       }
     }
@@ -516,10 +518,17 @@ try {
     if (index === 0) {
       audit.baseline = {attempts: startup.attempts.length, kinds: Object.fromEntries([...new Set(startup.attempts.map(a => a.kind))].map(k => [k, startup.attempts.filter(a => a.kind === k).length])),
         inputs: [...new Set(startup.attempts.map(a => a.path))].sort(), wsOpens: [...new Set(startup.wsOpens)], wsItems: startup.wsItems, wsErrors: startup.wsErrors}
-      // The dedicated probe-real-transport.mjs preserves the canonical 41-attempt default-profile baseline. With the opt-in connectors bundle in this isolated profile, slow cuaAccess startup announcements race with the first poll and yield 33-41 attempts; every attempt must still be native-success, denied-explicit or worker-success.
+      // The dedicated probe-real-transport.mjs is the canonical default-profile baseline. W1-R-12 now makes the startup deviceHub/presence watch explicitly unavailable, so the old follow-up deviceHub/list HTTP attempt is no longer issued (39 attempts observed; 33-41 range still tolerates the opt-in connectors race). Every attempt must be native-success, denied-explicit or worker-success.
       assert.ok(startup.attempts.length >= 33 && startup.attempts.length <= 41, 'interaction startup baseline out of observed 33-41 range; got ' + startup.attempts.length)
       assert.equal(startup.attempts.filter(a => !['native-success', 'denied-explicit', 'worker-success'].includes(a.kind)).length, 0)
-      assert.equal(startup.wsErrors.length, 0, 'healthy startup must have no shell stream errors')
+      // W1-R-12: dynamic account/connector/device watches are explicitly
+      // unavailable instead of fabricated baseline items. No other startup
+      // stream error is tolerated.
+      assert.equal(startup.wsErrors.filter(e => e.code !== 'gateway/invocation-unavailable' || !/请在 DSH 标签使用/.test(e.error || '')).length, 0,
+        'healthy startup may only contain explicit unavailable dynamic shell streams: ' + JSON.stringify(startup.wsErrors))
+      for (const endpoint of ['deviceHub/presence', 'account/watch', 'connectorAccounts/watch'])
+        assert.ok(startup.wsErrors.some(e => e.endpoint === endpoint && e.details?.endpoint === endpoint),
+          'startup must explicitly refuse dynamic stream ' + endpoint + ': ' + JSON.stringify(startup.wsErrors))
       console.log('INTERACTION_STARTUP_BASELINE_OK ' + JSON.stringify(audit.baseline))
     } else {
       assert.equal(startup.attempts.filter(a => !['native-success', 'denied-explicit', 'worker-success'].includes(a.kind)).length, 0, scenario.id + ': fresh iframe startup may replay fewer attempts after temp-profile state changes, but every attempt must still have an allowed outcome')
@@ -543,7 +552,7 @@ try {
   }
   audit.stats.violations = audit.violations.length
   if (process.env.DSH_ICODE_INTERACTION_OUT) writeFileSync(process.env.DSH_ICODE_INTERACTION_OUT, JSON.stringify(audit, null, 2) + '\n')
-  console.log('INTERACTION_SUMMARY ' + JSON.stringify({node: audit.node, dshVersion: audit.dshVersion, interactionStartupObserved: audit.baseline.attempts, dedicatedDefaultBaseline41Preserved: true, cases: audit.cases.length, stats: audit.stats,
+  console.log('INTERACTION_SUMMARY ' + JSON.stringify({node: audit.node, contract: audit.contract, contractRevision: audit.contractRevision, dshVersion: audit.dshVersion, workerAllowlistCount: WORKER_ALLOWED.size, interactionStartupObserved: audit.baseline.attempts, dedicatedDefaultBaselineAttempts: audit.baseline.attempts, dynamicShellStreamsDisabled: 3, baselineWsDisabledExplicit: audit.baseline.wsErrors.length, cases: audit.cases.length, stats: audit.stats,
     violationKinds: audit.violations.map(v => [v.type, v.case, v.path || v.endpoint, v.error || v.code])}))
   if (audit.violations.length) {
     failed = new Error('DSH-INT-34 interaction audit found ' + audit.violations.length + ' unexpected iCode-worker errors; DSH-INT-34 remains blocked')

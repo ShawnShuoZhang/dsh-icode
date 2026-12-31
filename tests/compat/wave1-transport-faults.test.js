@@ -2,20 +2,26 @@
 // Executes the real src/client.js and src/boot.js sources in isolated Node VM
 // harnesses; real-browser counterparts live in tests/compat/probe-real-*.mjs.
 import assert from 'node:assert/strict'
+import {createServer} from 'node:http'
+import WebSocket from 'ws'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
 import test from 'node:test'
+import {setTimeout as delay} from 'node:timers/promises'
 import {apply as applyHost, disabledStream, dshOnlyStreamFeature} from '../../src/index.js'
+import '../../src/transport-contract.js'
 
 const clientSource = readFileSync(new URL('../../src/client.js', import.meta.url), 'utf8')
 const bootSource = readFileSync(new URL('../../src/boot.js', import.meta.url), 'utf8')
+const transportContractSource = readFileSync(new URL('../../src/transport-contract.js', import.meta.url), 'utf8')
+const transportContract = globalThis.__DSH_ICODE_TRANSPORT_CONTRACT__
 const requiredNames = (() => {
   const block = clientSource.match(/const names=\[([\s\S]*?)\]\s*let real=/)
   assert.ok(block, 'client.js required primitives list must remain discoverable')
   return [...block[1].matchAll(/'([^']+)'/g)].map(m => m[1])
 })()
 
-function applyClient(primitives, {slotFault} = {}) {
+function applyClient(primitives, {slotFault, slotDelayMs = 12, lateSlots = []} = {}) {
   const issues = []
   const attemptedSlots = []
   const react = {createElement: (type, props, ...children) => ({type, props, children}),
@@ -31,7 +37,8 @@ function applyClient(primitives, {slotFault} = {}) {
     __ModuleLoader__: {load(definition) { this.definition = definition }},
     addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
   }
-  runInNewContext(clientSource, {window, console: {warn() {}, log() {}, error() {}}, navigator: {}})
+  runInNewContext(clientSource, {window, console: {warn() {}, log() {}, error() {}}, navigator: {},
+    setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms, slotDelayMs)), clearTimeout})
   const module = window.__ModuleLoader__.definition.factory(name => {
     if (name === 'react') return react
     if (name === '@deepseek-ai/dsh-client-ui-primitives/client') return primitives
@@ -44,7 +51,14 @@ function applyClient(primitives, {slotFault} = {}) {
   }
   const ctx = {get: name => services[name], remote: services.remote, effect: cb => cb(), on() {},
     inject(names, cb) { return names.every(n => Object.hasOwn(services, n)) ? cb({...Object.fromEntries(names.map(n => [n, services[n]])), effect: f => f(), on() {}}) : undefined },
-    slots: {inject(name, callback) { attemptedSlots.push(name); return slotFault && slotFault(name) ? undefined : callback?.() },
+    slots: {inject(name, callback) {
+        attemptedSlots.push(name)
+        if (lateSlots.includes(name)) {
+          const timer = setTimeout(() => callback?.(), 5)
+          return () => clearTimeout(timer)
+        }
+        return slotFault && slotFault(name) ? undefined : callback?.()
+      },
       register(entry) { registered.push(entry.name + ':' + (entry.id || entry.key)); return () => {} }}}
   let error = null
   try { module.apply(ctx) } catch (e) { error = e }
@@ -73,6 +87,32 @@ test('DSH-INT-25: real client accepts React.forwardRef object exports (Button) a
   complete.Button = {render: 'not-a-function'}
   const malformed = applyClient(complete)
   assert.match(malformed.issues.find(i => i.feature === 'ui.primitives').message, /缺失导出 1\/37（Button）/)
+
+  // W1-R-09: truthy non-symbol $$typeof or a symbol marker with a
+  // non-callable render field must fall back to builtins with a diagnostic.
+  for (const bad of [
+    {$$typeof: 'x', render() {}},
+    {$$typeof: Symbol.for('react.forward_ref'), render: 'not-a-function'},
+    {$$typeof: Symbol.for('react.memo'), type: {render: 'bad'}},
+  ]) {
+    complete.Button = bad
+    const rejected = applyClient(complete)
+    assert.equal(rejected.error, null)
+    const diagnostic = rejected.issues.filter(i => i.feature === 'ui.primitives')
+    assert.equal(diagnostic.length, 1, JSON.stringify(bad) + ' must produce one visible fallback diagnostic')
+    assert.match(diagnostic[0].message, /缺失导出 1\/37（Button）/)
+    assert.ok(!requiredNames.includes('MISSING'))
+  }
+  // Known React wrapper shapes with the guaranteed callable structure pass.
+  for (const good of [
+    {$$typeof: Symbol.for('react.forward_ref'), render() {}},
+    {$$typeof: Symbol.for('react.memo'), type: () => ({})},
+  ]) {
+    complete.Button = good
+    const accepted = applyClient(complete)
+    assert.equal(accepted.error, null)
+    assert.deepEqual(accepted.issues.filter(i => i.feature === 'ui.primitives'), [])
+  }
 })
 
 class FakeStorage {
@@ -101,7 +141,7 @@ function anchorClass() {
   return FakeAnchor
 }
 
-function bootVm({desktop = false, mutate} = {}) {
+function bootVm({desktop = false, mutate, contract = true} = {}) {
   const rawStore = new FakeStorage({'dsh.sessions.current': 'outer-session', 'dsh.theme': 'dark', 'foreign': 'keep'})
   const sessionStore = new FakeStorage()
   const body = fakeElement('body'), docElement = fakeElement('html'), parentShell = fakeElement('html')
@@ -122,7 +162,7 @@ function bootVm({desktop = false, mutate} = {}) {
   win.window = win
   if (desktop) parent.dshIcode = {shortcutConfig: () => ({revision: 1})}
   mutate?.({win, rawStore, sessionStore, body, docElement, parentShell, parent, document})
-  runInNewContext(bootSource, win)
+  runInNewContext((contract ? transportContractSource + ';' + String.fromCharCode(10) : '') + bootSource, win)
   return {win, rawStore, sessionStore, body, docElement, parentShell, parent, document, notices, warnings, nativeCalls,
     setNative(handler) { nativeHandler = handler },
     integration: () => win.dshIcode?.integration?.() || [],
@@ -521,7 +561,7 @@ test('DSH-INT-14/15: Host route API missing/throwing register, registerUpgrade, 
   }
 })
 
-test('DSH-INT-27: each used slot family independently missing/renamed keeps unrelated registrations and emits its own visible diagnostic', () => {
+test('DSH-INT-27: each used slot family independently missing/renamed keeps unrelated registrations and emits its own visible diagnostic after settle', async () => {
   const complete = Object.fromEntries(requiredNames.map(name => [name, () => ({})]))
   const baseline = applyClient(complete)
   assert.equal(baseline.error, null)
@@ -535,6 +575,9 @@ test('DSH-INT-27: each used slot family independently missing/renamed keeps unre
   for (const missingSlot of families) {
     const variant = applyClient(complete, {slotFault: name => name === missingSlot})
     assert.equal(variant.error, null, missingSlot + ' missing must not throw: ' + variant.error)
+    // W1-R-08: absence is deferred; nothing is reported synchronously.
+    assert.deepEqual(variant.issues.filter(i => i.feature === 'slot.' + missingSlot), [], missingSlot + ' must not warn before settle')
+    await delay(40)
     const ownDiagnostics = variant.issues.filter(i => i.feature === 'slot.' + missingSlot)
     assert.equal(ownDiagnostics.length, 1, missingSlot + ' must emit exactly one visible diagnostic: ' + JSON.stringify(variant.issues))
     assert.ok(ownDiagnostics[0].message.includes(missingSlot), missingSlot + ' diagnostic must name the slot: ' + ownDiagnostics[0].message)
@@ -553,4 +596,184 @@ test('DSH-INT-27: each used slot family independently missing/renamed keeps unre
     checkedEntries += expectedOwn.length
   }
   assert.ok(checkedEntries >= 15, 'at least 15 slot-owned registrations checked, got ' + checkedEntries)
+})
+
+test('W1-R-08 DSH-INT-27: optional slot registration within the settle window produces no visible diagnostic and retracts any capability', async () => {
+  const complete = Object.fromEntries(requiredNames.map(name => [name, () => ({})]))
+  const baseline = applyClient(complete)
+  const families = [...new Set(baseline.attemptedSlots)]
+  for (const lateSlot of families) {
+    const variant = applyClient(complete, {lateSlots: [lateSlot]})
+    assert.equal(variant.error, null, lateSlot + ' late callback must not throw')
+    await delay(20)
+    assert.deepEqual(variant.issues.filter(i => i.feature.startsWith('slot.')), [], lateSlot + ' registering within settle window must not emit a visible slot warning')
+    for (const entry of baseline.registered.filter(x => x.startsWith(lateSlot + ':')))
+      assert.ok(variant.registered.includes(entry), lateSlot + ' late callback must still register ' + entry)
+    await delay(40)
+    assert.deepEqual(variant.issues.filter(i => i.feature.startsWith('slot.')), [], lateSlot + ' must stay slot-warning-free after settle')
+  }
+})
+
+test('W1-R-01 DSH-INT-34: versioned explicit allowlist denies every unknown, future, renamed and malicious-path RPC with zero native/worker fetch', async () => {
+  assert.equal(transportContract.schema, 'dsh-icode.transport-contract/1')
+  assert.equal(transportContract.dshVersion, '0.4.0-rc.2')
+  assert.equal(transportContract.unknownPolicy, 'deny-gateway-invocation-unavailable')
+  for (const key of ['nativeShared', 'workerRpc', 'nativeConditional']) {
+    assert.ok(Array.isArray(transportContract[key]), key + ' manifest list')
+    assert.equal(new Set(transportContract[key].map(item => typeof item === 'string' ? item : item.path)).size, transportContract[key].length, key + ' must not contain duplicates')
+  }
+  for (const path of ['settings/describe', 'pluginInventory/list', 'web/listProviders', 'directoryPicker/pick', 'directoryPicker/list', 'directoryPicker/createDirectory', 'remoteConnection/status'])
+    assert.ok(transportContract.nativeShared.includes(path), path + ' must stay native-shared')
+  assert.deepEqual(transportContract.nativeConditional.map(rule => [rule.path, [...rule.namespaces]]), [['settings/mutate', ['ui-theme', 'locale']]])
+  for (const path of ['session/create', 'session/list', 'session/prompt', 'commands/execute', 'commands/list', 'workflow/list', 'workflow/start', 'models/catalog', 'agentPresets/list', 'config/saveSettings', 'permissionPresets/set', 'workspace/updateEnvironment', 'terminal/create', 'pluginManager/listBundles', 'workspaceFiles/read'])
+    assert.ok(transportContract.workerRpc.includes(path), path + ' must be explicit worker-allowed')
+  for (const denied of ['settings/update', 'remoteConnection/pairingRequests', 'pluginManager/listPlugins', 'pluginManager/inspect', 'connectors/scanImports', 'mcpManager/list'])
+    assert.ok(!transportContract.nativeShared.includes(denied) && !transportContract.workerRpc.includes(denied), denied + ' must not be allowlisted')
+
+  const h = bootVm()
+  let seq = 0
+  const call = (path, args = {}) => h.win.__DSH_TRANSPORT__.fetch('api/' + path, {
+    method:'POST', headers:{'content-type':'application/json'},
+    body:JSON.stringify({type:'client-request',rpcId:'w1-' + (++seq),method:path,payload:{args}}),
+  })
+  // Exact equality only: unknown families, plausible future names inside known
+  // families, renamed methods, trailing whitespace and path traversal are all denied.
+  const unlisted = [
+    'unknown/newFeature', 'futureRpc/anything',
+    'session/futureRpc', 'session/plan', 'session/create/extra',
+    'workspace/futureFlow', 'workspace/rename/../../x',
+    'config/futureAction', 'workflow/futureStep', 'workflow/start/extra',
+    'models/futureCatalog', 'agentPresets/future', 'terminal/futureCommand',
+    'icode/futureView', 'commands/futureCommand', 'permissionPresets/future',
+    'pluginManager/futureInstall', 'connectors/future', 'mcpManager/future',
+    'settings/futureKey', 'remoteConnection/futurePair', 'account/future',
+    'schedule/future', 'cuaAccess/future', 'deviceHub/future', 'automation/future',
+    'session//create', 'terminal/create;rm', 'session/create ', 'model\u200bcatalog',
+    '../icode/rpc', '../../api/session/create', 'workspaceFiles/futureRead',
+  ]
+  for (const path of unlisted) {
+    const before = h.nativeCalls.length
+    const res = await call(path, {ns:'future', value:true})
+    assert.equal(res.status, 200, path)
+    const body = await res.json()
+    assert.equal(body.type, 'server-response', path)
+    assert.match(body.rpcId, /^w1-\d+$/, path)
+    assert.equal(body.result.ok, false, path + ' must never fake success')
+    assert.equal(body.result.error.code, 'gateway/invocation-unavailable', path)
+    assert.deepEqual(body.result.error.details, {endpoint:path}, path)
+    assert.ok(body.result.error.message.startsWith('请在 DSH 标签使用'), path + ': ' + body.result.error.message)
+    assert.ok(body.result.error.message.includes(path), 'error must name exact endpoint ' + path)
+    assert.equal(h.nativeCalls.length, before, path + ' must issue zero native/worker fetches: ' + JSON.stringify(h.nativeCalls.slice(before)))
+  }
+  // Manifest missing/malformed also fails closed: even previously allowed paths deny with zero fetch.
+  const absent = bootVm({contract:false})
+  const noContractBefore = absent.nativeCalls.length
+  const denied = await absent.win.__DSH_TRANSPORT__.fetch('api/agentPresets/list', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({type:'client-request',rpcId:'missing-contract',method:'agentPresets/list',payload:{args:{}}})})
+  const deniedBody = await denied.json()
+  assert.equal(deniedBody.result.error.code, 'gateway/invocation-unavailable')
+  assert.deepEqual(deniedBody.result.error.details, {endpoint:'agentPresets/list'})
+  assert.equal(absent.nativeCalls.length, noContractBefore)
+  assert.ok(absent.integration().some(i => i.feature === 'transport.contract' && /允许清单缺失或形状不兼容/.test(i.message)))
+})
+
+test('W1-R-02 DSH-INT-19/26: real apply() pluginEvents/follow returns minimal baseline with readable diagnostics for missing/non-function/throwing clientModules', async () => {
+  async function pluginFollow(clientModules) {
+    const warnings = [], cleanups = [], upgrades = []
+    const ctx = {
+      webServer: {register() { return () => {} }, registerUpgrade(route) { upgrades.push(route); return () => {} }},
+      logger: {info() {}, warn(message) { warnings.push(String(message)) }},
+      get(name) { return name === 'clientModules' ? clientModules : undefined },
+      on() {},
+      effect(run) { const cleanup = run(); if (typeof cleanup === 'function') cleanups.push(cleanup); return cleanup },
+    }
+    applyHost(ctx, {tools: {enabled: false}})
+    assert.equal(upgrades.length, 1)
+    const upgrade = upgrades[0]
+    assert.equal(upgrade.path, '/icode/api/remote.mux')
+    const peer = {principal: {kind: 'owner'}, signal: new AbortController().signal}
+    const server = createServer()
+    server.on('upgrade', (req, socket, head) => {
+      try { upgrade.handler(req, socket, head, peer) } catch { socket.destroy() }
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    const ws = new WebSocket('ws://127.0.0.1:' + server.address().port + '/icode/api/remote.mux')
+    await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject) })
+    const frame = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('pluginEvents/follow frame timeout')), 4000)
+      ws.once('message', data => { clearTimeout(timer); resolve(JSON.parse(data.toString())) })
+      ws.send(JSON.stringify({type:'open', streamId:'plugin-events', endpoint:'pluginEvents/follow', payload:{args:{}}}))
+    })
+    const closed = new Promise(resolve => ws.once('close', resolve))
+    ws.close()
+    await closed
+    await new Promise(resolve => server.close(resolve))
+    for (const cleanup of cleanups) await Promise.resolve(cleanup())
+    return {frame, warnings}
+  }
+  const minimal = {rev: '', entries: [], batches: []}
+  const missing = await pluginFollow(undefined)
+  assert.deepEqual(missing.frame, {type: 'item', streamId: 'plugin-events', value: {type: 'baseline', graph: minimal}})
+  assert.ok(missing.warnings.some(line => /clientModules 不可用，pluginEvents\/follow 已降级为最小基线/.test(line)), JSON.stringify(missing.warnings))
+  for (const bad of [missing]) assert.ok(!JSON.stringify(bad.frame).match(/tools is not defined|gateway\/internal/))
+
+  const wrongShape = await pluginFollow({graphFor: 'not-a-function'})
+  assert.deepEqual(wrongShape.frame, {type: 'item', streamId: 'plugin-events', value: {type: 'baseline', graph: minimal}})
+  assert.ok(wrongShape.warnings.some(line => /clientModules 不可用，pluginEvents\/follow 已降级为最小基线/.test(line)), JSON.stringify(wrongShape.warnings))
+  assert.ok(!JSON.stringify(wrongShape.frame).match(/tools is not defined|gateway\/internal/))
+
+  const throwing = await pluginFollow({graphFor() { throw new Error('graph exploded') }})
+  assert.deepEqual(throwing.frame, {type: 'item', streamId: 'plugin-events', value: {type: 'baseline', graph: minimal}})
+  assert.ok(throwing.warnings.some(line => /clientModules\.graphFor 失败，pluginEvents\/follow 已降级：graph exploded/.test(line)), JSON.stringify(throwing.warnings))
+  assert.ok(!JSON.stringify(throwing.frame).match(/tools is not defined|gateway\/internal/))
+})
+
+test('W1-R-12 DSH-INT-19: dynamic account/connector/device shell watches fail explicitly through real apply() instead of fabricating signed-out/empty/presence data', async () => {
+  async function openShell(endpoint) {
+    const warnings = [], cleanups = [], upgrades = []
+    const ctx = {
+      webServer: {register() { return () => {} }, registerUpgrade(route) { upgrades.push(route); return () => {} }},
+      logger: {info() {}, warn(message) { warnings.push(String(message)) }},
+      get(name) { return name === 'clientModules' ? {graphFor: () => ({rev: 'r', entries: [], batches: []})} : undefined },
+      on() {},
+      effect(run) { const cleanup = run(); if (typeof cleanup === 'function') cleanups.push(cleanup); return cleanup },
+    }
+    applyHost(ctx, {tools: {enabled: false}})
+    const upgrade = upgrades[0]
+    const peer = {principal: {kind: 'owner'}, signal: new AbortController().signal}
+    const server = createServer()
+    server.on('upgrade', (req, socket, head) => {
+      try { upgrade.handler(req, socket, head, peer) } catch { socket.destroy() }
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    const ws = new WebSocket('ws://127.0.0.1:' + server.address().port + '/icode/api/remote.mux')
+    await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject) })
+    const frame = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(endpoint + ' frame timeout')), 4000)
+      ws.once('message', data => { clearTimeout(timer); resolve(JSON.parse(data.toString())) })
+      ws.send(JSON.stringify({type:'open', streamId:'shell-' + endpoint, endpoint, payload:{args:{}}}))
+    })
+    const closed = new Promise(resolve => ws.once('close', resolve))
+    ws.close()
+    await closed
+    await new Promise(resolve => server.close(resolve))
+    for (const cleanup of cleanups) await Promise.resolve(cleanup())
+    return {frame, warnings}
+  }
+  // The two truthful UI lifecycle baselines remain available.
+  const remote = await openShell('remoteAccess/follow')
+  assert.deepEqual(remote.frame, {type: 'item', streamId: 'shell-remoteAccess/follow', value: {type: 'baseline', owner: true}})
+  const events = await openShell('pluginEvents/follow')
+  assert.equal(events.frame.type, 'item')
+  assert.equal(events.frame.value.type, 'baseline')
+  // Dynamic DSH state is never fabricated by a fake signed-out/empty/presence item.
+  for (const [endpoint, feature] of [['deviceHub/presence', '设备在线状态'], ['account/watch', '账号登录状态'], ['connectorAccounts/watch', '连接器账号']]) {
+    const result = await openShell(endpoint)
+    assert.equal(result.frame.type, 'error', endpoint + ' must be an explicit disabled stream: ' + JSON.stringify(result.frame))
+    assert.equal(result.frame.streamId, 'shell-' + endpoint)
+    assert.equal(result.frame.error.code, 'gateway/invocation-unavailable', endpoint)
+    assert.deepEqual(result.frame.error.details, {endpoint}, endpoint)
+    assert.ok(result.frame.error.message.startsWith('请在 DSH 标签使用' + feature), result.frame.error.message)
+    assert.ok(result.frame.error.message.includes(endpoint), result.frame.error.message)
+    assert.ok(!('value' in result.frame), endpoint + ' must not carry a fabricated item value')
+  }
 })

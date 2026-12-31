@@ -7,9 +7,20 @@ import {delimiter, join, resolve} from 'node:path'
 export const root = resolve(import.meta.dirname, '..')
 const entry = '@deepseek-ai/dsh/lib/bin.js'
 const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-const tokens = String(manifest.engines?.dsh || '').split('||').map(s => s.trim()).filter(Boolean)
-// The declared DSH range is the single source of truth for CLI version checks.
-export const supportedDshVersions = Object.freeze(tokens.map(token => token.replace(/^[=^~]+/, '')).filter(Boolean))
+const EXACT_SEMVER = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+// W1-R-11: engines.dsh is an exact pin list only (one version, or several
+// exact versions separated by ||). Semver operators/ranges are rejected in
+// the manifest instead of being stripped or compared as raw strings.
+export function parseSupportedDshVersions(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) throw new Error('package.json engines.dsh 缺失：只允许填写精确 DSH 版本（例如 0.4.0-rc.2）')
+  const tokens = raw.split('||').map(token => token.trim())
+  if (!tokens.length || tokens.some(token => !token || !EXACT_SEMVER.test(token))) {
+    throw new Error(`package.json engines.dsh 必须是精确 DSH 版本 pin（可用 || 分隔多个精确版本，不允许 ^ ~ >= * x 或空格范围）：${raw}`)
+  }
+  return Object.freeze([...new Set(tokens)])
+}
+// The declared exact pins are the single source of truth for CLI checks.
+export const supportedDshVersions = parseSupportedDshVersions(manifest.engines?.dsh)
 export const testedVersion = supportedDshVersions[0] || ''
 
 function versionFromPackageFile(cli) {

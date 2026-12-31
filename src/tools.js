@@ -1,15 +1,17 @@
-import {randomUUID} from 'node:crypto'
-import {appendFileSync} from 'node:fs'
+import {createHash, randomUUID} from 'node:crypto'
+import {appendFileSync, chmodSync, lstatSync, realpathSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {basename, dirname, join, resolve, sep} from 'node:path'
 
 // DSH tools may only run outside a DSH Agent when their definition declares an
 // independent host. Names are never used to *grant* safety. Round-3 evidence
 // against real DSH 0.4.0-rc.2 showed that the metadata is not sufficient on its
 // own: the shared Team-board tools (team_task_*) are declared `independent`
-// because they work without an Agent, yet they mutate shared state. Default
-// exposure therefore requires BOTH independent metadata AND that the tool is
-// not in the known DSH shared/session-state families below. Explicit
-// config.tools.allow remains the only way to opt those tools in; deny always
-// wins. Unknown third-party tools that declare `independent` stay eligible.
+// because they work without an Agent, yet they mutate shared state. Metadata
+// is self-reported by the tool and therefore cannot grant exposure: the
+// default catalog is closed for every tool (known shared families, unknown
+// third-party tools, and future built-ins). Explicit config.tools.allow is
+// the only way to opt any tool in; deny always wins.
 const SHARED_STATE_PREFIXES = [
   'agent_teams_', 'team_task_', 'session_', 'terminal_', 'user_terminal_',
   'remote_ssh_', 'mover_', 'subagent_', 'job_', 'ops_', 'schedule_', 'mcp__',
@@ -38,6 +40,67 @@ function sharedStateTool(name) {
 // iCode approval or a DSH user rejection.
 const AGENTLESS_ASK_GUIDANCE = '无 Agent 时不支持 DSH each-ask：当前 iCode 工具桥为独立调用，DSH 返回 APPROVAL_UNAVAILABLE 并拒绝，工具未执行；请在 DSH 原标签使用需要 each-ask 审批的工具（或改用 DSH 支持的无 each-ask 策略）。'
 
+// Evidence trace privacy (W1-R-07). DSH_ICODE_BRIDGE_TRACE is test-only and
+// must point at a regular file created by this process under the canonical OS
+// temp directory (mode 0600). Default output is redacted: argument keys/types
+// and a digest, result text length/digest, and attachment-name digest. Raw
+// arguments/text/errors are only written when the probe explicitly sets
+// DSH_ICODE_BRIDGE_TRACE_RAW=1. Production code and CI never set either env.
+const digest = value => createHash('sha256').update(String(value ?? '')).digest('hex')
+const valueType = value => value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value
+const traceText = value => ({length: String(value ?? '').length, bytes: Buffer.byteLength(String(value ?? '')), sha256: digest(value)})
+const traceName = value => ({length: String(value ?? '').length, sha256: digest(value)})
+function traceArgs(args) {
+  let serialized
+  try { serialized = JSON.stringify(args) ?? '' } catch { serialized = String(args) }
+  const objectArgs = args !== null && typeof args === 'object' && !Array.isArray(args)
+  const keys = objectArgs ? Object.keys(args) : []
+  return {type: valueType(args), keys, types: Object.fromEntries(keys.map(key => [key, valueType(args[key])])),
+    bytes: Buffer.byteLength(serialized), sha256: digest(serialized)}
+}
+// Export the redaction rule so unit tests can assert it without relying on
+// environment variables or touching the developer's real trace files.
+export function redactTraceEvent(event) {
+  if (!event || typeof event !== 'object') return {type: valueType(event), sha256: digest(event)}
+  if (event.phase === 'execute-start') return {...event, args: traceArgs(event.args)}
+  if (event.phase === 'execute-result') {
+    const error = event.error ? {code: event.error.code ?? null, message: traceText(event.error.message),
+      reason: traceText(event.error.reason)} : null
+    return {...event, error,
+      content: Array.isArray(event.content) ? event.content.map(part => {
+        const row = {type: part.type}
+        if (part.type === 'text') { const text = traceText(part.text); row.textLength = text.length; row.textBytes = text.bytes; row.textSha256 = text.sha256 }
+        if (part.ref) row.ref = {bytes: part.ref.bytes, offloaded: part.ref.offloaded, name: traceName(part.ref.name)}
+        return row
+      }) : []}
+  }
+  if (event.phase === 'agentless-ask') return {...event, original: traceText(event.original)}
+  if (event.phase === 'attachment') {
+    const {name, ...rest} = event
+    return {...rest, nameLength: String(name ?? '').length, nameSha256: digest(name)}
+  }
+  return {...event}
+}
+function safeTraceFile(file) {
+  try {
+    const tempRoot = realpathSync.native(tmpdir())
+    const target = resolve(file)
+    const parent = realpathSync.native(dirname(target))
+    const canonical = join(parent, basename(target))
+    const prefix = tempRoot.endsWith(sep) ? tempRoot : tempRoot + sep
+    if (!canonical.startsWith(prefix) || canonical === prefix) return ''
+    try {
+      const info = lstatSync(canonical)
+      if (!info.isFile() || info.isSymbolicLink()) return ''
+      if (process.platform !== 'win32') {
+        if ((info.mode & 0o077) !== 0) chmodSync(canonical, 0o600)
+        if ((lstatSync(canonical).mode & 0o077) !== 0) return ''
+      }
+    } catch (error) { if (error?.code !== 'ENOENT') return '' }
+    return canonical
+  } catch { return '' }
+}
+
 export class DshTools {
   constructor(registry, options = {}, attachments, logger) {
     this.registry = registry
@@ -47,7 +110,7 @@ export class DshTools {
     this.allow = Array.isArray(options.allow) ? new Set(options.allow) : null
     this.deny = new Set(options.deny || [])
     this.problem = ''
-    this.mode = this.allow ? 'explicit-allow' : 'independent-metadata'
+    this.mode = this.allow ? 'explicit-allow' : 'default-closed'
     this.askUnavailableNoted = false
   }
 
@@ -61,13 +124,18 @@ export class DshTools {
   trace(event) {
     const file = process.env.DSH_ICODE_BRIDGE_TRACE
     if (!file) return
-    try { appendFileSync(file, JSON.stringify(event) + '\n') } catch { /* evidence logging must not change behavior */ }
+    const safe = safeTraceFile(file)
+    if (!safe) return
+    const output = process.env.DSH_ICODE_BRIDGE_TRACE_RAW === '1' ? event : redactTraceEvent(event)
+    try { appendFileSync(safe, JSON.stringify(output) + '\n', {mode: 0o600}) } catch { /* evidence logging must not change behavior */ }
   }
 
   allowed(definition) {
     if (!definition || !this.enabled || this.deny.has(definition.name)) return false
     if (this.allow) return this.allow.has(definition.name)
-    return definition.host === 'independent' && !sharedStateTool(definition.name)
+    // Self-reported host metadata never grants default exposure. Unknown or
+    // future tools stay hidden until the user lists them explicitly.
+    return false
   }
 
   status() {
@@ -77,8 +145,8 @@ export class DshTools {
       approval: {agentless:true, eachAsk:'unsupported-without-agent', code:'APPROVAL_UNAVAILABLE', message:AGENTLESS_ASK_GUIDANCE},
       summary: !this.enabled ? 'DSH 工具桥已关闭（config.tools.enabled=false）'
         : this.problem ? ('DSH 工具桥不可用：' + this.problem + '；iCode 原生功能仍可用')
-        : this.allow ? '仅显式 allow 列表可用'
-        : '默认仅暴露定义标记为 independent 且不属于已知共享/会话状态族的 DSH 工具（如 team_task_* 默认隐藏）；其他工具需在 config.tools.allow 显式授权；'+AGENTLESS_ASK_GUIDANCE,
+        : this.allow ? '仅显式 allow 列表可用；'+AGENTLESS_ASK_GUIDANCE
+        : '默认不暴露任何 DSH 工具（未知/第三方工具即使自报 independent 也不自动授权，已知共享/会话状态族（如 team_task_*）同样默认隐藏）；需在 config.tools.allow 显式授权；'+AGENTLESS_ASK_GUIDANCE,
     }
   }
 

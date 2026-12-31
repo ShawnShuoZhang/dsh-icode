@@ -73,7 +73,7 @@ try {
   for (const snapshot of [before, after]) {
     assert.deepEqual(snapshot.items, [], 'default /tools must expose no DSH tool in this real registry')
     assert.equal(snapshot.bridge.enabled, true)
-    assert.equal(snapshot.bridge.mode, 'independent-metadata')
+    assert.equal(snapshot.bridge.mode, 'default-closed')
     assert.equal(snapshot.bridge.allow, null)
     assert.equal(snapshot.bridge.problem, '')
     assert.match(snapshot.bridge.summary, /team_task_\*/)

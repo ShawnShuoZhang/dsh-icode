@@ -1,17 +1,61 @@
 """Private DSH Web transport to iCode's in-process Python API."""
-from chrys.foundation import guard
-
-if __name__ == "__main__":
-    # This process is the native agent host. Apply the same startup decision
-    # as iCode before service imports, event loops or executor threads.
-    guard.install_at_startup([])
-
 import asyncio
 import json
 import os
 from pathlib import Path
 import sys
 from uuid import uuid4
+
+_PREFLIGHT_REPORT = None
+
+
+def _emit_line(out, msg):
+    out.write((json.dumps(msg, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+               + "\n").encode("utf-8", "replace"))
+    out.flush()
+
+
+def _serve_preflight_failure(report):
+    """Answer the Worker protocol readably without importing native modules.
+
+    Runs before bootstrap_runtime/install_log_handler and before any iCode
+    state/log path can be touched. No data directory or log handler is opened.
+    """
+    message = report.get("message") or "当前 iCode 的私有 API 契约不满足，已停用 iCode 后端。"
+    out = sys.stdout.buffer
+    for raw in sys.stdin.buffer:
+        try:
+            msg = json.loads(raw.decode("utf-8"))
+        except Exception:
+            continue
+        kind, ident = msg.get("kind"), msg.get("id")
+        if kind == "call":
+            if msg.get("method") == "backend/info":
+                _emit_line(out, {"kind": "reply", "id": ident, "result": {
+                    "version": report.get("installedVersion", ""), "models": 0, "sandbox": None,
+                    "compatibility": report, "tools": []}})
+            else:
+                _emit_line(out, {"kind": "reply", "id": ident, "error": message})
+        elif kind == "open":
+            _emit_line(out, {"kind": "end", "id": ident, "error": message})
+
+
+if __name__ == "__main__":
+    # Lightweight version read + full API probe must finish before native
+    # bootstrap, log handlers, native service imports, loops or executor threads.
+    import compat
+    _preflight = compat.preflight()
+    if not _preflight.get("ok"):
+        _serve_preflight_failure(_preflight)
+        raise SystemExit(0)
+    _PREFLIGHT_REPORT = _preflight
+
+from chrys.foundation import guard
+
+if __name__ == "__main__":
+    # This process is the native agent host. Apply the same startup decision
+    # as iCode before service imports, event loops or executor threads.
+    guard.install_at_startup([])
 
 from chrys import __version__ as icode_version
 from chrys.foundation.config.settings_store import load_settings
@@ -46,7 +90,7 @@ def unique_id():
 
 
 class Backend:
-    def __init__(self, send):
+    def __init__(self, send, compat_report=None):
         self.send = send
         self.chats = {}
         self.streams = {}
@@ -66,7 +110,7 @@ class Backend:
         self.models, self.agents, self.default_model, self.default_agent = {}, {}, "", ""
         # Probe the installed private iCode API once, before any user command.
         # A drifted or future iCode stays isolated: no writes, readable reason.
-        self.compat = compat.evaluate()
+        self.compat = compat_report if compat_report is not None else compat.evaluate()
 
     def debug(self, *args):
         if os.getenv("DSH_ICODE_DEBUG") == "1":
@@ -588,10 +632,14 @@ async def main():
                    + "\n").encode("utf-8", "replace"))
         out.flush()
 
+    report = _PREFLIGHT_REPORT if _PREFLIGHT_REPORT is not None else compat.preflight()
+    if not report.get("ok"):
+        _serve_preflight_failure(report)
+        return
     boot = bootstrap_runtime(setup_telemetry=False)
     from chrys.app.tui.screens.logs.screen import install_log_handler
     install_log_handler()
-    app = Backend(send)
+    app = Backend(send, report)
     await app.load(boot.loaded)
     await app.serve()
 

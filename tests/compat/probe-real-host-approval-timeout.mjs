@@ -25,6 +25,8 @@ const auditFile = join(fx.dir, 'policy-audit-timeout.jsonl')
 const traceFile = join(fx.dir, 'bridge-trace-timeout.jsonl')
 fx.env.DSH_ICODE_POLICY_AUDIT = auditFile
 fx.env.DSH_ICODE_BRIDGE_TRACE = traceFile
+// Opt-in raw evidence only for this isolated temp probe; product/CI never set it.
+fx.env.DSH_ICODE_BRIDGE_TRACE_RAW = '1'
 fx.env.CHRYS_APPROVAL_TIMEOUT_SECONDS = '1'
 fx.env.DSH_ICODE_APPROVAL_ANSWERER = 'timeout:250'
 const jsonl = file => existsSync(file) ? readFileSync(file, 'utf8').trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)) : []

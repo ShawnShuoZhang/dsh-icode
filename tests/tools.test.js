@@ -48,15 +48,15 @@ function registry(entries=null) {
   }
 }
 
-test('default catalog uses independent host metadata, never name guesses; state tools stay hidden', () => {
+test('default catalog is closed: even independent metadata from unknown/demo tools never grants exposure', () => {
   const tools=new DshTools(registry())
-  assert.deepEqual(tools.catalog().map(t=>t.name),['demo','spare'])
-  assert.deepEqual(Object.keys(tools.catalog()[0]),['name','description','parameters'])
+  assert.deepEqual(tools.catalog(),[])
   const summary=tools.status().summary
-  assert.equal(tools.status().mode,'independent-metadata')
-  assert.match(summary,/independent/)
-  assert.match(summary,/共享\/会话状态族/)
-  const hidden=['team_task_create','team_task_list','team_task_get','team_task_update','agent_teams_claim_task','agent_teams_update_task','session_search','terminal_open','bash','write','cua_run_code','ops_grep','remote_ssh_exec','skill','mystery_plugin_tool']
+  assert.equal(tools.status().mode,'default-closed')
+  assert.match(summary,/默认不暴露任何 DSH 工具/)
+  assert.match(summary,/自报 independent/)
+  assert.match(summary,/显式授权/)
+  const hidden=['demo','spare','team_task_create','team_task_list','team_task_get','team_task_update','agent_teams_claim_task','agent_teams_update_task','session_search','terminal_open','bash','write','cua_run_code','ops_grep','remote_ssh_exec','skill','mystery_plugin_tool']
   for(const name of hidden) assert.ok(!tools.catalog().some(t=>t.name===name),name+' must not leak')
 })
 
@@ -65,10 +65,10 @@ test('real DSH metadata shape: independent team_task_* shared-board tools stay h
   // Real DSH 0.4.0-rc.2 registry survey: team_task_* carry host:'independent'.
   for(const name of ['team_task_create','team_task_list','team_task_get','team_task_update']) assert.equal(reg.get(name).host,'independent')
   const tools=new DshTools(reg)
-  assert.deepEqual(tools.catalog().map(t=>t.name),['demo','spare'])
+  assert.deepEqual(tools.catalog(),[])
   await assert.rejects(tools.execute('team_task_create',{},new AbortController().signal),/不可用或未授权/)
-  const opted=new DshTools(reg,{allow:['team_task_create','team_task_list','demo'],deny:['team_task_list']})
-  assert.deepEqual(opted.catalog().map(t=>t.name),['demo','team_task_create'])
+  const opted=new DshTools(reg,{allow:['team_task_create','team_task_list','demo','spare'],deny:['team_task_list']})
+  assert.deepEqual(opted.catalog().map(t=>t.name),['demo','spare','team_task_create'])
   await assert.rejects(new DshTools(reg,{allow:['team_task_create'],deny:['team_task_create']}).execute('team_task_create',{},new AbortController().signal),/不可用或未授权/)
   for(const name of ['session_search','agent_teams_claim_task','terminal_open','ops_grep','mcp__notion__load_tools','schedule_create','subagent_fork','create_goal','present','read_image']) {
     const hidden=new DshTools({get:()=>({name,host:'independent'}),getAll:()=>[{name,host:'independent'}]})
@@ -76,7 +76,7 @@ test('real DSH metadata shape: independent team_task_* shared-board tools stay h
   }
 })
 
-test('explicit allow/deny/disabled/unload/abort enforced; allow is the only way to expose non-independent tools', async () => {
+test('explicit allow/deny/disabled/unload/abort enforced; allow is the only way to expose any tool incl independent metadata', async () => {
   const reg=registry()
   const sig=new AbortController().signal
   const tools=new DshTools(reg,{allow:['demo','spare','bash'],deny:['spare']}, {readImage:async()=>({ref:{name:'x',mediaType:'image/png'},data:Buffer.from('x')})})
@@ -95,17 +95,17 @@ test('explicit allow/deny/disabled/unload/abort enforced; allow is the only way 
 test('only model-facing text is returned; text+image/file requires attachments and never silently drops bytes', async () => {
   const attachments={readImage:async ref=>({ref:{name:ref.name||'x',mediaType:ref.mediaType||'image/png'},data:Buffer.from('img')}),
     imageHostPath:()=>undefined,fileHostPath:()=>undefined}
-  const tools=new DshTools(registry(),undefined,attachments)
+  const tools=new DshTools(registry(),{allow:['demo']},attachments)
   await assert.rejects(tools.execute('demo',{word:'你好'},new AbortController().signal),/缺少附件引用/)
   const plain=registry(); plain.map.get('demo').executeResult=()=>({isError:false,content:[{type:'text',text:'public'},{type:'text',text:'value'}]})
-  assert.equal(await new DshTools(plain,undefined,attachments).execute('demo',{word:'你好'},new AbortController().signal),'public\nvalue')
-  await assert.rejects(new DshTools(registry()).execute('demo',{},new AbortController().signal),/附件服务不可用/)
+  assert.equal(await new DshTools(plain,{allow:['demo']},attachments).execute('demo',{word:'你好'},new AbortController().signal),'public\nvalue')
+  await assert.rejects(new DshTools(registry(),{allow:['demo']}).execute('demo',{},new AbortController().signal),/附件服务不可用/)
 })
 
 test('tool failures propagate readable error info; registry faults and getAll conflicts degrade with visible status', async () => {
   const reg=registry()
   reg.map.get('demo').executeResult=()=>({isError:true,error:{message:'',info:{code:'DENIED',reason:'审批策略拒绝'}},content:[]})
-  const tools=new DshTools(reg,undefined,{readImage:async()=>{}})
+  const tools=new DshTools(reg,{allow:['demo']},{readImage:async()=>{}})
   await assert.rejects(tools.execute('demo',{},new AbortController().signal),/审批策略拒绝/)
   const broken=registry(); broken.getAll=()=>{throw new Error('ToolCompositionError: duplicate tool name')}
   const degraded=new DshTools(broken,undefined,{}, {warn(){}})
@@ -126,7 +126,7 @@ test('agentless DSH each-ask is documented in status/UI data and fails closed wi
   reg.map.get('demo').executeResult=()=>({isError:true,content:[{type:'text',text:'tool "demo" requires approval, but the call has no agent to route it through'}],
     error:{message:'tool "demo" requires approval, but the call has no agent to route it through',info:{code:'APPROVAL_UNAVAILABLE'}}})
   const warnings=[]
-  const tools=new DshTools(reg,undefined,{}, {warn:m=>warnings.push(String(m))})
+  const tools=new DshTools(reg,{allow:['demo']},{}, {warn:m=>warnings.push(String(m))})
   const status=tools.status()
   assert.deepEqual(status.approval,{agentless:true,eachAsk:'unsupported-without-agent',code:'APPROVAL_UNAVAILABLE',message:status.approval.message})
   assert.match(status.approval.message,/无 Agent 时不支持 DSH each-ask/)

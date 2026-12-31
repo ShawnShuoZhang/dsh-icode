@@ -33,6 +33,15 @@ class IncompatibleIcode(RuntimeError):
 
 
 def installed_version():
+    # Lightweight readback first: importlib.metadata reads the installed
+    # distribution version without importing the (possibly drifted/future)
+    # native package. Fall back to the package attribute only when metadata is
+    # unavailable (e.g. a source checkout without a dist-info directory).
+    try:
+        from importlib import metadata
+        return str(metadata.version("iCode-TUI") or "")
+    except Exception:
+        pass
     try:
         import chrys
         return str(getattr(chrys, "__version__", "") or "")
@@ -407,3 +416,19 @@ def require(report):
     if not report.get("ok"):
         raise IncompatibleIcode(report.get("message") or "iCode 私有 API 契约不满足")
     return report
+
+
+def preflight(version=None):
+    """Fast bootstrap decision before any native runtime/log bootstrap.
+
+    A non-supported version is rejected from metadata readback alone, without
+    importing native API modules. Only a version-compatible installation runs
+    the full API drift probe; that probe still happens before bootstrap_runtime
+    or install_log_handler in backend/main.py so a drifted API writes no data.
+    """
+    version = installed_version() if version is None else version
+    check = [{"name": "version", "ok": version in SUPPORTED_VERSIONS, "expectedVersion": EXPECTED_VERSION,
+              "detail": version or "unreadable"}]
+    if not check[0]["ok"]:
+        return report_for(version, check)
+    return evaluate(version)

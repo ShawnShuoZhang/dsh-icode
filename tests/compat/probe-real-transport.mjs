@@ -21,6 +21,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 import WebSocket from 'ws'
 import {fixture} from '../fixture.js'
 import {findCli, root} from '../../scripts/dsh.js'
+import '../../src/transport-contract.js'
 
 const require = createRequire(import.meta.url)
 const playwright = require(process.env.PLAYWRIGHT_MODULE || 'playwright')
@@ -29,9 +30,18 @@ let child, browser
 let failed = null
 const LIMIT = 24 * 1024 * 1024
 const SHELL = ['remoteAccess/follow', 'cuaAccess/sessionApps', 'productAnalytics/watchPolicy', 'pluginEvents/follow', 'deviceHub/presence', 'account/watch', 'connectorAccounts/watch']
-const SHARED = new Set(['settings/describe', 'pluginInventory/list', 'web/listProviders', 'directoryPicker/pick', 'directoryPicker/list', 'directoryPicker/createDirectory', 'remoteConnection/status'])
-// Keep the exact deny regex from boot.js, without the trailing empty alternative.
-const DENY_PATH = /^(?:pluginManager\/(?!listBundles)|account\/|connectorAccounts\/|connectors\/|mcpManager\/|cuaAccess\/|deviceHub\/|schedule\/|automation\/)/
+// W1-R-12: every dynamic account/connector/device/product/CUA shell state is
+// explicitly unavailable; only remoteAccess/follow and pluginEvents/follow
+// keep truthful items.
+const DISABLED = new Set(['deviceHub/presence', 'account/watch', 'connectorAccounts/watch', 'cuaAccess/sessionApps', 'productAnalytics/watchPolicy'])
+const SHELL_FEATURES = {'cuaAccess/sessionApps': 'CUA 会话应用列表', 'productAnalytics/watchPolicy': 'DSH 产品遥测策略',
+  'deviceHub/presence': '设备在线状态', 'account/watch': '账号登录状态', 'connectorAccounts/watch': '连接器账号'}
+const transportContract = globalThis.__DSH_ICODE_TRANSPORT_CONTRACT__
+const NATIVE_SHARED = new Set(transportContract.nativeShared)
+const WORKER_ALLOWED = new Set(transportContract.workerRpc)
+const NATIVE_CONDITIONAL = new Map(transportContract.nativeConditional.map(rule => [rule.path, new Set(rule.namespaces)]))
+const expectedRoute = attempt => NATIVE_SHARED.has(attempt.path) || NATIVE_CONDITIONAL.get(attempt.path)?.has(attempt.ns) ? 'native'
+  : WORKER_ALLOWED.has(attempt.path) ? 'worker' : 'denied'
 const report = {node: process.versions.node}
 
 function shape(value) {
@@ -121,12 +131,13 @@ try {
       const native = value.fetch.bind(value)
       value.fetch = async function(input, init) {
         const rec = {input: String(input), networkMethod: init?.method || 'GET'}
+        try { rec.ns = JSON.parse(init?.body || 'null')?.payload?.args?.ns } catch {}
         try {
           const res = await native(input, init)
           rec.status = res.status
           rec.ok = res.ok
           rec.contentType = res.headers?.get?.('content-type') || ''
-          try { const parsed = await res.clone().json(); const result = parsed?.result; rec.rpcOk = result?.ok; rec.error = result?.error?.message?.slice(0, 220) || null; rec.valueShape = result?.value === null ? 'null' : Array.isArray(result?.value) ? 'array' : typeof result?.value } catch {}
+          try { const parsed = await res.clone().json(); const result = parsed?.result; rec.rpcOk = result?.ok; rec.code = result?.error?.code || null; rec.error = result?.error?.message?.slice(0, 220) || null; rec.details = result?.error?.details ?? null; rec.valueShape = result?.value === null ? 'null' : Array.isArray(result?.value) ? 'array' : typeof result?.value } catch {}
           return res
         } catch (error) { rec.error = error.name + ': ' + error.message; throw error }
         finally { (window.__T25_TRANSPORT_LOG__ || (window.__T25_TRANSPORT_LOG__ = [])).push(rec) }
@@ -179,19 +190,32 @@ try {
   const receivedFrames = iframeSocket.recv.map(text => { try { return JSON.parse(text) } catch { return null } }).filter(Boolean)
   const autoEndpoints = [...new Set(sentFrames.filter(f => f.type === 'open' && typeof f.endpoint === 'string').map(f => f.endpoint))]
   const actualShellSamples = {}
+  const actualShellErrors = {}
   for (const frame of sentFrames) {
     if (frame.type !== 'open' || !SHELL.includes(frame.endpoint)) continue
     const item = receivedFrames.find(r => r.type === 'item' && r.streamId === frame.streamId)
     if (item) (actualShellSamples[frame.endpoint] || (actualShellSamples[frame.endpoint] = [])).push(item.value)
+    const error = receivedFrames.find(r => r.type === 'error' && r.streamId === frame.streamId)
+    if (error) (actualShellErrors[frame.endpoint] || (actualShellErrors[frame.endpoint] = [])).push(error.error)
   }
   for (const endpoint of ['remoteAccess/follow', 'pluginEvents/follow', 'deviceHub/presence', 'account/watch', 'connectorAccounts/watch']) {
     assert.ok(autoEndpoints.includes(endpoint), 'real iframe DSH client should subscribe ' + endpoint + '; sent ' + JSON.stringify(autoEndpoints))
-    assert.ok(actualShellSamples[endpoint]?.length, 'real iframe should receive a stub frame for ' + endpoint)
+    if (DISABLED.has(endpoint)) {
+      assert.ok(!actualShellSamples[endpoint]?.length, endpoint + ' must never receive a fabricated item')
+      const error = actualShellErrors[endpoint]?.[0]
+      assert.ok(error, endpoint + ' must receive an explicit disabled error frame')
+      assert.equal(error.code, 'gateway/invocation-unavailable', endpoint)
+      assert.deepEqual(error.details, {endpoint}, endpoint)
+      assert.ok(error.message.includes('请在 DSH 标签使用' + SHELL_FEATURES[endpoint]) && error.message.includes(endpoint), endpoint + ': ' + error.message)
+    } else {
+      assert.ok(actualShellSamples[endpoint]?.length, 'real iframe should receive a truthful baseline item for ' + endpoint)
+    }
   }
   for (const endpoint of ['cuaAccess/sessionApps', 'productAnalytics/watchPolicy']) assert.ok(!autoEndpoints.includes(endpoint), endpoint + ' was expected to be explicitly opened in the owner-WS stub test, not auto-subscribed on this startup baseline')
   if (autoEndpoints.includes('session/follow')) assert.ok(receivedFrames.some(f => f.type === 'item' && typeof f.streamId === 'string' && f.value && typeof f.value === 'object'), 'session/follow through worker must deliver real iCode projection items')
   console.log('REAL_IFRAME_WS_OK ' + JSON.stringify({urlPath: new URL(iframeSocket.url).pathname, sent: sentFrames.length, received: receivedFrames.length,
     autoEndpoints, shellSamples: Object.fromEntries(Object.entries(actualShellSamples).map(([k, v]) => [k, compact(v[0])])),
+    shellErrors: Object.fromEntries(Object.entries(actualShellErrors).map(([k, v]) => [k, compact(v[0])])),
     slotDiagnostics: integration.filter(i => i.feature?.startsWith('slot.')).length, slotCrashes: slotProblems.length}))
 
   // Transport allowlist audit over the real DSH shell attempts.
@@ -199,31 +223,80 @@ try {
   const audit = {shared: [], denied: [], rpc: [], unexpected: []}
   for (const attempt of attempts) {
     const path = attempt.input.replace(/^api\//, '')
-    if (SHARED.has(path)) {
+    attempt.path = path
+    const expected = expectedRoute(attempt)
+    if (expected === 'native') {
+      assert.ok(NATIVE_SHARED.has(path) || NATIVE_CONDITIONAL.get(path)?.has(attempt.ns), path + ' must be a versioned native allowlist entry')
       assert.equal(attempt.status, 200, path + ' shared native request status')
       assert.ok(iframeNativePaths.includes(path), path + ' must reach real DSH /api/' + path + '; iframe native paths ' + JSON.stringify(iframeNativePaths))
       audit.shared.push(path)
-    } else if (DENY_PATH.test(path)) {
+    } else if (expected === 'denied') {
       assert.equal(attempt.status, 200, path + ' denied response transport status')
       assert.equal(attempt.rpcOk, false, path + ' must return ok:false')
+      assert.equal(attempt.code, 'gateway/invocation-unavailable', path + ' must use explicit unavailable error code')
+      assert.deepEqual(attempt.details, {endpoint: path}, path + ' must carry details.endpoint')
       assert.match(attempt.error || '', /请在 DSH 标签使用/, path + ' must carry explicit DSH-tab guidance')
       assert.ok(!iframeNativePaths.includes(path), path + ' must not fall through to DSH /api/' + path)
       assert.ok(!iframeRpcMethods.includes(path), path + ' must not fall through to iCode RPC')
       audit.denied.push(path)
     } else {
+      assert.ok(WORKER_ALLOWED.has(path), path + ' must be an explicit versioned worker allowlist entry')
       assert.equal(attempt.status, 200, path + ' routed request status')
       assert.ok(iframeRpcMethods.includes(path), path + ' must be observed as an actual /icode/rpc POST method; got ' + JSON.stringify(iframeRpcMethods))
       if (attempt.rpcOk === true) audit.rpc.push(path)
-      else audit.unexpected.push({path, message: attempt.error})
+      else audit.unexpected.push({path, message: attempt.error, code: attempt.code})
     }
   }
   assert.equal(audit.unexpected.length, 0, 'real startup routed methods should all have a concrete iCode backend result: ' + JSON.stringify(audit.unexpected))
-  const deniedNetwork = iframeRequests.filter(r => DENY_PATH.test(r.pathname.replace(/^\/api\//, '')))
-  assert.equal(deniedNetwork.length, 0, 'denied shell attempts never hit network')
-  assert.ok(audit.denied.length >= 8, 'startup should exercise denied shell methods; got ' + JSON.stringify(audit.denied))
-  for (const prefix of ['deviceHub/', 'cuaAccess/']) assert.ok(audit.denied.some(p => p.startsWith(prefix)), prefix + ' denial observed')
-  report.runtimeAudit = {attempts: attempts.length, shared: [...new Set(audit.shared)].sort(), denied: [...new Set(audit.denied)].sort(), rpc: [...new Set(audit.rpc)].sort(), iframeNativePaths, iframeRpcMethods}
+  const deniedNetwork = iframeRequests.filter(r => r.pathname.startsWith('/api/') && !NATIVE_SHARED.has(r.pathname.replace(/^\/api\//, '')) && !NATIVE_CONDITIONAL.has(r.pathname.replace(/^\/api\//, '')))
+  assert.equal(deniedNetwork.length, 0, 'denied shell attempts never hit native network: ' + JSON.stringify(deniedNetwork))
+  assert.ok(iframeRequests.filter(r => r.pathname === '/icode/rpc').every(r => WORKER_ALLOWED.has(r.rpcMethod)), 'every iframe worker RPC method must be in the versioned contract')
+  // W1-R-12: startup auto-opens deviceHub/presence, gets an explicit WS
+  // refusal and therefore no longer issues the follow-up deviceHub/list HTTP
+  // call. CUA probes still exercise the explicit HTTP allowlist refusals.
+  assert.ok(audit.denied.length >= 6, 'startup should exercise denied shell methods; got ' + JSON.stringify(audit.denied))
+  assert.ok(audit.denied.some(p => p.startsWith('cuaAccess/')), 'cuaAccess/ denial observed')
+  report.runtimeAudit = {contract: transportContract.schema, dshVersion: transportContract.dshVersion, revision: transportContract.revision,
+    nativeSharedCount: NATIVE_SHARED.size, workerAllowlistCount: WORKER_ALLOWED.size,
+    attempts: attempts.length, shared: [...new Set(audit.shared)].sort(), denied: [...new Set(audit.denied)].sort(), rpc: [...new Set(audit.rpc)].sort(), iframeNativePaths, iframeRpcMethods}
   console.log('REAL_TRANSPORT_ALLOWLIST_OK ' + JSON.stringify(report.runtimeAudit))
+
+  // Real iframe-level probe of a plausible future/re-named RPC: explicit
+  // invocation-unavailable with endpoint details and zero native/worker fetch.
+  const networkCount = () => network.filter(r => r.frameUrl.includes('dsh-icode-view=1') && (r.pathname === '/icode/rpc' || r.pathname.startsWith('/api/'))).length
+  const iframeNetworkBefore = networkCount()
+  const futureDenied = await ic.locator('body').evaluate(async () => {
+    const response = await window.__DSH_TRANSPORT__.fetch('api/session/futureProbe', {
+      method:'POST', headers:{'content-type':'application/json'},
+      body:JSON.stringify({type:'client-request',rpcId:'future-probe',method:'session/futureProbe',payload:{args:{}}}),
+    })
+    return response.json()
+  })
+  await delay(250)
+  assert.equal(futureDenied.result.ok, false)
+  assert.equal(futureDenied.result.error.code, 'gateway/invocation-unavailable')
+  assert.deepEqual(futureDenied.result.error.details, {endpoint:'session/futureProbe'})
+  assert.ok(futureDenied.result.error.message.startsWith('请在 DSH 标签使用'))
+  const iframeNetworkAfter = networkCount()
+  assert.equal(iframeNetworkAfter, iframeNetworkBefore, 'unlisted future RPC must issue zero native or worker requests')
+  console.log('REAL_UNKNOWN_RPC_DENIED_OK ' + JSON.stringify({rpcId: futureDenied.rpcId, code: futureDenied.result.error.code, endpoint: futureDenied.result.error.details.endpoint, networkDelta: iframeNetworkAfter - iframeNetworkBefore}))
+  // A known DSH-only shell method (deviceHub/list) is denied by the same real
+  // iframe manifest path, even though the startup baseline no longer reaches it.
+  const deviceDenied = await ic.locator('body').evaluate(async () => {
+    const response = await window.__DSH_TRANSPORT__.fetch('api/deviceHub/list', {
+      method:'POST', headers:{'content-type':'application/json'},
+      body:JSON.stringify({type:'client-request',rpcId:'device-probe',method:'deviceHub/list',payload:{args:{}}}),
+    })
+    return response.json()
+  })
+  await delay(250)
+  assert.equal(deviceDenied.result.ok, false)
+  assert.equal(deviceDenied.result.error.code, 'gateway/invocation-unavailable')
+  assert.deepEqual(deviceDenied.result.error.details, {endpoint:'deviceHub/list'})
+  assert.ok(deviceDenied.result.error.message.startsWith('请在 DSH 标签使用'))
+  const iframeNetworkDevice = networkCount()
+  assert.equal(iframeNetworkDevice, iframeNetworkAfter, 'denied deviceHub/list must issue zero native or worker requests')
+  console.log('REAL_DEVICE_RPC_DENIED_OK ' + JSON.stringify({rpcId: deviceDenied.rpcId, code: deviceDenied.result.error.code, endpoint: deviceDenied.result.error.details.endpoint, networkDelta: iframeNetworkDevice - iframeNetworkAfter}))
 
   // Raw network-level protocol tests against the real Host upgrade route.
   const cookies = await context.cookies()
@@ -242,10 +315,9 @@ try {
 
   const owner = await connect(mux, {Cookie: cookie})
   assert.equal(owner.open, true, 'owner cookie must establish real iCode WS: ' + JSON.stringify({status: owner.status, error: owner.error}))
-  // Exercise all seven shell stubs through the real owner socket.
+  // Exercise all seven shell endpoints through the real owner socket.
   const stubFrames = {}
   const stubErrors = {}
-  const DISABLED = new Set(['cuaAccess/sessionApps', 'productAnalytics/watchPolicy'])
   for (const endpoint of SHELL) {
     const id = 'probe-' + randomUUID()
     owner.ws.send(openFrame(id, endpoint))
@@ -263,8 +335,9 @@ try {
   }
   // Compatibility assertions against real DSH 0.4 frontend contract fields.
   assert.deepEqual(stubFrames['remoteAccess/follow'], {type: 'baseline', owner: true})
-  for (const [endpoint, feature] of Object.entries({'cuaAccess/sessionApps':'CUA 会话应用列表','productAnalytics/watchPolicy':'DSH 产品遥测策略'})) {
+  for (const [endpoint, feature] of Object.entries(SHELL_FEATURES)) {
     const error = stubErrors[endpoint]
+    assert.ok(error, endpoint + ' must be explicitly unavailable')
     assert.equal(error.code, 'gateway/invocation-unavailable')
     assert.equal(error.details.endpoint, endpoint)
     assert.ok(error.message.includes('请在 DSH 标签使用') && error.message.includes(endpoint) && error.message.includes(feature), error.message)
@@ -272,12 +345,7 @@ try {
   const graph = stubFrames['pluginEvents/follow']
   assert.equal(graph.type, 'baseline'); assert.equal(typeof graph.graph.rev, 'string'); assert.ok(Array.isArray(graph.graph.entries)); assert.ok(graph.graph.entries.length > 0)
   assert.equal(typeof graph.graph.release?.version, 'string')
-  assert.equal(typeof stubFrames['deviceHub/presence'].hostId, 'string'); assert.ok(stubFrames['deviceHub/presence'].hostId.length > 0)
-  assert.ok(['browser-profile', 'host'].includes(stubFrames['deviceHub/presence'].recognition))
-  const account = stubFrames['account/watch']
-  assert.equal(account.type, 'snapshot'); assert.equal(account.state.status, 'signed-out'); assert.equal(account.state.attempt, null)
-  assert.deepEqual(account.state.links, {usageUrl: 'https://platform.deepseek.com/usage', topUpUrl: 'https://platform.deepseek.com/top_up'})
-  assert.equal(typeof stubFrames['connectorAccounts/watch'].accounts === 'object', true); assert.ok(Array.isArray(stubFrames['connectorAccounts/watch'].accounts))
+  assert.deepEqual(Object.keys(stubFrames).sort(), ['pluginEvents/follow', 'remoteAccess/follow'])
   report.stubs = {frames: Object.fromEntries(Object.entries(stubFrames).map(([k, v]) => [k, compact(v)])),
     explicitErrors: Object.fromEntries(Object.entries(stubErrors).map(([k, v]) => [k, {code: v.code, message: v.message, details: v.details}]))}
   console.log('REAL_WS_OWNER_STUBS_OK ' + JSON.stringify(report.stubs))
@@ -296,25 +364,36 @@ try {
   for (const [id, endpoint] of Object.entries(outerIds)) {
     const frames = itemsFor(outer, id)
     const item = frames.find(f => f.type === 'item')
+    if (DISABLED.has(endpoint)) {
+      // iCode deliberately exposes no dynamic DSH account/connector/device
+      // state. Record what the real Host currently has without requiring a
+      // fabricated field-shape match against it.
+      compare[endpoint] = {disabled: true, realValue: item ? compact(item.value) : undefined,
+        realFrame: item ? null : (frames.find(f => f.type === 'error') || null),
+        stubError: stubErrors[endpoint] ? {code: stubErrors[endpoint].code, message: stubErrors[endpoint].message, details: stubErrors[endpoint].details} : null,
+        fieldDiffs: []}
+      continue
+    }
     if (!item) { compare[endpoint] = {realFrame: frames.find(f => f.type === 'error') || null, fieldDiffs: ['no real Host item frame received within 1.8s']}; continue }
-    if (endpoint === 'account/watch') assert.deepEqual(stubFrames[endpoint].state.links, item.value.state.links, 'account/watch must expose the same real platform links as the DSH Host')
     const diffs = fieldDiff(stubFrames[endpoint], item.value)
     compare[endpoint] = {realValue: compact(item.value), stubValue: compact(stubFrames[endpoint]), fieldDiffs: diffs}
   }
   report.stubFieldCompare = compare
   console.log('REAL_STUB_FIELD_COMPARE ' + JSON.stringify(compare))
   for (const [endpoint, row] of Object.entries(compare)) {
+    if (DISABLED.has(endpoint)) continue
     if (row.realFrame) { assert.ok(SHELL.includes(endpoint)); continue }
-    // Type/key coverage is required; account/watch links also matched above.
+    // Type/key coverage is required for the two truthful lifecycle baselines.
     assert.deepEqual(row.fieldDiffs, [], endpoint + ' stub fields must cover real DSH frame shape: ' + JSON.stringify(row.fieldDiffs))
   }
-  // Real Host ground truth for the two disabled endpoints: it rejects the
-  // args-less CUA call and has no active productAnalytics policy invocation.
+  // Real Host ground truth: it rejects the args-less CUA call and has no
+  // active productAnalytics policy invocation. Dynamic endpoints stay
+  // explicitly unavailable in iCode regardless of the real signed-in state.
   assert.equal(compare['cuaAccess/sessionApps'].realFrame?.type, 'error')
   assert.equal(compare['cuaAccess/sessionApps'].realFrame?.error?.code, 'gateway/arguments-invalid')
   assert.equal(compare['productAnalytics/watchPolicy'].realFrame?.type, 'error')
   assert.equal(compare['productAnalytics/watchPolicy'].realFrame?.error?.code, 'gateway/invocation-unavailable')
-  assert.ok(stubErrors['cuaAccess/sessionApps'] && stubErrors['productAnalytics/watchPolicy'])
+  for (const endpoint of DISABLED) assert.ok(stubErrors[endpoint], endpoint + ' explicit unavailable error recorded')
   owner.ws.close(); outer.ws.close()
 
   // Protocol rejection cases on fresh owner sockets.
@@ -380,7 +459,8 @@ try {
     stubShapeDiffs: Object.fromEntries(Object.entries(compare).filter(([k]) => !DISABLED.has(k)).map(([k, v]) => [k, v.fieldDiffs])),
     disabledEndpoints: Object.fromEntries([...DISABLED].map(endpoint => [endpoint, {
       stubFrame: 'error', stubCode: stubErrors[endpoint].code, stubMessage: stubErrors[endpoint].message,
-      realHostFrame: compare[endpoint].realFrame?.type, realHostCode: compare[endpoint].realFrame?.error?.code,
+      realHostFrame: compare[endpoint].realFrame?.type || (compare[endpoint].realValue !== undefined ? 'item' : 'none'),
+      realHostCode: compare[endpoint].realFrame?.error?.code,
     }])),
     baselineSlotDiagnostics: integration.filter(i => i.feature?.startsWith('slot.')).length,
     baselineSlotCrashes: slotProblems.length}))

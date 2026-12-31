@@ -2,9 +2,9 @@
 // is involved in user input. iCode's own shell tool still runs inside iCode.
 import {createRequire} from 'node:module'
 import {createHash} from 'node:crypto'
-import {closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs'
+import {closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
-import {dirname, join, delimiter, basename} from 'node:path'
+import {dirname, join, delimiter, basename, posix, resolve, sep} from 'node:path'
 import {findCliInfo} from '../scripts/dsh.js'
 
 // Resolve the PTY stack from anchors the running Host actually owns. Desktop
@@ -31,19 +31,59 @@ const TERMINAL_NAMES=['node-pty','@xterm/headless','@xterm/addon-serialize']
 // ships node-pty/xterm inside app.asar with native binaries mirrored under
 // app.asar.unpacked. Reconstruct only these whitelisted packages into a
 // per-asar/per-ABI cache; Electron-as-Node still resolves directly.
+function verifiedTerminalCache(cache, root, key) {
+  try {
+    const dir=lstatSync(cache)
+    if(!dir.isDirectory()||dir.isSymbolicLink()) return false
+    const marker=lstatSync(join(cache,'.complete'))
+    if(!marker.isFile()||marker.isSymbolicLink()) return false
+    // Only trust a cache that resolves to the exact per-asar/per-ABI directory
+    // we publish under the canonical temp root; a junction/symlink parent alias
+    // or an attacker-precreated cache with a forged touch marker is rejected.
+    const canonical=realpathSync.native(cache)
+    const expected=join(root,key)
+    const same=process.platform==='win32' ? canonical.toLowerCase()===expected.toLowerCase() : canonical===expected
+    if(!same) return false
+    if(process.platform!=='win32'){
+      if(typeof process.geteuid==='function' && dir.uid!==process.geteuid()) return false
+      if((dir.mode & 0o077)!==0 || (marker.mode & 0o077)!==0) return false
+    }
+    // .complete content must be this exact key, not just any marker file.
+    const text=readFileSync(join(cache,'.complete'),'utf8').trim()
+    return text===key
+  } catch { return false }
+}
+
 function extractBundledTerminalModules(resources) {
   const asar=join(resources,'app.asar')
   const unpacked=join(resources,'app.asar.unpacked')
   if(!existsSync(asar)) throw new Error('未找到随附 app.asar：'+asar)
   const stat=statSync(asar)
   const key=createHash('sha256').update([asar,stat.size,stat.mtimeMs,process.versions.modules||process.versions.node,process.platform,process.arch].join('|')).digest('hex').slice(0,24)
-  const cache=join(tmpdir(),'dsh-icode-terminal-deps',key)
+  const base=realpathSync.native(tmpdir())
+  const root=join(base,'dsh-icode-terminal-deps')
+  const cache=join(root,key)
   const anchor=join(cache,'dsh','noop.js')
   const marker=join(cache,'.complete')
-  if(existsSync(marker)) return anchor
-  mkdirSync(dirname(cache),{recursive:true})
-  const temp=cache+'.tmp-'+process.pid+'-'+Date.now()
+  if(existsSync(cache)) {
+    if(verifiedTerminalCache(cache,root,key)) return anchor
+    // An old/forged/partially-written cache is never loaded: remove it and
+    // rebuild; failures below include this cleanup notice for the operator.
+    rmSync(cache,{recursive:true,force:true})
+    var staleNotice='已清除无法验证的旧终端依赖缓存：'+cache
+  }
+  mkdirSync(root,{recursive:true,mode:0o700})
+  try {
+    const rootStat=lstatSync(root)
+    if(!rootStat.isDirectory()||rootStat.isSymbolicLink()) throw new Error('终端依赖缓存根不是受信任的目录：'+root)
+    if(process.platform!=='win32'){
+      if(typeof process.geteuid==='function' && rootStat.uid!==process.geteuid()) throw new Error('终端依赖缓存根不属于当前用户：'+root)
+      if((rootStat.mode & 0o077)!==0) throw new Error('终端依赖缓存根权限过于宽松，请移除后重试：'+root)
+    }
+  } catch(error){ throw new Error((staleNotice?staleNotice+'；':'')+(error?.message||error)) }
+  const temp=mkdtempSync(join(root,'.tmp-'))
   const fd=openSync(asar,'r')
+  let published=false
   try{
     const head=Buffer.alloc(8); readSync(fd,head,0,8,0)
     const headerSize=head.readUInt32LE(4)
@@ -52,11 +92,21 @@ function extractBundledTerminalModules(resources) {
     const jsonLen=hb.readUInt32LE(4)
     if(jsonLen>headerSize-8) throw new Error('app.asar 头部长度无效')
     const header=JSON.parse(hb.toString('utf8',8,8+jsonLen))
-    const base=8+headerSize
+    const baseOffset=8+headerSize
     const selected=[]
     const walk=(node,prefix)=>{
       for(const [name,entry] of Object.entries(node.files||{})){
-        const rel=prefix?prefix+'/'+name:name
+        const raw=prefix?prefix+'/'+name:name
+        // Asar header names must be normalized relative POSIX paths. Reject
+        // absolute/drive/backslash and any '.'/'..'/empty segment before a
+        // selected terminal entry can be materialized into the cache.
+        const unsafe=raw.startsWith('/')||raw.startsWith('\\')||/^[A-Za-z]:/.test(raw)||raw.includes('\\')||raw.includes('\0')||
+          raw.split('/').some(part=>part===''||part==='.'||part==='..')||posix.normalize(raw)!==raw
+        if(unsafe){
+          if(TERMINAL_PACKAGES.test(raw+'/')) throw new Error('app.asar 终端条目路径不安全：'+raw)
+          continue
+        }
+        const rel=raw
         if(entry.files) walk(entry,rel)
         else if(TERMINAL_PACKAGES.test(rel+'/')) selected.push({...entry,rel})
       }
@@ -66,30 +116,40 @@ function extractBundledTerminalModules(resources) {
        !selected.some(entry=>entry.rel==='dsh/node_modules/@xterm/headless/package.json')||
        !selected.some(entry=>entry.rel==='dsh/node_modules/@xterm/addon-serialize/package.json'))
       throw new Error('app.asar 未包含完整的终端依赖包')
-    mkdirSync(temp,{recursive:true})
+    const tempRoot=resolve(temp)
+    const unpackedRoot=resolve(unpacked)
     for(const entry of selected){
-      const dest=join(temp,...entry.rel.split('/'))
-      mkdirSync(dirname(dest),{recursive:true})
+      const parts=entry.rel.split('/')
+      if(parts.some(part=>part===''||part==='.'||part==='..')||posix.normalize(entry.rel)!==entry.rel)
+        throw new Error('app.asar 终端条目路径不安全：'+entry.rel)
+      const dest=resolve(tempRoot,...parts)
+      if(dest!==tempRoot&&!dest.startsWith(tempRoot+sep)) throw new Error('app.asar 终端条目越出解包目录：'+entry.rel)
+      mkdirSync(dirname(dest),{recursive:true,mode:0o700})
       let data
       if(entry.unpacked){
-        const source=join(unpacked,...entry.rel.split('/'))
+        const source=resolve(unpackedRoot,...parts)
+        if(source!==unpackedRoot&&!source.startsWith(unpackedRoot+sep)) throw new Error('app.asar.unpacked 条目越界：'+entry.rel)
         if(!existsSync(source)) throw new Error('app.asar.unpacked 缺少原生终端文件：'+entry.rel)
         data=readFileSync(source)
       }else{
         const offset=Number(entry.offset), size=Number(entry.size)
-        if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(size)||offset<0||size<0||base+offset+size>stat.size)
+        if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(size)||offset<0||size<0||baseOffset+offset+size>stat.size)
           throw new Error('app.asar 条目越界：'+entry.rel)
-        data=Buffer.alloc(size); readSync(fd,data,0,size,base+offset)
+        data=Buffer.alloc(size); readSync(fd,data,0,size,baseOffset+offset)
       }
-      writeFileSync(dest,data)
+      writeFileSync(dest,data,{mode:0o600})
     }
-    writeFileSync(join(temp,'.complete'),key)
-    try{renameSync(temp,cache)}catch(error){
-      // Another process (or an earlier Node with the same ABI) may have
-      // published the cache between our check and rename.
-      if(existsSync(join(cache,'.complete')))rmSync(temp,{recursive:true,force:true});else throw error
+    writeFileSync(join(temp,'.complete'),key,{mode:0o600})
+    try{renameSync(temp,cache); published=true}catch(error){
+      // Another process with the same asar/ABI may have published first. Trust
+      // its cache only if it passes the same verification; never overwrite.
+      if(verifiedTerminalCache(cache,root,key)){rmSync(temp,{recursive:true,force:true});return anchor}
+      throw error
     }
+    if(!verifiedTerminalCache(cache,root,key)) throw new Error('终端依赖缓存发布后校验失败：'+cache)
     return anchor
+  }catch(error){
+    throw new Error((staleNotice?staleNotice+'；':'')+(error?.message||error))
   }finally{
     closeSync(fd)
     try{if(existsSync(temp))rmSync(temp,{recursive:true,force:true})}catch{}

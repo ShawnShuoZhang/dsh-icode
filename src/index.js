@@ -13,11 +13,9 @@ export const name = 'dsh-icode'
 export const inject = ['webServer', 'connection']
 const read = name => readFileSync(new URL(name, import.meta.url), 'utf8')
 const styles = ['style.css','panel.css','settings.css','sidebar.css']
-const scripts = ['boot.js','panel.js','views.js','aside-ui.js','reports-ui.js','trajectory-ui.js','config-ui.js','settings-ui.js','resources-ui.js',
+const scripts = ['transport-contract.js','boot.js','panel.js','views.js','aside-ui.js','reports-ui.js','trajectory-ui.js','config-ui.js','settings-ui.js','resources-ui.js',
   'management-ui.js','workflow-ui.js','support-ui.js','theme-ui.js','editor-keys.js','composer.js','sidebar.js','buddy.js']
 const failure = message => ({code:'gateway/internal', message, details:{}})
-// Public Platform links match DSH 0.4.0-rc.2's signed-out account snapshot.
-const accountLinks = {usageUrl:'https://platform.deepseek.com/usage', topUpUrl:'https://platform.deepseek.com/top_up'}
 // A stream frame error the real DSH Remote client can consume. These endpoints
 // have no truthful iCode data; never fabricate []/false as if they were real.
 export const disabledStream = (endpoint, feature) => Object.assign(
@@ -53,7 +51,11 @@ async function readRpc(req) {
   return {rpcId, method, payload}
 }
 
-function streams(ws, peer, worker, ctx, instanceId, terminals) {
+function streams(ws, peer, worker, ctx, instanceId, terminals, tools) {
+  const noteDegraded = message => {
+    if (typeof tools?.note === 'function') tools.note(message)
+    else ctx?.logger?.warn?.('[dsh-icode] ' + message)
+  }
   const streams = new Map()
   const send = data => {
     if (ws.readyState !== WebSocket.OPEN) return
@@ -108,18 +110,21 @@ function streams(ws, peer, worker, ctx, instanceId, terminals) {
         'pluginEvents/follow': () => {
           const modules = ctx.get('clientModules')
           if (typeof modules?.graphFor !== 'function') {
-            tools.note('clientModules 不可用，pluginEvents/follow 已降级为最小基线')
+            noteDegraded('clientModules 不可用，pluginEvents/follow 已降级为最小基线')
             return {type:'baseline', graph:{rev:'', entries:[], batches:[]}}
           }
           try { return {type:'baseline', graph:modules.graphFor(peer.principal)} }
           catch (error) {
-            tools.note('clientModules.graphFor 失败，pluginEvents/follow 已降级：'+(error?.message||error))
+            noteDegraded('clientModules.graphFor 失败，pluginEvents/follow 已降级：'+(error?.message||error))
             return {type:'baseline', graph:{rev:'', entries:[], batches:[]}}
           }
         },
-        'deviceHub/presence': () => ({hostId:instanceId, recognition:'browser-profile'}),
-        'account/watch': () => ({type:'snapshot', state:{status:'signed-out', attempt:null, links:{...accountLinks}}}),
-        'connectorAccounts/watch': () => ({accounts:[]}),
+        // W1-R-12: device presence, account state and connector accounts are
+        // dynamic DSH shell state. iCode cannot truthfully reproduce arbitrary
+        // signed-in/connector profiles, so never fabricate a baseline item.
+        'deviceHub/presence': () => { throw disabledStream('deviceHub/presence','设备在线状态') },
+        'account/watch': () => { throw disabledStream('account/watch','账号登录状态') },
+        'connectorAccounts/watch': () => { throw disabledStream('connectorAccounts/watch','连接器账号') },
       }
       if (Object.hasOwn(shell, endpoint)) {
         streams.set(streamId, () => {})
@@ -213,7 +218,7 @@ export function apply(ctx, config = {}) {
     path:'/icode/api/remote.mux', auth:'required',
     handler(req, socket, head, peer) {
       if (!isOwner(peer)) return socket.destroy()
-      wss.handleUpgrade(req, socket, head, ws => streams(ws, peer, worker, ctx, instanceId, terminals))
+      wss.handleUpgrade(req, socket, head, ws => streams(ws, peer, worker, ctx, instanceId, terminals, tools))
     },
   }), 'dsh-icode: events')
   ctx.effect(()=>safe('register', {

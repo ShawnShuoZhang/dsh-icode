@@ -337,13 +337,18 @@
       },
     }
     if (!publishOutput('__DSH_FILE_UPLOAD__', uploadBridge, 'upload.bridge')) return
-    // Only UI preferences, the plugin inventory and native picker are shared.
-    // No unknown request is allowed to fall through to the DSH agent.
-    const shared = new Set([
-      'settings/describe', 'pluginInventory/list', 'web/listProviders',
-      'directoryPicker/pick', 'directoryPicker/list', 'directoryPicker/createDirectory',
-      'remoteConnection/status',
-    ])
+    // Explicit versioned allowlist (src/transport-contract.js, DSH 0.4.0-rc.2).
+    // There is no default worker fallback: unlisted/new/renamed shell RPCs are
+    // denied in this document with a consumable invocation-unavailable error.
+    const transportContract = globalThis.__DSH_ICODE_TRANSPORT_CONTRACT__
+    const contractValid = transportContract?.schema === 'dsh-icode.transport-contract/1' &&
+      Array.isArray(transportContract.nativeShared) && Array.isArray(transportContract.workerRpc) && Array.isArray(transportContract.nativeConditional)
+    const shared = new Set(contractValid ? transportContract.nativeShared : [])
+    const workerAllowed = new Set(contractValid ? transportContract.workerRpc : [])
+    const nativeConditional = new Map(contractValid ? transportContract.nativeConditional
+      .filter(rule => rule && typeof rule.path === 'string' && Array.isArray(rule.namespaces))
+      .map(rule => [rule.path, new Set(rule.namespaces)]) : [])
+    if (!contractValid) note('transport.contract', 'DSH iframe 传输允许清单缺失或形状不兼容；所有外壳 RPC 已在 iCode 标签显式停用，DSH 原标签不受影响')
     // DSH-native shell features that the iCode backend does not emulate:
     // classify them by method/prefix and fail readably in this document instead
     // of sending them to the iCode worker. `shared` methods above still go to
@@ -360,7 +365,7 @@
       : path.startsWith('schedule/') ? '计划任务'
       : path.startsWith('automation/') ? '自动化任务' : '此 DSH 功能'
     const deniedNotices = new Set()
-    const denyDshOnly = (path, rpcId) => {
+    const denyUnlisted = (path, rpcId) => {
       const feature = dshOnlyFeature(path)
       const message = `请在 DSH 标签使用${feature}（iCode 标签未提供 ${path}；DSH 原标签不受影响）`
       window.dshIcode.reportCapability?.('transport.denied', path + ' 未在 iCode 标签中实现；' + message)
@@ -379,44 +384,46 @@
       streamBaseUrl: new URL('icode/', streamBase).href,
       fetch(input, init) {
         const path = String(input).replace(/^api\//, '')
-        if(!selected()&&(path==='commands/execute'||path==='session/prompt')){
-          const {rpcId}=JSON.parse(init.body)
-          return Response.json({type:'server-response',rpcId,result:{ok:false,
-            error:{code:'gateway/internal',message:'请先切换到 iCode。',details:{}}}})
-        }
-        if(path==='session/prompt')return window.dshIcode.sendPrompt(init)
-        if(path==='commands/execute'){
-          // DSH's permission selector calls live.command directly, which
-          // skips the composer's command/executed event. The caller owns
-          // the confirmation, so never broadcast it to other browsers.
-          const args=JSON.parse(init.body).payload.args
-          if(/^\/permission(?:\s|$)/.test((args.request||args).line)){
-            return fetch('icode/rpc',init).then(async response=>{
-              if(response.ok){
-                const {result}=await response.clone().json()
-                if(result.ok)void window.dshIcode.panel.handle(result.value.result)
-              }
-              return response
-            })
+        if(workerAllowed.has('session/prompt') || workerAllowed.has('commands/execute')){
+          if(!selected()&&(path==='commands/execute'||path==='session/prompt')){
+            const {rpcId}=JSON.parse(init.body)
+            return Response.json({type:'server-response',rpcId,result:{ok:false,
+              error:{code:'gateway/internal',message:'请先切换到 iCode。',details:{}}}})
+          }
+          if(path==='session/prompt')return window.dshIcode.sendPrompt(init)
+          if(path==='commands/execute'){
+            // DSH's permission selector calls live.command directly, which
+            // skips the composer's command/executed event. The caller owns
+            // the confirmation, so never broadcast it to other browsers.
+            const args=JSON.parse(init.body).payload.args
+            if(/^\/permission(?:\s|$)/.test((args.request||args).line)){
+              return fetch('icode/rpc',init).then(async response=>{
+                if(response.ok){
+                  const {result}=await response.clone().json()
+                  if(result.ok)void window.dshIcode.panel.handle(result.value.result)
+                }
+                return response
+              })
+            }
           }
         }
-        if (path==='pluginManager/listBundles'){
+        if (path==='pluginManager/listBundles' && workerAllowed.has(path)){
           const body=JSON.parse(init.body)
           body.payload.args.sessionId=window.dshIcode.panel?.current()
           return fetch('icode/rpc',{...init,body:JSON.stringify(body)})
         }
         if (path==='settings/mutate') {
-          let args
-          try { args=JSON.parse(init.body)?.payload?.args } catch { return new Response(null,{status:400}) }
-          if (['ui-theme','locale'].includes(args?.ns)) return fetch(input,init)
+          let body
+          try { body=JSON.parse(init.body) } catch { return new Response(null,{status:400}) }
+          const args=body?.payload?.args
+          if (nativeConditional.get(path)?.has(args?.ns)) return fetch(input,init)
+          return denyUnlisted(path, body?.rpcId || '')
         }
         if (shared.has(path)) return fetch(input, init)
-        if (/^(?:pluginManager\/(?!listBundles)|account\/|connectorAccounts\/|connectors\/|mcpManager\/|cuaAccess\/|deviceHub\/|schedule\/|automation\/|remoteConnection\/(?!status$)|settings\/)/.test(path)) {
-          let rpcId=''
-          try { rpcId=JSON.parse(init.body).rpcId || '' } catch { return new Response(null,{status:400}) }
-          return denyDshOnly(path,rpcId)
-        }
-        return fetch('icode/rpc', init)
+        if (workerAllowed.has(path)) return fetch('icode/rpc', init)
+        let rpcId=''
+        try { rpcId=JSON.parse(init.body).rpcId || '' } catch { rpcId='' }
+        return denyUnlisted(path,rpcId)
       },
     }
     if (!publishOutput('__DSH_TRANSPORT__', transportBridge, 'transport.bridge')) return

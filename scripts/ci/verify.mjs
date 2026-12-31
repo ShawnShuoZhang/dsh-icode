@@ -20,7 +20,7 @@ import {pythonPath} from '../../src/worker.js'
 
 export const ROOT = resolve(repoRoot)
 export const SUITES = ['offline', 'full', 'wave1']
-export const CORE_TESTS = ['tests/client.test.js', 'tests/tools.test.js', 'tests/compat.test.js']
+export const CORE_TESTS = ['tests/client.test.js', 'tests/tools.test.js', 'tests/compat.test.js', 'tests/review-fixes.test.js']
 export const OFFLINE_CHECK_IDS = [
   'node-policy', 'static-manifest', 'static-js', 'static-python',
   'package-build', 'package-artifacts', 'package-reproducible',

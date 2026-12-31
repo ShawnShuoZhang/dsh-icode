@@ -47,9 +47,21 @@
       // writeClipboard remain function-only. Anything else is still missing and
       // falls back with a visible diagnostic.
       const componentExports=new Set(['Button','Tooltip','Menu','UserMessageBubble'])
+      // W1-R-09: an object export is a valid React component only when it has
+      // a real React symbol marker AND the structure that marker guarantees:
+      // forwardRef.render is callable; memo/type is a callable or valid object
+      // component; lazy carries its initializer payload. Arbitrary truthy
+      // $$typeof values or non-callable render fields fall back visibly.
+      const isComponentObject=value=>{
+        if(typeof value!=='object'||value===null||typeof value.$$typeof!=='symbol')return false
+        const tag=value.$$typeof
+        if(tag===Symbol.for('react.forward_ref'))return typeof value.render==='function'
+        if(tag===Symbol.for('react.memo'))return typeof value.type==='function'||isComponentObject(value.type)
+        if(tag===Symbol.for('react.lazy'))return typeof value._init==='function'||Object.hasOwn(value,'_payload')
+        return typeof value.render==='function'
+      }
       const isExport=(name,value)=>typeof value==='function'||
-        (componentExports.has(name)&&typeof value==='object'&&value!==null&&
-          (value.$$typeof!==undefined||typeof value.render==='function'))
+        (componentExports.has(name)&&isComponentObject(value))
       for(const name of names){
         if(isExport(name,real[name])){ui[name]=real[name];continue}
         missing.push(name)
@@ -389,16 +401,27 @@
         }
         const slotWarned=new Set()
         const slotsInject=typeof ctx.slots?.inject==='function'?ctx.slots.inject.bind(ctx.slots):null
+        // W1-R-08: absence is only decided after a short settle window. DSH
+        // registers some optional slots asynchronously; a callback that is
+        // invoked within this window retracts the pending verdict exactly as
+        // a late callback retracts an already-emitted diagnostic.
+        const slotSettleMs=1000
         const injectSlot=(name,callback)=>{
           const feature='slot.'+name,label=slotLabels[name]||name
           if(!slotsInject){
             if(!slotWarned.has(feature)){slotWarned.add(feature);report(feature,'DSH slot "'+name+'"（'+label+'）不可用：slots.inject 缺失；该功能已降级，其他 iCode 功能与 DSH 原标签可用')}
             return ()=>{}
           }
-          let active=false,dispose
+          let active=false,disposed=false,pending=null,dispose
+          const cancelPending=()=>{
+            if(pending===null)return
+            if(typeof clearTimeout==='function')clearTimeout(pending)
+            pending=null
+          }
           try{
             dispose=slotsInject(name,()=>{
               active=true
+              cancelPending()
               slotWarned.delete(feature)
               api.clearCapability?.(feature)
               return callback()
@@ -407,11 +430,20 @@
             report(feature,'DSH slot "'+name+'"（'+label+'）注册失败：'+(error?.message||error)+'；该功能已降级，其他 iCode 功能与 DSH 原标签可用')
             return ()=>{}
           }
-          if(!active&&!slotWarned.has(feature)){
-            slotWarned.add(feature)
-            report(feature,'DSH slot "'+name+'"（'+label+'）缺失或已改名；对应 iCode 功能已降级，其他功能与 DSH 原标签可用')
+          if(!active){
+            const settle=()=>{
+              pending=null
+              if(active||disposed||slotWarned.has(feature))return
+              slotWarned.add(feature)
+              report(feature,'DSH slot "'+name+'"（'+label+'）缺失或已改名；对应 iCode 功能已降级，其他功能与 DSH 原标签可用')
+            }
+            pending=typeof setTimeout==='function'?setTimeout(settle,slotSettleMs):Promise.resolve().then(settle)
           }
-          return dispose
+          return ()=>{
+            disposed=true
+            cancelPending()
+            try{dispose?.()}catch{}
+          }
         }
         if (api.bindShortcuts) ctx.inject(['shortcuts'],scope=>scope.effect(
           ()=>api.bindShortcuts(scope.shortcuts),'dsh-icode: route Desktop shortcuts'))

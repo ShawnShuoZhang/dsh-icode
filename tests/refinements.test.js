@@ -21,6 +21,7 @@ test('desktop launch arguments, UTF-8 archive page boundaries and literal search
 test('retry only transient Windows migration renames, preserving all other results',t=>pythonChecks(t,'migration'))
 test('early sleep skip reaches the late iCode subscriber exactly once for the selected call',t=>pythonChecks(t,'sleep'))
 test('private iCode API compatibility probes are green on 0.43.0 and fail closed on simulated drift',t=>pythonChecks(t,'compat',90000))
+test('W1-R-05: /diff period accepts only JSON integers and rejects bool/float/string/non-integer values readably',t=>pythonChecks(t,'diff_period'))
 
 test('critical path matches native analytics and archive reads are explicit and bound to one chat',async t=>{
   const {invoke,prompt,session,create,rt}=await setup(t)

@@ -23,6 +23,8 @@ const auditFile = join(fx.dir, 'policy-audit.jsonl')
 const traceFile = join(fx.dir, 'bridge-trace.jsonl')
 fx.env.DSH_ICODE_POLICY_AUDIT = auditFile
 fx.env.DSH_ICODE_BRIDGE_TRACE = traceFile
+// Opt-in raw evidence only for this isolated temp probe; product/CI never set it.
+fx.env.DSH_ICODE_BRIDGE_TRACE_RAW = '1'
 const jsonl = file => existsSync(file) ? readFileSync(file, 'utf8').trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)) : []
 const receipts = () => existsSync(fx.env.DSH_ICODE_RECEIPTS) ? readFileSync(fx.env.DSH_ICODE_RECEIPTS, 'utf8').trim().split(/\r?\n/).filter(Boolean) : []
 let child, browser, failed = null
