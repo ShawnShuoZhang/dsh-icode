@@ -69,7 +69,9 @@ export class Terminals {
     const shells=localShells()
     const shell=shellPath?shells.find(s=>s.path===shellPath):shells[0]
     if(!shell) throw new Error('未找到可用的本机终端程序')
-    const require=createRequire(findCli())
+    // Resolve the native PTY against the running Host's ABI. Desktop ships
+    // node-pty and xterm alongside its entry point, independently of npm dsh.
+    const require=createRequire(process.versions.electron ? process.argv[1] : findCli())
     const pty=require('node-pty')
     const {Terminal}=require('@xterm/headless')
     const {SerializeAddon}=require('@xterm/addon-serialize')

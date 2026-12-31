@@ -1,12 +1,22 @@
 import { spawn, execFileSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 
 const entry = fileURLToPath(new URL('../backend/main.py', import.meta.url))
+
+// The Desktop Host starts in profiles/desktop, which contains the app's
+// plugin manifests, not a project. Keep new iCode work out of that directory.
+function workingDirectory() {
+  if (process.env.DSH_ICODE_WORKDIR) return process.env.DSH_ICODE_WORKDIR
+  if (!process.versions.electron) return process.cwd()
+  const dir = join(homedir(),'Documents','iCode')
+  mkdirSync(dir,{recursive:true})
+  return dir
+}
 
 export function pythonPath() {
   if (process.env.DSH_ICODE_PYTHON) return process.env.DSH_ICODE_PYTHON
@@ -40,11 +50,12 @@ export class Worker {
     if (this.child) return
     const env = { ...process.env, PYTHONUTF8:'1', PYTHONUNBUFFERED:'1' }
     for (const key of Object.keys(env)) {
-      if ((key.startsWith('DSH_') && key !== 'DSH_ICODE_DEBUG') || ['PYTHONPATH','PYTHONHOME'].includes(key))
+      if ((key.startsWith('DSH_') && key !== 'DSH_ICODE_DEBUG') ||
+          key.startsWith('ELECTRON_') || ['PYTHONPATH','PYTHONHOME'].includes(key))
         delete env[key]
     }
     const proc = spawn(pythonPath(), ['-u', '-E', '-X', 'utf8', entry], {
-      windowsHide:true, stdio:['pipe','pipe','pipe'], env,
+      windowsHide:true, stdio:['pipe','pipe','pipe'], env, cwd:workingDirectory(),
     })
     this.child = proc
     const fail = error => {

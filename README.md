@@ -1,12 +1,39 @@
-# DSH / iCode 双后端 · 0.2.6
+# DSH / iCode 双后端 · 0.3.0
 
-在同一个 DSH Web 窗口里，点左上角 **DSH** 或 **iCode** 即可切换后端。两边分别保留工作区、会话、草稿、模型和运行状态。切走时任务继续运行，蓝点表示另一边有任务正在运行或等待处理。
+在 **DeepSeek Harness Desktop** 或 **DSH Web** 里，点左上角的 **DSH** 或 **iCode** 切换后端。两边分别保留工作区、会话、草稿、模型和运行状态。切走时任务继续运行，蓝点表示另一边有任务正在运行或等待处理。
 
 iCode 标签直接使用本机 iCode 的 `ChrysSessionHost`，包括工具选择、上下文、审批、持久化和工作流。原有 DSH Agent 只处理 DSH 标签的对话。插件不使用 iCode ACP。
 
-![iCode 模式下的会话顶部标签与输入框](docs/session-tabs.png)
+![Windows Desktop 中的双后端、伙伴和右侧「开始」页](docs/desktop.png)
 
 ## 启动
+
+### Windows Desktop
+
+1. 安装 [DeepSeek Harness Desktop](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.zh.md) 和本机 iCode。保留原有安装目录，将插件 ZIP 解压到另一个固定目录。
+2. 如果 Desktop 正在运行，从「应用」菜单或托盘完全退出。双击 [start-desktop.cmd](start-desktop.cmd)。首次使用 Desktop 时，先在自动打开的窗口里完成初始化并完全退出一次，启动器会继续安装并重新打开应用。
+3. 以后直接打开 Desktop 即可。应用会记住上次选中的后端。切到 iCode 后，在左侧添加项目目录。空白配置的默认目录是 `%USERPROFILE%\Documents\iCode`。
+
+Desktop 和 Web 分别管理插件。Desktop 使用[官方内置命令](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.zh.md#bundled-command-runtime)维护 `profiles/desktop`，无需额外启动 Web 服务或安装 npm 版 DSH。两个入口使用同一套本机 iCode 历史。两端同时打开时，请先交还会话再到另一端续写。
+
+如果安装在自定义目录，或想手动操作，可在插件目录运行以下命令。源码检出需要先执行 `npm ci`，ZIP 已包含依赖。
+
+```powershell
+$env:DSH_DESKTOP_EXE = 'D:\Apps\DeepSeek Harness\DeepSeek Harness.exe'
+.\start-desktop.cmd
+```
+
+| 操作 | ZIP 启动器 | 源码命令 |
+| --- | --- | --- |
+| 安装或升级并打开应用 | `.\start-desktop.cmd` | `npm run start:desktop` |
+| 仅安装或更新插件目录 | `.\start-desktop.cmd install` | `npm run install:desktop` |
+| 仅移除 Desktop 中的插件 | `.\start-desktop.cmd remove` | `npm run remove:desktop` |
+
+安装采用本地目录链接。升级时先完全退出 Desktop，从新目录运行启动器，确认生效后再清理旧目录。卸载时也请先完全退出，Web 配置和 iCode 历史都会保留。
+
+### Web
+
+![Web 中的会话顶部标签与输入框](docs/session-tabs.png)
 
 Windows 用户解压 ZIP 后，双击 [start.cmd](start.cmd)。随包附带 `ws`。启动器复用现有 DSH Web 配置并在本次启动加载插件。请打开**这次启动输出的地址**。从旧版升级时重新启动服务，再刷新浏览器。若默认端口被占用，在插件目录运行 `.\start.cmd --port 0`。
 
@@ -17,9 +44,11 @@ npm ci
 npm start -- --port 0
 ```
 
-验证环境为 Windows、Node 26.13.1、DSH 0.4.0-rc.1、iCode 0.42.0。需要本机安装这两套程序。iCode 没有可用模型时，点左下角「更多」→「iCode 设置」→「新建模型」。两边各自读取原有模型配置。未找到 iCode 时 DSH 仍可使用。
+### 环境与模型
 
-启动器会自动查找本地依赖、全局安装目录、匹配版本的 npx 缓存及 uv 的 `icode-tui` 环境。需要手动指定时，可以分别设置路径。
+验证环境为 Windows x64、Desktop 0.4.0-rc.2、DSH Web 0.4.0-rc.1、Node 26.13.1、iCode 0.42.0。桌面版内置 Node 24.22.3。iCode 没有可用模型时，点左下角「更多」→「iCode 设置」→「新建模型」。两边各自读取原有模型配置。未找到 iCode 时 DSH 仍可使用。
+
+Web 启动器会查找本地依赖、全局安装目录及匹配版本的 npx 缓存。两种客户端都会查找 uv 的 `icode-tui` 环境。可用 `DSH_ICODE_PYTHON` 指定 iCode 的 Python，或用 `DSH_ICODE_WORKDIR` 指定已有的默认工作目录。桌面版需在启动应用前设置。Web 示例见下。
 
 ```powershell
 $env:DSH_CLI = 'D:\Tools\node_modules\@deepseek-ai\dsh\lib\bin.js'
@@ -110,9 +139,12 @@ npm test
 npm run test:tui
 npm run test:web
 npm run test:browser
+npm run test:desktop
 npm run test:browser -- layout entries side reports editor support
 ```
 
 `npm test` 检查前端脚本并运行后端和工具测试。`test:tui` 启动本机原版 iCode 的无窗口终端界面，核对一级入口。`test:web` 运行一次 Chrome 主流程，`test:browser` 串行运行全部浏览器场景，也可传入测试组名称。浏览器测试需要 Playwright、Chromium 或 Chrome、Git、可用的 DSH 和 iCode。可以通过 `PLAYWRIGHT_MODULE`、`CHROME_PATH`、`ICODE_CLI` 指定路径。测试使用隔离的临时目录和只监听本机的回环模型。
 
-本插件面向本机 DSH Web 所有者窗口。DSH 账号、自动化、电脑操作等继续在原标签使用。使用了两套程序的内部接口，升级后建议重新跑测试。
+`npm run test:desktop` 使用 Playwright 启动真实 Windows Desktop，单独创建临时用户数据和插件配置。需要已安装的客户端或独立的官方应用目录，可用 `DSH_DESKTOP_EXE` 指定。测试经过桌面端的目录选择接口，在系统文件夹对话框处提供测试目录。详见[验收记录](docs/ACCEPTANCE.md)。
+
+本插件面向本机 Desktop 和 Web 所有者窗口。DSH 账号、自动化、电脑操作等继续在原标签使用。使用了两套程序的内部接口，升级后建议重新跑测试。

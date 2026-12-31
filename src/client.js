@@ -14,8 +14,8 @@ window.__ModuleLoader__.load({
       fold:ui.IconGaugeOutlineRegular,runtime:ui.IconSettingsOutlineRegular,
     }
     const sideGuide={
-      btw:{order:30,description:()=>'单独提问，不打断主对话',icon:ui.IconQuestionOutlineMedium},
-      diff:{order:40,description:()=>'按轮次查看文件差异',icon:ui.IconFilesDiffOutlineMedium},
+      btw:{order:40,description:()=>'单独提问，不打断主对话',icon:ui.IconQuestionOutlineMedium},
+      diff:{order:50,description:()=>'按轮次查看文件差异',icon:ui.IconFilesDiffOutlineMedium},
     }
 
     // General settings belong to DSH. The iCode transport has its own event
@@ -269,6 +269,7 @@ window.__ModuleLoader__.load({
           items,onClose:()=>setOpen(false),onSelect:select}))
     }
     function Tabs({wide, children}){
+      useEffect(()=>{api.restore?.()},[])
       const choices = [['dsh', 'DSH'], ['icode', 'iCode']]
       const selected = isIcode ? 'icode' : 'dsh'
       return h('div', {className:'di-stack' + (wide ? '' : ' di-narrow')},
@@ -297,6 +298,8 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots','remote'],
       apply(ctx) {
+        if (api.bindShortcuts) ctx.inject(['shortcuts'],scope=>scope.effect(
+          ()=>api.bindShortcuts(scope.shortcuts),'dsh-icode: route Desktop shortcuts'))
         ctx.inject(['configForms'],scope=>scope.effect(()=>followDisplay(scope.configForms),
           'dsh-icode: follow DSH display preferences'))
         const active = new Set()

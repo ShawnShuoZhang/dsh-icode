@@ -3,6 +3,7 @@
 (() => {
   const key = 'dsh-icode.active'
   const view = 'dsh-icode-view'
+  const desktop = location.protocol === 'dsh-app:' && location.hostname === 'app'
   // Only the view created by the backend tabs owns iCode shortcuts and UI.
   const isIcode = window.frameElement?.id === view && new URL(location.href).searchParams.get(view) === '1'
   const selected = () => isIcode && !!window.frameElement && !window.frameElement.hidden && !window.frameElement.inert
@@ -24,9 +25,96 @@
     other?.document.documentElement?.toggleAttribute('data-di-other-running',busy)
   }
   const raw = window.localStorage
+  const preference = desktop ? raw : window.sessionStorage
   const prefix = 'dsh-icode:'
   if (isIcode) {
     document.documentElement.setAttribute('data-di-icode','')
+    // Electron forwards relative HTTP requests. Only streams use the
+    // per-launch loopback origin published by the top-level Desktop client.
+    // Leave the rest of Desktop's preload (including boot) in that window.
+    let streamBase = document.baseURI
+    if (desktop) {
+      const transport = parent.__DSH_TRANSPORT__
+      const host = new URL(transport?.streamBaseUrl)
+      if (!transport.ownsHost || !/^https?:$/.test(host.protocol) ||
+          host.hostname !== '127.0.0.1' || !host.port || host.username || host.password)
+        throw new Error('无法连接 DSH Desktop 本地服务。')
+      streamBase = host.origin + '/'
+      if (parent.__DSH_DIRECTORY_PICKER__?.pick)
+        window.__DSH_DIRECTORY_PICKER__ = { pick:() => selected() ? parent.__DSH_DIRECTORY_PICKER__.pick() : Promise.resolve(null) }
+      if (parent.__DSH_HOST_PATHS__?.pathFor)
+        window.__DSH_HOST_PATHS__ = { pathFor:file => selected() ? parent.__DSH_HOST_PATHS__.pathFor(file) : '' }
+      // Use DSH's own Desktop layout, including the caption sidebar toggle
+      // and collapsed New Session button. The native menu lives outside #root.
+      const shell = parent.document.documentElement
+      const doc = document.documentElement
+      if (shell.dataset.platform && parent.dshIcode?.shortcutConfig && parent.dshDesktop?.keyboard && parent.dshDesktop?.shortcuts) {
+        doc.dataset.platform = shell.dataset.platform
+        const {keyboard,shortcuts} = parent.dshDesktop
+        function subscribe(source,listener) {
+          const off=source.subscribe(listener)
+          const cleanup=()=>{
+            window.removeEventListener('pagehide',cleanup)
+            off()
+          }
+          window.addEventListener('pagehide',cleanup,{once:true})
+          return cleanup
+        }
+        // Electron consumes configured shortcuts before Chromium dispatches
+        // keydown. Give the iCode editor and panels first refusal just like
+        // the Web client. For example Ctrl+O edits a draft with composer focus
+        // and opens a folder elsewhere. Unclaimed chords stay native.
+        function localKey(input) {
+          const {code,control,alt,shift,meta}=input
+          if (input.secondCode || !code || shift || !document.activeElement) return false
+          const local = control && !alt && /^Key[BGJORT]$/.test(code) ||
+            (control || meta) && code==='Comma' || control && alt && code==='KeyI' ||
+            !control && !alt && !meta && /^F\d+$/.test(code) ||
+            (control || meta) && document.activeElement.closest('.di-panel,.di-main-host')
+          if (!local || document.activeElement.closest('.xterm')) return false
+          const key=code==='Comma' ? ',' : code.startsWith('Key') ? code.slice(3).toLowerCase() : code
+          return !document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{
+            key,code,ctrlKey:control,altKey:alt,shiftKey:shift,metaKey:meta,bubbles:true,cancelable:true,
+          }))
+        }
+        window.dshDesktop = {
+          protocolVersion:1,
+          shortcuts:{
+            // Keep the outer client as the sole owner of Desktop's command
+            // definitions. This document reads the same accepted preferences.
+            get:async()=>parent.dshIcode.shortcutConfig(),
+            subscribe:listener=>subscribe(shortcuts,listener),
+          },
+          keyboard:{
+            subscribe:listener=>subscribe(keyboard,input=>{
+              if (!selected() || input.repeat) return
+              if (input.kind === 'menu') {
+                if (input.commandId==='settings.open' && localKey({control:true,code:'Comma'})) return
+                listener(input)
+              } else if (input.kind === 'iframe' && input.frameName === window.name && !localKey(input))
+                listener({...input,kind:'keyboard'})
+            }),
+            closeWindow:revision=>selected() && keyboard.closeWindow(revision),
+          },
+        }
+      }
+      if (shell.hasAttribute('data-windows-titlebar')) {
+        doc.toggleAttribute('data-windows-titlebar',true)
+        doc.style.setProperty('--dsh-windows-titlebar-height',
+          getComputedStyle(shell).getPropertyValue('--dsh-windows-titlebar-height'))
+      }
+      const syncCaption = () => {
+        doc.toggleAttribute('data-fullscreen',shell.hasAttribute('data-fullscreen'))
+        if (selected()) shell.style.setProperty('--di-caption-start',
+          doc.querySelector('[data-sidebar-collapsed="true"]') ? '84px' : '48px')
+      }
+      const caption = new MutationObserver(syncCaption)
+      caption.observe(shell,{attributeFilter:['data-fullscreen']})
+      caption.observe(doc,{subtree:true,attributeFilter:['data-sidebar-collapsed']})
+      window.addEventListener('icode:show',syncCaption)
+      window.addEventListener('pagehide',()=>caption.disconnect(),{once:true})
+      syncCaption()
+    }
     // DSH's log-export plugin uses direct fetch and a detached download
     // anchor outside its normal RPC transport. Match only those two routes.
     const exportPath = new URL('api/session.export',document.baseURI)
@@ -96,7 +184,7 @@
       'remoteConnection/status',
     ])
     window.__DSH_TRANSPORT__ = {
-      streamBaseUrl: new URL('icode/', document.baseURI).href,
+      streamBaseUrl: new URL('icode/', streamBase).href,
       fetch(input, init) {
         const path = String(input).replace(/^api\//, '')
         if(!selected()&&(path==='commands/execute'||path==='session/prompt')){
@@ -196,7 +284,7 @@
         if(switching!==status)return
       } catch (err) {
         if(switching!==status)return
-        sessionStorage.setItem(key, 'dsh')
+        preference.setItem(key, 'dsh')
         notice(err.message)
         return
       } finally {
@@ -206,18 +294,30 @@
       panel = document.createElement('iframe')
       panel.title = 'iCode'
       panel.id = 'dsh-icode-view'
-      panel.src = './?' + view + '=1'
+      if (desktop && window.dshIcode.shortcutConfig) {
+        panel.name = 'dsh-icode-' + crypto.randomUUID()
+        panel.setAttribute('data-sidebar-browser-frame','')
+      }
+      panel.src = (desktop ? './dsh-icode-view?' : './?') + view + '=1'
       panel.addEventListener('load', () => {
+        if (desktop && !panel.contentDocument?.defaultView?.dshIcode?.isIcode) {
+          panel.remove()
+          panel = undefined
+          activate('dsh')
+          notice('iCode 界面加载失败。请确认 DSH Desktop 已启用插件，然后重试。')
+          return
+        }
+        if (desktop) panel.contentWindow.dispatchEvent(new Event(panel.hidden?'icode:hide':'icode:show'))
         activity(running)
         if(sandbox?.requested&&sandbox.state!=='active')
           panel.contentWindow?.dshIcode?.notice('iCode 文件沙箱未完全生效。请查看 /sandbox。')
       })
-      panel.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0;z-index:2147483000;background:Canvas'
       document.body.append(panel)
     }
-    sessionStorage.setItem(key, backend)
+    preference.setItem(key, backend)
     const root = document.getElementById('root')
     if (root) root.inert = show
+    if (desktop) document.documentElement.toggleAttribute('data-di-desktop-active',show)
     if (panel) {
       panel.hidden = panel.inert = !show
       panel.contentWindow.dispatchEvent(new Event(show?'icode:show':'icode:hide'))
@@ -226,10 +326,38 @@
     else document.querySelector('[data-backend="dsh"]')?.focus()
   }
   window.dshIcode = { isIcode, selected, activate, notice, activity }
-  if (isIcode) window.dshIcode.request = request
-  if (!isIcode) {
-    if (sessionStorage.getItem(key) === 'icode') {
-      window.addEventListener('DOMContentLoaded', () => activate('icode'), { once: true })
+  if (desktop && !isIcode) window.dshIcode.bindShortcuts = shortcuts => {
+    // DSH forwards embedded-frame chords to the outer registry as well as
+    // the focused frame. Only the visible client should resolve the action.
+    const registry = shortcuts.registry
+    if (typeof registry?.dispatch !== 'function' || typeof registry.invoke !== 'function' ||
+        !Object.isExtensible(registry) || !shortcuts.config?.getSnapshot) return
+    const {dispatch,invoke} = registry
+    const active = () => panel && !panel.hidden
+    const routeKeys = function(...args) {
+      if (active()) return {status:'pass'}
+      return dispatch.apply(this,args)
     }
+    const routeMenu = function(...args) {
+      if (!active()) return invoke.apply(this,args)
+    }
+    registry.dispatch = routeKeys
+    registry.invoke = routeMenu
+    window.dshIcode.shortcutConfig = () => shortcuts.config.getSnapshot()
+    return () => {
+      if (registry.dispatch === routeKeys) registry.dispatch = dispatch
+      if (registry.invoke === routeMenu) registry.invoke = invoke
+      delete window.dshIcode.shortcutConfig
+    }
+  }
+  if (isIcode) window.dshIcode.request = request
+  if (!isIcode && preference.getItem(key) === 'icode') {
+    // Desktop injects asynchronously and may already have fired DOMContentLoaded.
+    // Restore only once the shell has mounted its shortcut and layout services.
+    if (desktop) window.dshIcode.restore = () => {
+      delete window.dshIcode.restore
+      if (preference.getItem(key) === 'icode') activate('icode')
+    }
+    else window.addEventListener('DOMContentLoaded', () => activate('icode'), { once: true })
   }
 })()

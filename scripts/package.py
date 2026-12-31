@@ -32,7 +32,7 @@ def main():
                     or node.parts[0] == "node_modules" and node.parts[1] != "ws"):
                 raise ValueError(f"Unexpected archive member {key}")
             files[key] = tar.extractfile(member).read()
-    required = {"src/index.js", "src/client.js", "backend/main.py", "start.cmd", "node_modules/ws/package.json",
+    required = {"src/index.js", "src/client.js", "backend/main.py", "start.cmd", "start-desktop.cmd", "node_modules/ws/package.json",
                 "tests/fixtures/echo/package.json", "tests/run-web.js", "docs/DETAIL.md", "docs/COVERAGE.md"}
     for folder, glob in [("backend", "*.py"), ("scripts", "*"), ("tests", "**/*"), ("src", "*"), ("docs", "*")]:
         required.update(p.relative_to(ROOT).as_posix() for p in (ROOT / folder).glob(glob) if p.is_file())

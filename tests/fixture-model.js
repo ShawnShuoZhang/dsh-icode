@@ -41,6 +41,9 @@ export async function fixtureModel() {
       if(server.judge.wait)await new Promise(resolve=>setTimeout(resolve,server.judge.wait))
       send({content:JSON.stringify({approved:server.judge.approved,reason:server.judge.reason})})
       send({},'stop')
+    } else if (server.sample && input.role==='user' && last.includes(server.sample.prompt)) {
+      send({content:server.sample.answer})
+      send({},'stop')
     } else if (action) {
       send({tool_calls:[{id:'ic-'+randomUUID(),index:0,type:'function',
         function:{name:action.name,arguments:JSON.stringify(action.args)}}]})

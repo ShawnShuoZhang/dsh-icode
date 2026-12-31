@@ -34,8 +34,13 @@ export function findCli() {
   throw new Error('未找到 DSH。请设置 DSH_CLI 为 dsh/lib/bin.js 的路径，或安装 @deepseek-ai/dsh@' + testedVersion)
 }
 
-export function isInstalled() {
-  const home = process.env.DSH_HOME || join(homedir(), '.dsh')
-  const profile = join(home, 'profiles', 'web', 'package.json')
-  return existsSync(profile) && JSON.parse(readFileSync(profile, 'utf8')).dsh?.profile?.bundles?.includes('dsh-icode')
+export function profileFile(name) {
+  const dir = process.env.DSH_HOME?.trim() || '~/.dsh'
+  const home = dir === '~' ? homedir() : /^~[\\/]/.test(dir) ? join(homedir(),dir.slice(2)) : resolve(dir)
+  return join(home,'profiles',name,'package.json')
+}
+
+export function isInstalled(name='web') {
+  const path = profileFile(name)
+  return existsSync(path) && !!JSON.parse(readFileSync(path, 'utf8')).dsh?.profile?.bundles?.includes('dsh-icode')
 }

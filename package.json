@@ -1,8 +1,8 @@
 {
   "name": "dsh-icode",
-  "version": "0.2.6",
+  "version": "0.3.0",
   "private": true,
-  "description": "Switch between DeepSeek Harness and native iCode sessions in the DSH Web UI",
+  "description": "Switch between DeepSeek Harness and native iCode sessions in DSH Web and Desktop",
   "type": "module",
   "exports": {
     ".": "./src/index.js",
@@ -23,6 +23,10 @@
     "start": "node scripts/start.js",
     "install:web": "node scripts/start.js --install-web",
     "remove:web": "node scripts/start.js --remove-web",
+    "start:desktop": "node scripts/desktop.js start",
+    "install:desktop": "node scripts/desktop.js install",
+    "remove:desktop": "node scripts/desktop.js remove",
+    "test:desktop": "node tests/desktop.js",
     "test:web": "node tests/web.js",
     "test:tui": "node tests/tui.js",
     "test:browser": "node tests/run-web.js",
@@ -30,7 +34,7 @@
     "test": "node --test --test-concurrency=3 tests/*.test.js"
   },
   "engines": { "node": "^24.22.3 || >=26.13.1" },
-  "files": ["src", "backend/*.py", "scripts", "docs", "locale", "tests", "icon.svg", "cordis.patch.yml", "README.md", "start.cmd"],
+  "files": ["src", "backend/*.py", "scripts", "docs", "locale", "tests", "icon.svg", "cordis.patch.yml", "README.md", "start.cmd", "start-desktop.cmd"],
   "dependencies": { "ws": "8.23.4" },
   "bundleDependencies": ["ws"]
 }

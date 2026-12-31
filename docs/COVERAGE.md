@@ -1,14 +1,14 @@
 # iCode 功能核对表
 
-适用版本为 dsh-icode 0.2.6、DSH Web 0.4.0-rc.1、iCode 0.42.0。以下逐项对照 iCode 的 `MainSlashCommandRegistry`。在 iCode 标签可以直接输入命令。需要选择、填写参数、检查影响范围或确认的操作会打开放在 DSH 界面中的面板。
+适用版本为 dsh-icode 0.3.0、DSH Desktop 0.4.0-rc.2、DSH Web 0.4.0-rc.1、iCode 0.42.0。以下逐项对照 iCode 的 `MainSlashCommandRegistry`。在 iCode 标签可以直接输入命令。需要选择、填写参数、检查影响范围或确认的操作会打开放在 DSH 界面中的面板。
 
 新增操作、入口和终端交互差异见[入口核对表](ENTRY-AUDIT.md)。下表的覆盖范围以命令和主要路径为准。
 
 ## iCode TUI 一级界面对照
 
-用 iCode 0.42.0 的 Textual 应用打开空会话、完成两轮本地对话并逐项查看侧栏、底栏和设置。下表给出在 DSH Web 中的对应操作。左上角切换后端，iCode 扩展只在选中 iCode 时生效。
+用 iCode 0.42.0 的 Textual 应用打开空会话、完成两轮本地对话并逐项查看侧栏、底栏和设置。下表给出在 DSH 界面中的对应操作。左上角切换后端，iCode 扩展只在选中 iCode 时生效。
 
-| TUI | DSH Web |
+| TUI | DSH Desktop / Web |
 | --- | --- |
 | 聊天、工作流 | 默认聊天，左上角「工作流」打开主面板。再点一次或按 Esc 回到聊天。 |
 | 工作区、会话、对话目录 | DSH 工作区、搜索、会话列表和长对话定位。F1 或 `/sessions` 处理 iCode 原生历史，左侧会话菜单负责终端交接。 |
@@ -87,6 +87,7 @@
 - `npm test` 运行 69 项测试，覆盖前端脚本、后端和工具。
 - `npm run test:tui` 使用本机 iCode 的 Textual 无窗口模式，核对聊天和工作流切换、侧栏各页、快捷键、斜杠菜单、设置分组和回复中的操作。
 - `npm run test:browser` 逐组启动真实 DSH Web、Chrome 和 iCode。`missing-icode` 单独模拟 iCode 不可用。可用 `npm run test:browser -- tabs layout entries activity` 复测主界面。
+- `npm run test:desktop` 在 Windows 正式应用内验证独立插件配置、双后端、原生按键、窗口操作、会话恢复、审批和侧栏。表中的其他测试组针对共享后端及 Web 客户端。平台差异见[桌面操作](DETAIL.md)。
 
 | 浏览器组 | 验收内容 |
 | --- | --- |
@@ -106,7 +107,7 @@
 ## 验收边界
 
 - [后端测试](../tests/) 与 [浏览器场景](../tests/run-web.js) 使用临时目录及本机回环模型。命令测试检查每条固定命令的名称与入口，功能用例检查主要执行路径。并非每个可选参数、主题组合和远端提供商均逐一运行。
-- 验收针对本机 DSH Web 所有者窗口。DSH TUI、远程访客、独立桌面壳、账号、电脑操作与定时任务未作为 iCode 功能提供。用户明确要求排除 ACP，依赖它的外部 Agent 也不在选择列表。
+- 验收针对本机 DSH Desktop 和 Web 所有者窗口。DSH TUI 和远程访客不在本次范围内。账号、电脑操作与定时任务由 DSH 原标签提供。插件直接使用原生 iCode 后端，依赖 ACP 的外部 Agent 不在选择列表。
 - 浏览器端和 iCode 终端的界面各有外观和语言设置。iCode 终端专用的键位、字体渲染等设置由 iCode TUI 使用。通知测试验证到浏览器接口，真实系统弹窗和声音取决于浏览器权限及系统设置。
 - 本机 Windows 上 iCode 0.42.0 缺少可用的原生文件沙箱后端。已测试强制启用时拒绝启动和允许降级时给出提示。未验证其他系统的内核隔离。
 - 尚未逐个连接外部模型、远程 MCP 或真实第三方插件服务，也未执行付费 RSI 优化。测试重现的是本机可控场景，不承诺第三方网络或版本组合的可用性。

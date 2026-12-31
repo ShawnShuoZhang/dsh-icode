@@ -63,7 +63,8 @@ export async function surfaces({page,ic,fx,visible,submit,tab,root,errors,by,pan
   await ic.locator('.xterm-helper-textarea').first().focus({timeout:4600})
   await page.keyboard.type('echo TERM-SURFACE-74')
   await page.keyboard.press('Enter')
-  await until(async()=>((await text()).match(/TERM-SURFACE-74/g)||[]).length>=2,'terminal output',3200)
+  // A long temporary path can wrap the echoed command across xterm rows.
+  await until(async()=>((await text()).replace(/\r?\n/g,'').match(/TERM-SURFACE-74/g)||[]).length>=2,'terminal output',3200)
   await snap('terminal')
   await selectTab(ic,'DSH 轨迹')
   await delay(300)

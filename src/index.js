@@ -121,6 +121,26 @@ export function apply(ctx, config = {}) {
     const boot = scripts.map(read).join('\n;\n')
     rows.push({kind:'style', text:css}, {kind:'script', placement:'body', text:boot})
   })
+  // Desktop serves / from its archive and unlocks that document from a
+  // main-frame-only preload. Use the Host's normal rendered Web index for
+  // the second document. Keep the route at the root for <base href="./">.
+  ctx.effect(() => ctx.webServer.register({
+    path:'/dsh-icode-view', kind:'exact', auth:'required',
+    async resource(request, peer) {
+      if (!isOwner(peer)) return new Response(null, {status:403})
+      const index = await ctx.webServer.readResource(new Request('http://localhost/', {
+        method:request.method, signal:request.signal,
+      }), peer)
+      if (!isOwner(peer) || !index.ok || !/^text\/html\b/i.test(index.headers.get('content-type') || '')) {
+        await index.body?.cancel()
+        return new Response(null, {status:isOwner(peer) ? 503 : 403})
+      }
+      const headers = new Headers(index.headers)
+      headers.set('Cache-Control','no-store')
+      headers.append('Content-Security-Policy',"frame-ancestors 'self'")
+      return new Response(index.body, {headers})
+    },
+  }), 'dsh-icode: desktop document')
   ctx.effect(() => ctx.webServer.registerUpgrade({
     path:'/icode/api/remote.mux', auth:'required',
     handler(req, socket, head, peer) {

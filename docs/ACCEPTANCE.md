@@ -1,12 +1,27 @@
-# 0.2.6 验收记录
+# 0.3.0 验收记录
 
-验收时间为 2026-12-31。运行环境是 Windows、Node 26.13.1、DSH Web 0.4.0-rc.1、iCode 0.42.0、Chrome 158.0.8127.108。
+验收时间为 2026-12-31。运行环境是 Windows x64、DeepSeek Harness Desktop 0.4.0-rc.2、Node 26.13.1、DSH Web 0.4.0-rc.1、iCode 0.42.0、Chrome 158.0.8127.108。
 
 ## 验收范围
 
-- `npm test` 共 69 项，`npm run test:browser` 共 23 组。发布包复验结果记录在 `dist/dsh-icode-0.2.6.tests.md`。
+- `npm test` 共 71 项，`npm run test:browser` 共 23 组。桌面端另跑 `npm run test:desktop`，原生 iCode 对照运行 `npm run test:tui`。发布包复验结果记录在 `dist/dsh-icode-0.3.0.tests.md`。
 - `npm run package` 生成 ZIP、npm TGZ 和 SHA-256，ZIP 文件列表和内容逐项校验通过。
 - 浏览器测试覆盖 DSH 原标签、iCode 标签、同一个 DSH 插件工具、审批、附件、图片、UTF-16 任务文件导入、文件引用、会话引用、工作流、终端交接和原生 CLI 续写。
+
+## 0.3.0 桌面端
+
+[Windows 桌面截图](desktop.png)来自真实应用窗口，示例回答由本机回环模型提供。验收使用签名安装包中原样解出的 DeepSeek Harness.exe、Electron 44.11.5、自带的 Node 24.22.3 和 pnpm 11.28.5。测试设置独立的 Electron 用户数据目录、DSH_HOME 与 iCode 配置，结束后核对 Windows 协议注册状态。
+
+| 场景 | 核对内容 |
+| --- | --- |
+| 安装和卸载 | 先让正式客户端初始化 desktop 配置，再用内置命令装入插件。重复安装只有一项。卸载后原应用重新打开，原有 bundle 和用户设置保留，没有创建 web 配置。 |
+| 启动与切换 | DSH 和原生 iCode 分别向不同测试模型发消息。iCode 工作目录独立于应用配置目录，WebSocket 连到桌面程序本次启动的本机端口。缺少 iCode Python 时仍可使用 DSH。 |
+| 审批与恢复 | iCode 调用独立注册的 DSH 插件工具。等待审批时切回 DSH 发消息，允许后只执行一次。第二次审批中刷新窗口并拒绝，没有额外执行。退出并重启客户端后恢复 iCode 和原生历史。 |
+| 窗口与按键 | 收放侧栏后标题栏按钮与原生菜单保持间距。进入并退出全屏。通过 Electron 发送原生按键，核对 Ctrl+N 不改变后台会话，Ctrl+O 在 iCode 编辑草稿，在 DSH 打开工作区选择器。 |
+| 侧栏与文件 | 只在 iCode 的「开始」提供顺便问与文件变更。核对草稿隔离、文件预览、本机网页、会话 ZIP 以及实际文件选择。原生目录选择经过 Desktop 主进程，在系统对话框处由测试返回指定目录。 |
+| 终端与伙伴 | 调用 Desktop 内置 PTY 运行命令并核对回显。伙伴孵化、等级、四项属性、抚摸动画、经验及回应可用，输入框不移位。 |
+
+桌面验收范围为 Windows x64。没有执行 macOS 或 Linux 的桌面验收。嵌入式浏览器验证了本机测试页，未逐站验证第三方网站的嵌入策略。其他 Web 详细场景在下面单独记录。
 
 ## 0.2.6 右侧「开始」页
 
