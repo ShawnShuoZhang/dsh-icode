@@ -384,8 +384,10 @@
       streamBaseUrl: new URL('icode/', streamBase).href,
       fetch(input, init) {
         const path = String(input).replace(/^api\//, '')
-        if(workerAllowed.has('session/prompt') || workerAllowed.has('commands/execute')){
-          if(!selected()&&(path==='commands/execute'||path==='session/prompt')){
+        // W2-R-02: each special route is gated by its own allowlist entry, not
+        // by an OR that would let one listed path activate the other.
+        if((path==='session/prompt' && workerAllowed.has(path)) || (path==='commands/execute' && workerAllowed.has(path))){
+          if(!selected()){
             const {rpcId}=JSON.parse(init.body)
             return Response.json({type:'server-response',rpcId,result:{ok:false,
               error:{code:'gateway/internal',message:'请先切换到 iCode。',details:{}}}})
@@ -396,7 +398,7 @@
             // skips the composer's command/executed event. The caller owns
             // the confirmation, so never broadcast it to other browsers.
             const args=JSON.parse(init.body).payload.args
-            if(/^\/permission(?:\s|$)/.test((args.request||args).line)){
+            if(/^\/permission(?:\s|$)/.test((args.request||args).line) && workerAllowed.has(path)){
               return fetch('icode/rpc',init).then(async response=>{
                 if(response.ok){
                   const {result}=await response.clone().json()
@@ -499,7 +501,7 @@
         if(switching===status)switching=undefined
       }
       panel = document.createElement('iframe')
-      panel.title = 'iCode'
+      panel.title = 'iCode 后端视图'
       panel.id = 'dsh-icode-view'
       if (desktop && window.dshIcode.shortcutConfig) {
         panel.name = 'dsh-icode-' + crypto.randomUUID()

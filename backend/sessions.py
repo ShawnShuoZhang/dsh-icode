@@ -539,6 +539,7 @@ class SessionActions:
             self.require_releasable()
             self.child_tools.clear()
             if self.host:
+                self.retryable = bool(self.host.engine.can_retry)
                 await self.shutdown()
                 self.asides.clear()
                 self.injections.clear()
@@ -549,7 +550,12 @@ class SessionActions:
                 if meta:
                     self.updated = int(meta.updated_at.timestamp()*1000)
                     self.notify("activity", self.id, self.updated)
-            self.sync_choices(mode="manual")
+            elif not self.native_id:
+                self.retryable = False
+            # W2/P2-21 product decision: releasing the native host (explicit
+            # release or a workspace directory edit) preserves the session's
+            # last confirmed approval mode. Next Chat.start reconstructs the
+            # host with self.mode; never silently reset auto/bypass to manual.
         return {"released": self.native_id}
 
     async def remove(self, req):

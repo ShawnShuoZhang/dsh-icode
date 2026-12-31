@@ -76,6 +76,7 @@ class Journal:
     def reset_records(self):
         self.records = []
         self.interrupted_seq = None
+        self.retryable = False
         self.has_folds = False
         self.turn = self.step = self.revision = 0
         self.active = None
@@ -104,7 +105,9 @@ class Journal:
         # changes can advance the cursor without changing that target.
         if self.running or self.interrupted_seq is None:
             return None
-        allowed = self.host.engine.can_retry if self.host else bool(self.native_id)
+        # W2/P2-20: only host-verified retryability is shown. A released chat
+        # uses the value captured before shutdown, never optimistic native_id.
+        allowed = bool(self.host.engine.can_retry) if self.host else self.retryable
         return self.interrupted_seq if allowed else None
 
     def values(self):
@@ -192,6 +195,7 @@ class Journal:
     def begin(self, msg):
         self.turn += 1
         self.interrupted_seq = None
+        self.retryable = False
         self.step = 0
         self.answer_number = 0
         self.blank = False
@@ -325,6 +329,10 @@ class Journal:
         self.end_step()
         seq = self.event("turn/end", {"turn": self.turn, "reason": reason})
         self.interrupted_seq = seq if reason["kind"] in ("aborted", "error") else None
+        # Persisted native turn outcome determines cold retryability; while a
+        # host is attached continuation still reads engine.can_retry live, and
+        # explicit release overwrites this with the live value before shutdown.
+        self.retryable = self.interrupted_seq is not None
         self.project("turnOutline", "sessionStats", "contextPressure", "tokenUsage")
 
     def restore_usage(self, state, model):

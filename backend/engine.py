@@ -1,5 +1,6 @@
 """One iCode session host per active chat. iCode owns the complete turn."""
 import asyncio
+from collections import deque
 from functools import partial
 import json
 from pathlib import Path
@@ -19,7 +20,7 @@ from tools_bridge import DshProvider, child_tools, register_child_provider
 from sessions import SessionActions
 from media import Attachments
 from activity import Activity
-from interactions import ApprovalInbox, approval_reply, question_answers, file_preview
+from interactions import ApprovalInbox, approval_reply, question_answers, normalized_question_answers, file_preview, INVALID_ANSWERS
 from commands import RESERVED
 import references
 from workspaces import record_directories
@@ -62,6 +63,7 @@ class Chat(SessionActions, Activity, Journal):
         self.init_activity()
         self.stopping = False
         self.seen = set()
+        self.seen_order = deque()
         self.pending = {}
         self.approvals = None
         self.custom_title = meta.custom_title if meta else ""
@@ -186,7 +188,7 @@ class Chat(SessionActions, Activity, Journal):
             req = {**req, "content": blocks, "attachments": refs}
         if self.running and req.get("mode") == "steer" and all(p["type"] == "text" for p in req["content"]):
             result = await self.inject(text_of(req["content"]), True)
-            self.seen.add(req["requestId"])
+            self.remember_request(req["requestId"])
             return result
         if not paths and any(p.get("type") != "text" for p in req["content"]):
             if self.running and self.stopping:
@@ -206,13 +208,22 @@ class Chat(SessionActions, Activity, Journal):
         if not text_of(content).strip() and not req.get("attachments"):
             raise ValueError("请输入消息")
         msg = user_message(content, request_id)
-        self.seen.add(request_id)
+        self.remember_request(request_id)
         self.event("agent/inbox/spliced", {"target": "next-turn", "start": len(self.queue), "inserted": [msg]})
         self.queue.append({"message": msg, "tools": tools, "retry": req.get("retry", False),
                            "shortcut": req.get("shortcut"),
                            "guidance": req.get("guidance", ""), "attachments": req.get("attachments", "")})
         self.project("inbox")
         return self.resume_queue()
+
+    def remember_request(self, request_id):
+        """Bounded idempotency window (no unbounded growth on a long host)."""
+        if request_id in self.seen:
+            return
+        self.seen.add(request_id)
+        self.seen_order.append(request_id)
+        while len(self.seen_order) > 4096:
+            self.seen.discard(self.seen_order.popleft())
 
     def resume_queue(self):
         if self.queue and not self.running:
@@ -502,27 +513,32 @@ class Chat(SessionActions, Activity, Journal):
             self.withdraw(key)
 
     async def answer(self, key, outcome):
-        if key not in self.pending or outcome.get("kind") != "result":
-            return
+        if key not in self.pending:
+            raise ValueError("当前请求已过期或已由其他窗口处理")
+        if not isinstance(outcome, dict) or outcome.get("kind") != "result":
+            raise ValueError("无效的交互答复格式。")
         event = self.pending[key]
         ids = {"session_id": event.session_id or self.host.session_id, "request_id": event.request_id}
         if isinstance(event, ev.HookConfirmationRequest):
+            value = outcome.get("value")
+            if value not in ("allowed-once", "rejected"):
+                raise ValueError("无效的审批答复。")
             reply = ev.HookConfirmationResponse(**ids,
-                answer="approved" if outcome.get("value") == "allowed-once" else "declined")
+                answer="approved" if value == "allowed-once" else "declined")
         elif isinstance(event, ev.ApprovalRequest):
-            approved = outcome.get("value") == "allowed-once"
+            value = outcome.get("value")
+            if value not in ("allowed-once", "rejected"):
+                raise ValueError("无效的审批答复。")
+            approved = value == "allowed-once"
             reply = ev.ApprovalResponse(**ids, approved=approved)
         else:
-            answers = (outcome.get("value") or {}).get("answers", [])
-            by_id = {a["id"]: a for a in answers}
-            values = []
-            for i in range(len(event.questions)):
-                item = by_id.get(str(i), {})
-                selected = tuple(item.get("selected", ()))
-                custom = (item.get("custom") or "").strip()
-                values.append(AskUserAnswer(values=selected or ((custom,) if custom else ()),
-                                            note=custom if selected else ""))
-            reply = ev.AskUserResponse(**ids, answers=tuple(values), cancelled=not any(a.answered for a in values))
+            value = outcome.get("value")
+            if not isinstance(value, dict):
+                raise ValueError(INVALID_ANSWERS)
+            # Same native validation as session/respond; invalid input raises
+            # before withdraw so pending/questions remain available.
+            answers = normalized_question_answers(event, value.get("answers", []), dsh_wire=True)
+            reply = ev.AskUserResponse(**ids, answers=answers, cancelled=False)
         if isinstance(reply, ev.ApprovalResponse):
             await self.approvals.reply(reply)
         else:

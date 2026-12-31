@@ -37,7 +37,8 @@ test('W1-R-07: bridge trace defaults to redacted digests, restricts paths to the
   assert.equal(existsSync(outside), false)
   delete process.env.DSH_ICODE_BRIDGE_TRACE_RAW
   process.env.DSH_ICODE_BRIDGE_TRACE = traceFile
-  const secretArgs = {token: 'ARG_SECRET_TOKEN_VALUE', count: 2, nested: {password: 'nested-secret-value'}}
+  const nestedSecret = 'NESTED_SECRET_PASSWORD_98765'
+  const secretArgs = {token: 'ARG_SECRET_TOKEN_VALUE', count: 2, nested: {password: nestedSecret}}
   const secretText = 'RESULT_SECRET_TEXT_12345 sensitive file body'
   const secretAttachment = 'SECRET_ATTACHMENT_NAME.png'
   const attachments = {
@@ -58,8 +59,9 @@ test('W1-R-07: bridge trace defaults to redacted digests, restricts paths to the
   const attachment = events.find(event => event.phase === 'attachment' && event.method === 'offloaded-summary')
   assert.ok(start && result && attachment, 'trace phases must remain available for evidence: ' + rawFile)
   // Raw argument values, result text, nested secrets and attachment names never persist.
-  for (const secret of ['ARG_SECRET_TOKEN_VALUE', 'RESULT_SECRET_TEXT_12345', 'nested-secret-value', 'SECRET_ATTACHMENT_NAME.png'])
+  for (const secret of ['ARG_SECRET_TOKEN_VALUE', nestedSecret, 'RESULT_SECRET_TEXT_12345', 'SECRET_ATTACHMENT_NAME.png'])
     assert.ok(!rawFile.includes(secret), 'default trace leaked ' + secret)
+  assert.ok(!Object.values(start.args).some(value => value === nestedSecret || JSON.stringify(value).includes(nestedSecret)))
   assert.deepEqual(start.args.keys, ['token', 'count', 'nested'])
   assert.deepEqual(start.args.types, {token: 'string', count: 'number', nested: 'object'})
   assert.match(start.args.sha256, /^[0-9a-f]{64}$/)
@@ -109,4 +111,15 @@ test('W1-R-11: engines.dsh accepts exact pins (or an || list of exact pins) and 
     assert.throws(() => parseSupportedDshVersions(invalid), /engines\.dsh.*精确 DSH 版本/, String(invalid))
   }
   assert.ok(!supportedDshVersions.some(version => version.includes('^')))
+})
+
+test('W2-R-01/P2-16: default-closed tools panel explains admin opt-in instead of offering un-grantable checkboxes; visible backend/iframe labels are Chinese', () => {
+  const views = readFileSync(new URL('../src/views.js', import.meta.url), 'utf8')
+  const client = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
+  const boot = readFileSync(new URL('../src/boot.js', import.meta.url), 'utf8')
+  assert.match(views, /当前没有已授权的 DSH 工具：默认关闭，不能在此面板自助开启/)
+  assert.match(views, /tools\.yml \/ DSH 配置补丁中设置 tools\.allow 显式列出工具名/)
+  assert.ok(!client.includes("aria-label':'Agent backend'"), 'mixed English aria-label must not remain')
+  assert.match(client, /'aria-label':'Agent 后端切换'/)
+  assert.match(boot, /panel\.title = 'iCode 后端视图'/)
 })

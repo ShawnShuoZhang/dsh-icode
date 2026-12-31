@@ -4,6 +4,7 @@ from copy import deepcopy
 from dataclasses import asdict
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 from urllib.parse import urlsplit
@@ -383,7 +384,18 @@ async def discover_models(req):
         extra_headers=check_json(data, "chat_options").get("extra_headers", {}),
         verify_ssl=data.get("verify_ssl", True), bypass_proxy=data.get("bypass_proxy", False),
         connect_timeout=data.get("http_connect_timeout", 10))
-    found = await discover(connection)
+    try:
+        timeout = float(os.environ.get("DSH_ICODE_DISCOVER_TIMEOUT_SECONDS", "30"))
+        if timeout <= 0:
+            timeout = 30.0
+    except (TypeError, ValueError):
+        timeout = 30.0
+    try:
+        # W2/P1-09: server-side total ceiling, independent of client abort.
+        async with asyncio.timeout(timeout):
+            found = await discover(connection)
+    except TimeoutError:
+        raise ValueError(f"发现模型超过 {timeout:g} 秒，已停止等待；请检查服务地址与网络后重试。") from None
     return {"items": [m.id for m in found.models], "unreachable": found.unreachable, "auth": found.auth_rejected}
 
 

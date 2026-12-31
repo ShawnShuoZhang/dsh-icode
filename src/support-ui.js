@@ -224,6 +224,8 @@
   }
   pages.diagnostics=async({call,show,tick,live})=>{
     const issues=api.integration?.()||[]
+    const backendInfo=await call('backend/info',{}).catch(()=>({warnings:[]}))
+    const backendWarnings=Array.isArray(backendInfo?.warnings)?backendInfo.warnings:[]
     const module=select([['','所有模块']])
     module.setAttribute('aria-label','日志模块')
     const level=select([['debug','DEBUG'],['info','INFO'],['warning','WARNING'],['error','ERROR']],'info')
@@ -257,6 +259,8 @@
     const pause=pauseButton(value=>{paused=value})
     show(issues.length?card(title('DSH 集成自检 · '+issues.length+' 项已降级'),
         stack(...issues.map(item=>small(code(item.feature)+' · '+item.message)))):null,
+      backendWarnings.length?card(title('iCode 后端启动告警 · '+backendWarnings.length+' 项'),
+        stack(...backendWarnings.map(item=>warn(String(item))))):null,
       p('当前 iCode 进程的内存日志，可能包含项目路径和内容。复制前请检查隐私。'),
       row(module,level,pause,filler(),copyButton('复制日志',()=>list.textContent)),
       row(search,counter),list)

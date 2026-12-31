@@ -8,7 +8,9 @@
   const scopes=[['workdir','当前工作目录'],['user','用户全局']]
   const list=v=>v.split(/[\r\n,]+/).map(s=>s.trim()).filter(Boolean)
 
-  pages.plugins=async({args,call,show,go,run,scope='workdir',argv})=>{
+  pages.plugins=async ctx=>{
+    const {args,call,show,go,run,scope='workdir',argv}=ctx
+    if(ctx.job)return watch(ctx,ctx.job)
     const request=data=>call('manage/plugin',data)
     const back=()=>go('plugins',{scope})
     const backButton=()=>backTo('插件管理',back)
@@ -24,11 +26,13 @@
       const output=['pack','export'].includes(verb)
       if(output&&!confirm('确认按此命令将插件导出到本机？\n'+(args||print(argv))))return back()
       const data=await request({args,argv,confirm:output})
+      if(data.job)return watch(ctx,data.job)
       if(data.handle){
         const plan=data.plan
         const commit=async()=>{
           if(!confirm(data.purpose==='test'?'允许在当前工作目录执行本次组件测试？':'确认应用所示 iCode 插件计划与授权？'))return
           const r=await request({handle:data.handle,digest:data.digest,confirm:true})
+          if(r.job)return watch(ctx,r.job)
           show(row(backButton(),button('重载当前会话',()=>run('/reload'))),resultBox('执行结果',r.result))
         }
         show(row(backButton(),code(data.purpose),name(plan.plugin_id||verb)),
@@ -170,7 +174,7 @@
       }
       const live=Boolean(values.agent||values.profile)
       if(!confirm('确认执行 iCode RSI '+op+'？'+(live?'\n真实评测由 iCode 免审批运行，请只使用可信数据集和项目。':'')+'\n'+print(values)))return
-      const background=['eval','optimize','start'].includes(op)
+      const background=['eval','optimize','start','install'].includes(op)
       const data=await rpc(op,{...values,live,confirm:true,background})
       if(data.job)return go('rsi',{job:data.job})
       await go('rsi')

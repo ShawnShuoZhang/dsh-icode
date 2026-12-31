@@ -34,6 +34,15 @@ def resource_roots(chat, kind):
     raise ValueError("资源类型无效。")
 
 
+def reserved_windows_name(name):
+    """True if any path component would address a Windows device namespace."""
+    for part in re.split(r"[\\/]", name or ""):
+        stem = part.rstrip(" .").split(".", 1)[0].casefold()
+        if re.fullmatch(r"(?:con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])", stem):
+            return True
+    return False
+
+
 def private_path(chat, kind, scope, name):
     roots = resource_roots(chat, kind)
     if scope not in roots:
@@ -46,6 +55,8 @@ def private_path(chat, kind, scope, name):
     else:
         if not re.fullmatch(r"[\w-]+(?:[./][\w-]+)*", name, re.UNICODE) or len(name) > 180:
             raise ValueError("请使用简短、无空格的名称。快捷提示可用 / 分隔目录。")
+        if reserved_windows_name(name):
+            raise ValueError("资源名称不能使用 Windows 保留设备名（CON/PRN/AUX/NUL/COM1/LPT1 等），请改名。")
         if kind == "skills":
             if error := validate_skill_metadata(name, "description"):
                 raise ValueError(error)

@@ -361,7 +361,7 @@
       all.node,small('主会话选择保存在本机。子 Agent 默认关闭，交还终端或重启后需要重新开启。工作流每次运行单独确认。'),
       data.bridge?.summary?small((data.bridge.problem?'⚠ ':'')+data.bridge.summary):null,
       data.bridge?.approval?.agentless?warn(data.bridge.approval.message):null,
-      data.items.length?query:empty('DSH 没有提供可独立调用的工具。'),list)
+      data.items.length?query:empty('当前没有已授权的 DSH 工具：默认关闭，不能在此面板自助开启。请由管理员在 dsh-icode 的 tools.yml / DSH 配置补丁中设置 tools.allow 显式列出工具名，然后刷新或重启；DSH 原标签不受影响。'),list)
   }
   pages.rollback=async({args,session,show,go,sessionId,messageId})=>{
     const target=args.match(/^to\s+(\d+)$/i), count=args.match(/^\d+$/)

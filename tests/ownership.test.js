@@ -67,7 +67,8 @@ test('two independent hosts release and resume the same native session without l
   assert.ok((await call('icode/chats')).find(i=>i.nativeId===id).attached)
   await req('approval',{mode:'auto'})
   assert.equal((await req('release')).released,id)
-  assert.equal((await req('monitor')).mode,'manual')
+  // W2/P2-21 product decision: explicit release preserves confirmed mode.
+  assert.equal((await req('monitor')).mode,'auto')
   assert.equal((await call('icode/chats')).find(i=>i.nativeId===id).attached,false)
   const second=new Worker({catalog:()=>[]},console)
   try {

@@ -25,6 +25,9 @@ export async function layout({page,ic,fx,submit,tab,by,panel,close,view,nav,snap
   ])),[['alpha','画图 · v1（alpha）'],['beta','画图 · v1（beta）'],['next','bot'],['bare','other'],['only-key','only-key']])
   await more.waitFor()
   assert.deepEqual(await ic.locator('.di-tabs button').allTextContents(),['DSH','iCode'])
+  // W2/P2-16: visible names are Chinese and the iframe has a descriptive title.
+  assert.equal(await ic.locator('.di-tabs').getAttribute('aria-label'),'Agent 后端切换')
+  assert.equal(await page.locator('#dsh-icode-view').getAttribute('title'),'iCode 后端视图')
   assert.deepEqual(await pages(ic.locator('.di-stack')),['workflow','plugins'])
   assert.equal(await ic.locator('[data-slot="sidebar"]').getByRole('button',{name:'任务',exact:true}).count(),0)
   assert.deepEqual(await footer.locator('button').allTextContents(),['更多'])
@@ -304,6 +307,12 @@ export async function layout({page,ic,fx,submit,tab,by,panel,close,view,nav,snap
   assert.equal(mobile.width,390)
   assert.equal(mobile.height,844)
   await snap('preferences-mobile')
+  await page.setViewportSize({width:320,height:568})
+  await page.waitForTimeout(180)
+  assert.ok(await ic.locator('body').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'320x568 body must not overflow horizontally')
+  await fit(dialog)
+  await page.setViewportSize({width:390,height:844})
+  await page.waitForTimeout(120)
   for(const name of names){
     await by(dialog,name).click()
     await fit(dialog.locator('.di-pref-scroll'))

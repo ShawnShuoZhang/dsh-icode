@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 import json
+import math
 from time import monotonic
 from uuid import uuid4
 
@@ -457,9 +458,18 @@ class Flows:
             raise ValueError("工作流预览已失效，请重新检查。")
         prepared = saved[-1]
         sid = getattr(prepared.target, "session_id", "")
-        duration = float(req.get("timeout", 0) or 0)
-        if not 0 <= duration <= 86400*30:
-            raise ValueError("超时时间必须在 0 到 2592000 秒之间。")
+        raw_timeout = req.get("timeout", 0)
+        if isinstance(raw_timeout, bool):
+            raise ValueError("超时时间必须是有限的数字秒（0 表示不限），不能使用布尔值。")
+        if raw_timeout in (None, ""):
+            duration = 0.0
+        else:
+            try:
+                duration = float(raw_timeout)
+            except (TypeError, ValueError):
+                raise ValueError("超时时间必须是有限的数字秒（0 表示不限）。") from None
+        if not math.isfinite(duration) or not 0 <= duration <= 86400*30:
+            raise ValueError("超时时间必须是 0 到 2592000 秒之间的有限数字。")
         directory = prepared.target.workspace.primary_cwd
         if not Path(directory).is_dir():
             raise ValueError("工作流运行目录已失效，请重新选择。")
@@ -532,11 +542,17 @@ class Flows:
                     f.active and f.id == sid for f in self.live.values()):
                 raise ValueError("请等待工作流完成。")
             if action == "rename":
-                title = req["title"].strip()
-                if not title or len(title) > 140:
-                    raise ValueError("请输入 1 至 140 个字符的标题")
-                await store.update_session_titles(sid, custom_title=title)
-                return {"title": title}
+                raw_title = req.get("title")
+                if not isinstance(raw_title, str):
+                    raise ValueError("标题必须是文本（留空可恢复自动标题）。")
+                title = raw_title.strip()
+                if len(title) > 140:
+                    raise ValueError("标题最多 140 个字符（留空可恢复自动标题）。")
+                # W2/P2-15: an empty title clears the custom overlay and restores
+                # the automatic/workflow title exactly like native Chat.rename.
+                meta = await store.update_session_titles(sid, custom_title=title)
+                return {"title": (meta.display_title or meta.workflow_id or "") if meta else "",
+                        "custom": bool(title), "cleared": not title}
             if action == "delete":
                 require_confirm(req)
                 await store.delete_session(sid)
@@ -585,7 +601,10 @@ class Flows:
             if action == "preview":
                 target = host.workflow_target(req["workflow"])
                 if not sid and req.get("model"):
-                    model = self.app.models[req["model"]]
+                    key = req.get("model")
+                    if not isinstance(key, str) or key not in self.app.models:
+                        raise ValueError("未知 iCode 模型，请刷新模型列表后重新选择。")
+                    model = self.app.models[key]
                     target = replace(target, model=WorkflowModelSelection(model.id, model.name, model.model_id))
                 prepared = await prepare(host, target, req)
                 return self.remember(chat, prepared, scope)
@@ -593,7 +612,10 @@ class Flows:
                 host._load_registries_if_needed()
                 await host.engine.prepare()
                 if action == "model":
-                    model = self.app.models[req["model"]]
+                    key = req.get("model")
+                    if not isinstance(key, str) or key not in self.app.models:
+                        raise ValueError("未知 iCode 模型，请刷新模型列表后重新选择。")
+                    model = self.app.models[key]
                     result = await publish(host, ev.WorkflowModelChangeRequest(
                         session_id=sid, profile_id=model.id, request_id=uid()), ev.WorkflowModelChangeResult)
                 else:

@@ -10,6 +10,21 @@ PLUGIN = re.compile(r"dsh-plugin:(@[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)")
 MAX_BYTES = 65536
 
 
+def utf8_tail(body, limit):
+    """Return at most ``limit`` bytes from the end without cutting a code point."""
+    if limit <= 0:
+        return ""
+    if len(body) <= limit:
+        return body.decode("utf-8", errors="strict")
+    start = len(body) - limit
+    # Skip continuation bytes (10xxxxxx) so the first retained byte starts a
+    # complete UTF-8 sequence; at most three bytes (never a full visible char)
+    # are excluded. Content is always valid UTF-8 because it came from str.
+    while start < len(body) and (body[start] & 0xC0) == 0x80:
+        start += 1
+    return body[start:].decode("utf-8", errors="strict")
+
+
 def encode(uid):
     return base64.urlsafe_b64encode(json.dumps(uid, ensure_ascii=False).encode()).decode().rstrip("=")
 
@@ -80,7 +95,7 @@ async def collect(chat, text):
                 continue
             if remaining <= 0:
                 break
-            messages.append({"role": message["role"], "text": body[-remaining:].decode(errors="ignore")})
+            messages.append({"role": message["role"], "text": utf8_tail(body, remaining)})
             remaining -= len(body)
         refs.append({"sessionId": uid, "label": other.title, "truncated": remaining <= 0,
                      "messages": list(reversed(messages))})

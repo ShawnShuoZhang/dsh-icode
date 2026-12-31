@@ -41,21 +41,26 @@ def _serve_preflight_failure(report):
 
 
 if __name__ == "__main__":
-    # Lightweight version read + full API probe must finish before native
-    # bootstrap, log handlers, native service imports, loops or executor threads.
+    # W2-R-04: first decide support from lightweight metadata only. A future or
+    # unknown version is refused before even importing the native guard.
     import compat
-    _preflight = compat.preflight()
-    if not _preflight.get("ok"):
-        _serve_preflight_failure(_preflight)
+    _version_gate = compat.preflight(evaluate_supported=False)
+    if not _version_gate.get("ok"):
+        _serve_preflight_failure(_version_gate)
         raise SystemExit(0)
-    _PREFLIGHT_REPORT = _preflight
 
 from chrys.foundation import guard
 
 if __name__ == "__main__":
     # This process is the native agent host. Apply the same startup decision
-    # as iCode before service imports, event loops or executor threads.
+    # as iCode BEFORE the supported-version API drift probe imports native
+    # service modules, and before bootstrap/log/task creation.
     guard.install_at_startup([])
+    _preflight = compat.preflight()
+    if not _preflight.get("ok"):
+        _serve_preflight_failure(_preflight)
+        raise SystemExit(0)
+    _PREFLIGHT_REPORT = _preflight
 
 from chrys import __version__ as icode_version
 from chrys.foundation.config.settings_store import load_settings
@@ -95,6 +100,7 @@ class Backend:
         self.chats = {}
         self.streams = {}
         self.draft_editors = None
+        self.answered_events = {}
         self.ops = set()
         self.tools = ToolBridge(send)
         self.tool_status = {}
@@ -397,6 +403,7 @@ class Backend:
                 await self.refresh_backend()
             return {"version": icode_version, "models": len(self.models), "sandbox": guard.status_report(),
                     "compatibility": self.compat,
+                    "warnings": [self.spaces.recovery] if self.spaces.recovery else [],
                     "tools": [{"name": public_name(t["name"]), "original": t["name"],
                                "description": t["description"]} for t in tools]}
         if method == "models/catalog":
@@ -462,12 +469,30 @@ class Backend:
             async with self.creation:
                 return await self.spaces.command(method.split("/")[1], req)
         if method == "$events/result":
-            if self.streams.get(args["clientId"]) != ("$events", None):
+            if self.streams.get(args.get("clientId")) != ("$events", None):
                 raise ValueError("iCode 交互请求已过期")
+            target = None
             for chat in self.chats.values():
-                if args["eventId"] in chat.pending:
-                    await chat.answer(args["eventId"], args["outcome"])
+                if args.get("eventId") in chat.pending:
+                    target = chat
                     break
+            if target is None:
+                # A late answer after cancellation is a harmless no-op for the
+                # old shell protocol; an already accepted interaction must not
+                # be answered twice.
+                if args.get("eventId") in self.answered_events:
+                    raise ValueError("当前请求已过期或已由其他窗口处理")
+                return None
+            for key in ("sessionId", "chatId", "agentId"):
+                wanted = args.get(key)
+                if wanted and wanted != target.id:
+                    raise ValueError("不能回答其他 iCode 会话的待处理请求。")
+            await target.answer(args.get("eventId"), args.get("outcome"))
+            event_id = args.get("eventId")
+            self.answered_events.pop(event_id, None)
+            self.answered_events[event_id] = True
+            while len(self.answered_events) > 2048:
+                self.answered_events.pop(next(iter(self.answered_events)))
             return None
         if method.startswith("session/"):
             sid = req.get("sessionId") or req.get("address", {}).get("sessionId")
@@ -559,18 +584,23 @@ class Backend:
         optional = {
             "llm/listProviders": [{"id": "icode", "name": "iCode"}],
             "llm/listConfigurableProviders": [], "credentials/describe": {},
-            "schedule/catalog": [],
-            "desktopFiles/canOpen": False, "desktopFiles/applications": [],
             "dynamicCordisRunner/syncInspectManifest": None, "dynamicCordisRunner/inventory": [],
-            "cuaAccess/systemInputConfiguration": {"blocked": True, "writable": False},
-            "cuaAccess/animationsAvailable": False, "cuaAccess/previewAvailable": False,
-            "cuaAccess/applications": {"allowedApps": [], "blockedApps": [], "persistentAvailable": False},
-            "cuaAccess/applicationIcons": {}, "cuaAccess/systemStatus": {"platform": "windows",
-                "sessionLocked": False, "captureAvailable": False, "elevated": False},
-            "deviceHub/reportBrowserDetails": None, "deviceHub/reportRecognition": None,
         }
         if method in optional:
             return optional[method]
+        # W2-R-05: these DSH shell surfaces cannot be represented truthfully by
+        # iCode. Never return fake []/false/{} success to a direct owner RPC.
+        dsh_only = {
+            "schedule/catalog": "计划任务",
+            "desktopFiles/canOpen": "Desktop 文件能力", "desktopFiles/applications": "Desktop 应用列表",
+            "cuaAccess/systemInputConfiguration": "CUA 系统输入配置",
+            "cuaAccess/animationsAvailable": "CUA 动画能力", "cuaAccess/previewAvailable": "CUA 预览能力",
+            "cuaAccess/applications": "CUA 应用列表", "cuaAccess/applicationIcons": "CUA 应用图标",
+            "cuaAccess/systemStatus": "CUA 系统状态",
+            "deviceHub/reportBrowserDetails": "设备在线状态", "deviceHub/reportRecognition": "设备识别",
+        }
+        if method in dsh_only:
+            raise ValueError(f"请在 DSH 标签使用{dsh_only[method]}（iCode 标签未提供 {method}；DSH 原标签不受影响）")
         raise ValueError("此功能需要切换至 DSH：" + method)
 
     async def dispatch(self, msg):

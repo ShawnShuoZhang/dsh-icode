@@ -186,12 +186,30 @@ const size=(n,max)=>Math.min(max,Math.max(2,Math.trunc(n)||2))
 function localShells(){
   const win=process.platform==='win32'
   const paths=(process.env.PATH||process.env.Path||'').split(delimiter).filter(Boolean)
-  const names=win?['pwsh.exe','powershell.exe','cmd.exe']:['zsh','bash','sh','fish']
-  const shells=names.map(name=>paths.map(p=>join(p,name)).find(p=>existsSync(p)))
-  if(win && process.env.SystemRoot && !shells[2])
-    shells.push(join(process.env.SystemRoot,'System32','cmd.exe'))
+  const usable=path=>{
+    try{
+      const st=statSync(path,{throwIfNoEntry:false})
+      if(!st?.isFile())return false
+      // WindowsApps execution-alias stubs can exist with zero bytes yet fail
+      // to start in a service/Node context; prefer real System32/Program Files
+      // binaries and skip unlaunchable stubs.
+      if(win&&/[\\/]WindowsApps[\\/]/i.test(path)&&st.size===0)return false
+      return win?st.size>0:true
+    }catch{return false}
+  }
+  const system=process.env.SystemRoot||'C:\\Windows'
+  const names=win
+    ?['pwsh.exe','powershell.exe','cmd.exe']
+    :['zsh','bash','sh','fish']
+  const fallbacks=win?[
+    [join(process.env.ProgramFiles||'C:\\Program Files','PowerShell','7','pwsh.exe')],
+    [join(system,'System32','WindowsPowerShell','v1.0','powershell.exe')],
+    [join(system,'System32','cmd.exe')],
+  ]:[]
+  const shells=names.map((name,index)=>
+    [...paths.map(p=>join(p,name)),...(fallbacks[index]||[])].find(usable))
   if(!win) shells.unshift(process.env.SHELL,'/bin/sh')
-  return [...new Set(shells.filter(p=>p&&existsSync(p)))].map(path=>({
+  return [...new Set(shells.filter(p=>p&&usable(p)))].map(path=>({
     name:basename(path),path,args:/^(powershell|pwsh)\.exe$/i.test(basename(path))?['-NoLogo']:[],
   }))
 }

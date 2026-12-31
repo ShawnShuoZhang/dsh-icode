@@ -22,6 +22,9 @@ test('retry only transient Windows migration renames, preserving all other resul
 test('early sleep skip reaches the late iCode subscriber exactly once for the selected call',t=>pythonChecks(t,'sleep'))
 test('private iCode API compatibility probes are green on 0.43.0 and fail closed on simulated drift',t=>pythonChecks(t,'compat',90000))
 test('W1-R-05: /diff period accepts only JSON integers and rejects bool/float/string/non-integer values readably',t=>pythonChecks(t,'diff_period'))
+test('W2/P1-05 real iCode editor keeps Vim/Emacs state across idle pauses, parks 17th editor recoverably and accepts composed emoji',t=>pythonChecks(t,'wave2_editor',30000))
+test('W2/P1-09 real admin total timeout and background cancel kill child writers; discoverModels has a total ceiling',t=>pythonChecks(t,'wave2_management',30000))
+test('W2/P2-12/13/14/19 workspace canonical identity, view.json backup recovery, UTF-8 tails and bounded attachment metadata',t=>pythonChecks(t,'wave2_edges',40000))
 
 test('critical path matches native analytics and archive reads are explicit and bound to one chat',async t=>{
   const {invoke,prompt,session,create,rt}=await setup(t)

@@ -83,7 +83,12 @@ class Draft(MessageEditor):
         if not isinstance(keys, list) or len(keys) > 64:
             raise ValueError("请分批执行编辑命令。")
         for key, char in keys:
-            if not isinstance(key, str) or len(key) > 32 or (char is not None and len(char) != 1):
+            # W2/P2-14: IME and composed emoji (VS16/ZWJ/skin tone) arrive as a
+            # single key with multiple code points. Accept printable grapheme
+            # clusters up to a bounded length instead of requiring len==1.
+            if not isinstance(key, str) or not key or len(key) > 32 or (
+                    char is not None and (not isinstance(char, str) or not char or len(char) > 32
+                                          or any(0xD800 <= ord(ch) <= 0xDFFF for ch in char))):
                 raise ValueError("无效的编辑按键。")
             result = self.dispatch_keymap_stroke(EditorKeyStroke(key, char))
             status = result.status
@@ -108,17 +113,37 @@ class Draft(MessageEditor):
 
 
 class DraftEditors:
-    """A short-lived native undo stack and register per open web editor."""
+    """Bounded native undo/keymap state per open web editor.
+
+    W2/P1-05: pure idle pauses never discard keymap state. Capacity pressure
+    parks the oldest editor (preserving mode/insert state/cursor/undo) so its
+    next key can transparently resume; explicit close still unmounts it.
+    """
     def __init__(self):
         self.buffers = {}
+        self.parked = {}
         self.render = Localizer("zh-Hans").render
 
     def close(self, key):
         item = self.buffers.pop(key, None)
         if item:
-            editor, timer = item
-            timer.cancel()
+            editor = item[0]
+            if len(item) > 1 and item[1] is not None:
+                item[1].cancel()
             editor.on_unmount()
+        parked = self.parked.pop(key, None)
+        if parked:
+            parked.on_unmount()
+
+    def park(self, key, editor):
+        old = self.parked.pop(key, None)
+        if old:
+            old.on_unmount()
+        self.parked[key] = editor
+        # Bound dormant state to avoid unbounded accumulation across windows.
+        while len(self.parked) > 64:
+            oldest = next(iter(self.parked))
+            self.parked.pop(oldest).on_unmount()
 
     def handle(self, chat, req):
         token = req.get("token")
@@ -130,18 +155,28 @@ class DraftEditors:
             editor = Draft(text=req.get("text", ""), mode=mode)
             editor.markers = frozenset(req.get("markers", []))
             if len(self.buffers) >= 16:
-                self.close(next(iter(self.buffers)))
+                old_key = next(iter(self.buffers))
+                old, timer = self.buffers.pop(old_key)
+                if timer is not None:
+                    timer.cancel()
+                self.park(old_key, old)
         else:
             key = (chat.id, token)
             if req.get("close"):
                 self.close(key)
                 return {}
-            if key not in self.buffers:
+            if key in self.buffers:
+                editor, timer = self.buffers.pop(key)
+                if timer is not None:
+                    timer.cancel()
+            else:
+                editor = self.parked.pop(key, None)
+            if editor is None:
                 raise ValueError("键位状态已过期。草稿仍在，请重新选择键位。")
-            editor, timer = self.buffers.pop(key)
-            timer.cancel()
         key = (chat.id, token)
-        self.buffers[key] = (editor, asyncio.get_running_loop().call_later(1800, self.close, key))
+        # No pure-idle expiry: active buffers (16) + parked (64) are bounded,
+        # and the browser explicitly closes on abort/unmount.
+        self.buffers[key] = (editor, None)
         try:
             if "token" not in req:
                 editor.sync(req)

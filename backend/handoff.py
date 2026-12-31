@@ -61,11 +61,13 @@ async def request_release(chat, req):
         raise ValueError("另一端已切换或正在工作，请重新检查。")
     if not await query_owner(peer, "take"):
         raise ValueError("另一端未确认释放会话，请重新检查。")
-    for _ in range(50):
+    # W2/P2-18: allow a slow native peer up to 10s to finish releasing; still
+    # bounded and returns a precise refresh message if it remains occupied.
+    for _ in range(100):
         await asyncio.sleep(.1)
         if not await asyncio.to_thread(occupied, chat):
             return {"released": True}
-    raise ValueError("另一端还没有释放会话，请稍后刷新。")
+    raise ValueError("另一端仍在释放会话，可能稍后完成；请稍后刷新会话状态。")
 
 
 async def session_action(chat, method, req):

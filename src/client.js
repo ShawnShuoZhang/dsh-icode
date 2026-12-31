@@ -336,7 +336,7 @@
       const choices = [['dsh', 'DSH'], ['icode', 'iCode']]
       const selected = isIcode ? 'icode' : 'dsh'
       return h('div', {className:'di-stack' + (wide ? '' : ' di-narrow')},
-        h('div', {role:'group','aria-label':'Agent backend',className:'di-tabs'},
+        h('div', {role:'group','aria-label':'Agent 后端切换',className:'di-tabs'},
           ...choices.map(([id,label])=>h('button',{
             key:id,type:'button','data-backend':id,'aria-pressed':selected===id,
             title:id==='dsh'?'DeepSeek Harness':'iCode',

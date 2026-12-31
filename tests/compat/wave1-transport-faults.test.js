@@ -141,7 +141,7 @@ function anchorClass() {
   return FakeAnchor
 }
 
-function bootVm({desktop = false, mutate, contract = true} = {}) {
+function bootVm({desktop = false, mutate, contract = true, contractSource = transportContractSource} = {}) {
   const rawStore = new FakeStorage({'dsh.sessions.current': 'outer-session', 'dsh.theme': 'dark', 'foreign': 'keep'})
   const sessionStore = new FakeStorage()
   const body = fakeElement('body'), docElement = fakeElement('html'), parentShell = fakeElement('html')
@@ -162,7 +162,7 @@ function bootVm({desktop = false, mutate, contract = true} = {}) {
   win.window = win
   if (desktop) parent.dshIcode = {shortcutConfig: () => ({revision: 1})}
   mutate?.({win, rawStore, sessionStore, body, docElement, parentShell, parent, document})
-  runInNewContext((contract ? transportContractSource + ';' + String.fromCharCode(10) : '') + bootSource, win)
+  runInNewContext((contract ? contractSource + ';' + String.fromCharCode(10) : '') + bootSource, win)
   return {win, rawStore, sessionStore, body, docElement, parentShell, parent, document, notices, warnings, nativeCalls,
     setNative(handler) { nativeHandler = handler },
     integration: () => win.dshIcode?.integration?.() || [],
@@ -775,5 +775,31 @@ test('W1-R-12 DSH-INT-19: dynamic account/connector/device shell watches fail ex
     assert.ok(result.frame.error.message.startsWith('请在 DSH 标签使用' + feature), result.frame.error.message)
     assert.ok(result.frame.error.message.includes(endpoint), result.frame.error.message)
     assert.ok(!('value' in result.frame), endpoint + ' must not carry a fabricated item value')
+  }
+})
+
+test('W2-R-02: session/prompt and commands/execute special routes are independently allowlisted (no OR bypass with a narrowed manifest)', async () => {
+  const start = transportContractSource.indexOf('workerRpc: Object.freeze([')
+  const end = transportContractSource.indexOf(']),', start)
+  assert.ok(start > 0 && end > start)
+  const narrow = name => transportContractSource.slice(0, start) +
+    "workerRpc: Object.freeze(['" + name + "'])," + transportContractSource.slice(end + 3)
+  for (const [allowed, deniedPath, args] of [
+    ['session/prompt', 'commands/execute', {line:'/permission auto'}],
+    ['commands/execute', 'session/prompt', {sessionId:'icode-test'}],
+  ]) {
+    const h = bootVm({contractSource:narrow(allowed)})
+    const before = h.nativeCalls.length
+    const res = await h.win.__DSH_TRANSPORT__.fetch('api/' + deniedPath, {
+      method:'POST', headers:{'content-type':'application/json'},
+      body:JSON.stringify({type:'client-request',rpcId:'narrow-' + allowed,method:deniedPath,payload:{args}}),
+    })
+    assert.equal(res.status, 200)
+    const body = await res.json()
+    assert.equal(body.result.ok, false, deniedPath + ' must not execute when only ' + allowed + ' is allowlisted')
+    assert.equal(body.result.error.code, 'gateway/invocation-unavailable')
+    assert.deepEqual(body.result.error.details, {endpoint:deniedPath})
+    assert.ok(body.result.error.message.startsWith('请在 DSH 标签使用'))
+    assert.equal(h.nativeCalls.length, before, deniedPath + ' must issue zero native/worker fetch')
   }
 })

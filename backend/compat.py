@@ -418,7 +418,7 @@ def require(report):
     return report
 
 
-def preflight(version=None):
+def preflight(version=None, evaluate_supported=True):
     """Fast bootstrap decision before any native runtime/log bootstrap.
 
     A non-supported version is rejected from metadata readback alone, without
@@ -431,4 +431,4 @@ def preflight(version=None):
               "detail": version or "unreadable"}]
     if not check[0]["ok"]:
         return report_for(version, check)
-    return evaluate(version)
+    return evaluate(version) if evaluate_supported else report_for(version, check)

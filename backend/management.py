@@ -2,6 +2,7 @@
 import asyncio
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -40,19 +41,64 @@ def safe(data):
     return redact(json.loads(json.dumps(data, default=str, ensure_ascii=False)))
 
 
-async def admin(cwd, module, argv):
+def _seconds_env(name, default):
+    try:
+        value = float(os.environ.get(name, ""))
+        return value if value > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+# W2/P1-09: bounded administrative runtime, configurable for deployments/tests.
+ADMIN_TIMEOUT = _seconds_env("DSH_ICODE_ADMIN_TIMEOUT_SECONDS", 900.0)
+# Foreground potentially-long calls return a job handle after this wait while
+# the process keeps running as a tracked, pollable/cancellable job.
+FOREGROUND_WAIT = _seconds_env("DSH_ICODE_MANAGE_FOREGROUND_SECONDS", 8.0)
+LONG_OPERATIONS = {("rsi", "eval"), ("rsi", "optimize"), ("rsi", "start"), ("rsi", "install"), ("rsi", "dataset")}
+
+
+async def stop_process_tree(proc):
+    """Terminate an admin process and its descendants without orphan writers."""
+    if proc.returncode is not None:
+        return
+    if os.name == "nt" and proc.pid:
+        try:
+            killer = await asyncio.create_subprocess_exec(
+                "taskkill", "/pid", str(proc.pid), "/T", "/F",
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            await killer.wait()
+        except Exception:
+            pass
+    if proc.returncode is None:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+        await proc.wait()
+
+
+async def admin(cwd, module, argv, timeout=None):
     if module not in ("sandbox", "approvals", "rsi", "plugin"):
         raise ValueError("未知 iCode 管理操作。")
+    total_timeout = ADMIN_TIMEOUT if timeout is None else timeout
     proc = await asyncio.create_subprocess_exec(
         sys.executable, "-I", "-X", "utf8", "-c", RUN_ADMIN, cwd=cwd,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    timed_out = False
     try:
-        out, err = await proc.communicate(json.dumps([module, argv]).encode())
+        try:
+            out, err = await asyncio.wait_for(
+                proc.communicate(json.dumps([module, argv]).encode()), timeout=total_timeout)
+        except TimeoutError:
+            timed_out = True
+            raise ValueError(f"管理操作超过 {total_timeout:g} 秒，已终止该任务及其子进程。") from None
     finally:
         if proc.returncode is None:
-            proc.terminate()
-            await proc.wait()
+            await stop_process_tree(proc)
+    if timed_out:
+        raise ValueError(f"管理操作超过 {total_timeout:g} 秒，已终止该任务及其子进程。")
     text = out.decode("utf-8", "replace").strip()
     error = err.decode("utf-8", "replace").strip()
     try:
@@ -178,6 +224,26 @@ class Management:
         self.previews = {}
         self.jobs = {}
 
+    def schedule(self, chat, area, op, coroutine):
+        while len(self.jobs) >= 12:
+            old = next((k for k, r in self.jobs.items() if r[3].done()), None)
+            if not old:
+                coroutine.close()
+                raise ValueError("请等待现有管理任务完成。")
+            del self.jobs[old]
+        task = asyncio.create_task(coroutine)
+        task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
+        key = uuid4().hex
+        self.jobs[key] = (chat.id, area, op, task)
+        return key, task
+
+    async def foreground_or_job(self, chat, area, op, coroutine):
+        key, task = self.schedule(chat, area, op, coroutine)
+        done, _ = await asyncio.wait({task}, timeout=FOREGROUND_WAIT)
+        if not done:
+            return {"job": key, "background": True}
+        return task.result()
+
     async def plugin(self, chat, req):
         if req.get("handle"):
             require_confirm(req)
@@ -194,6 +260,16 @@ class Management:
         if argv[0] in ("validate", "verify", "scopes", "pack", "export"):
             if argv[0] in ("pack", "export"):
                 require_confirm(req)
+            work = admin(chat.cwd, "plugin", [*argv, "--json"])
+            if argv[0] in ("pack", "export") and req.get("background") is not False:
+                # Potentially long output operations are tracked; quick ones
+                # still return the familiar synchronous result.
+                if req.get("background") is True:
+                    key, _task = self.schedule(chat, "plugin", argv[0], work)
+                    value = {"job": key, "background": True}
+                else:
+                    value = await self.foreground_or_job(chat, "plugin", argv[0], work)
+                return value if "job" in value else {"result": value}
             return {"result": await admin(chat.cwd, "plugin", [*argv, "--json"])}
         preview = await asyncio.to_thread(plugin_preview, chat, argv)
         if not isinstance(preview, Preview):
@@ -209,6 +285,11 @@ class Management:
         chat = self.app.chat(req["sessionId"])
         if action == "plugin":
             try:
+                if req.get("background") and req.get("handle"):
+                    key, _task = self.schedule(chat, "plugin", "confirm", self.plugin(chat, req))
+                    return {"job": key, "background": True}
+                if req.get("handle") and req.get("background") is not False:
+                    return await self.foreground_or_job(chat, "plugin", "confirm", self.plugin(chat, req))
                 return await self.plugin(chat, req)
             except Exception as exc:
                 raise ValueError(error_text(exc)) from None
@@ -231,18 +312,13 @@ class Management:
         if action != "run":
             raise ValueError("未知管理任务。")
         module, argv = arguments(chat, req)
-        if req.get("background"):
-            while len(self.jobs) >= 12:
-                old = next((k for k, r in self.jobs.items() if r[3].done()), None)
-                if not old:
-                    raise ValueError("请等待现有管理任务完成。")
-                del self.jobs[old]
-            task = asyncio.create_task(admin(chat.cwd, module, argv))
-            task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
-            key = uuid4().hex
-            self.jobs[key] = (chat.id, req["area"], req["op"], task)
-            return {"job": key}
-        return await admin(chat.cwd, module, argv)
+        work = admin(chat.cwd, module, argv)
+        if req.get("background") is True:
+            key, _task = self.schedule(chat, req["area"], req["op"], work)
+            return {"job": key, "background": True}
+        if (req["area"], req["op"]) in LONG_OPERATIONS:
+            return await self.foreground_or_job(chat, req["area"], req["op"], work)
+        return await work
 
     async def shutdown(self):
         tasks = [row[3] for row in self.jobs.values()]

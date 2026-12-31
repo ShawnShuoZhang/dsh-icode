@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import shutil
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from chrys.service.workspaces.registry import WorkspaceRegistry
@@ -11,7 +12,13 @@ from chrys.foundation.platform.files import atomic_write_owner_only_text
 
 
 def identity(path):
-    return str(uuid5(NAMESPACE_URL, "icode:" + os.path.normcase(os.path.abspath(path))))
+    # W2/P2-12: Windows junctions, SUBST drives, 8.3 aliases and symlinks
+    # resolve to one canonical target; normcase folds drive/letter case.
+    try:
+        target = os.path.realpath(os.path.abspath(os.path.expanduser(str(path))), strict=False)
+    except (OSError, ValueError):
+        target = os.path.abspath(str(path))
+    return str(uuid5(NAMESPACE_URL, "icode:" + os.path.normcase(target)))
 
 
 def stamp():
@@ -50,10 +57,57 @@ class Workspaces:
         self.entries = {}
         self.mapping = {}
         self.native = {}
+        self.recovery = ""
+        recovered_keys = []
+        raw_state = None
         try:
-            self.state = json.loads(self.path.read_text("utf-8"))
+            raw_state = self.path.read_text("utf-8")
+            state = json.loads(raw_state)
+            if not isinstance(state, dict):
+                raise ValueError("view.json top-level is not an object")
         except FileNotFoundError:
-            self.state = {}
+            state = {}
+        except (OSError, UnicodeError, ValueError) as exc:
+            state = {}
+            self._recover_view(exc)
+        expected = {
+            "pinned": list, "archived": list, "aliases": dict, "directories": dict, "names": dict,
+            "sessionOrder": dict, "feedback": dict, "toolFilters": dict,
+        }
+        for key, kind in expected.items():
+            value = state.get(key, kind())
+            if not isinstance(value, kind):
+                recovered_keys.append(key)
+                value = kind()
+            elif kind is list:
+                clean = [item for item in value if isinstance(item, str) and item]
+                if len(clean) != len(value):
+                    recovered_keys.append(key)
+                value = clean
+            elif kind is dict:
+                clean = {}
+                for k, v in value.items():
+                    if key in ("aliases", "directories", "names") and isinstance(k, str) and isinstance(v, str):
+                        clean[k] = v
+                    elif key in ("sessionOrder", "toolFilters") and isinstance(k, str) and isinstance(v, list):
+                        clean[k] = [x for x in v if isinstance(x, str)]
+                        if len(clean[k]) != len(v):
+                            recovered_keys.append(key)
+                    elif key == "feedback" and isinstance(k, str) and isinstance(v, dict):
+                        clean[k] = v
+                    else:
+                        recovered_keys.append(key)
+                value = clean
+            state[key] = value
+        self.state = state
+        if recovered_keys and not self.recovery:
+            self._recover_view(ValueError("invalid state keys: " + ", ".join(sorted(set(recovered_keys)))),
+                               normalized=state)
+        elif recovered_keys and self.recovery:
+            try:
+                self.save()
+            except OSError:
+                pass
         self.pinned = self.state.setdefault("pinned", [])
         self.archived = self.state.setdefault("archived", [])
         self.aliases = self.state.setdefault("aliases", {})
@@ -62,6 +116,41 @@ class Workspaces:
         self.session_order = self.state.setdefault("sessionOrder", {})
         self.feedback = self.state.setdefault("feedback", {})
         self.tool_filters = self.state.setdefault("toolFilters", {})
+
+    def _recover_view(self, exc, normalized=None):
+        """Backup a broken view store, warn visibly, and reset only view state.
+
+        Native iCode session history/settings are never touched: view.json owns
+        only Web pins/aliases/filters. The corrupt bytes remain in a sibling
+        owner-only backup for manual inspection/recovery.
+        """
+        backup = None
+        try:
+            suffix = stamp().replace(":", "-")
+            candidate = self.path.with_name(self.path.name + ".corrupt-" + suffix)
+            counter = 2
+            while candidate.exists():
+                candidate = self.path.with_name(self.path.name + ".corrupt-" + suffix + "-" + str(counter))
+                counter += 1
+            self.path.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(self.path, candidate)
+            try:
+                os.chmod(candidate, 0o600)
+            except OSError:
+                pass
+            backup = candidate
+        except OSError:
+            backup = None
+        detail = str(exc)
+        self.recovery = ("iCode 视图数据 view.json 无法读取（" + detail[:200] + "），已重置受影响的视图数据；"
+                         "iCode 原生会话历史与配置未改动。"
+                         + ("损坏文件已备份到 " + str(backup) if backup else "损坏文件备份失败，原文件保持不动。"))
+        self.state = normalized if normalized is not None else {}
+        if normalized is not None or backup:
+            try:
+                self.save()
+            except OSError:
+                pass
 
     def save(self):
         self.path.parent.mkdir(exist_ok=True, parents=True)

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {until} from './runtime.js'
+import {setTimeout as delay} from 'node:timers/promises'
 
 export async function editor({page,ic,fx,visible,submit,by,panel,close,view,nav,snap}){
   page.setDefaultTimeout(6000)
@@ -147,6 +148,17 @@ export async function editor({page,ic,fx,visible,submit,by,panel,close,view,nav,
   await matches('alpha 🐾中文\nsecond')
   await keymap.selectOption('vim')
   await mode('vim')
+  // W2/P1-05 real browser idle pause: normal mode must survive >2.5s and keep
+  // accepting a command key without a visible error or fallback to standard.
+  const beforeIdle = await area.inputValue()
+  await delay(2600)
+  assert.equal(await area.getAttribute('data-keymap'), 'vim')
+  assert.equal(await area.getAttribute('data-state'), 'normal')
+  await area.press('l')
+  await delay(250)
+  assert.equal(await area.inputValue(), beforeIdle)
+  assert.equal(await area.getAttribute('data-keymap'), 'vim')
+  assert.equal(await area.getAttribute('data-state'), 'normal')
   await area.pressSequentially('ggw')
   await until(async()=>await area.evaluate(el=>el.value.slice(el.selectionStart,el.selectionEnd)==='🐾'),'Vim cursor across UTF-16')
   await snap('editor-vim')

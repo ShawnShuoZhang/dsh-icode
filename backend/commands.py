@@ -118,7 +118,9 @@ def manuals():
     rows = []
     for item in MainSlashCommandRegistry(actions=actions, buddy=actions).build():
         blocks = item.man_page if isinstance(item.man_page, tuple) else (item.man_page,)
-        rows.append({"name": item.name, "description": BUILTINS[item.name][0],
+        description = (BUILTINS.get(item.name) or NAMES.get(item.name) or
+                       (getattr(item, "description", "") or "iCode 原生命令", ""))[0]
+        rows.append({"name": item.name, "description": description,
                      "aliases": item.aliases, "usage": item.synopsis or "/" + item.name,
                      "body": "\n".join(render(b) for b in blocks if b) + "\n" +
                              "\n".join(k + format_message(v) for k, v in item.options_help or ())})

@@ -15,7 +15,7 @@ EXT = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/
 def safe_leaf(name):
     leaf = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", re.split(r"[/\\]", name or "")[-1]).strip(". ")
     leaf = leaf[-96:] or "file"
-    return "_" + leaf if re.fullmatch(r"(?i:con|prn|aux|nul|(?:com|lpt)[0-9])", leaf.split(".")[0]) else leaf
+    return "_" + leaf if re.fullmatch(r"(?i:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9])", leaf.split(".")[0].rstrip(" .")) else leaf
 
 
 class Attachments:
@@ -23,6 +23,13 @@ class Attachments:
         self.root = root / "uploads" / sid
         self.staged = {}
         self.known = {}
+
+    def remember(self, digest, info, path):
+        if digest in self.known:
+            del self.known[digest]
+        self.known[digest] = (info, path)
+        while len(self.known) > 512:
+            self.known.pop(next(iter(self.known)))
 
     def stage(self, req):
         raw = base64.b64decode(req["data"], validate=True)
@@ -51,9 +58,11 @@ class Attachments:
         except FileExistsError:
             if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
                 raise ValueError("缓存的附件已被修改，请重新上传")
-        self.known[digest] = (info, path)
+        self.remember(digest, info, path)
         receipt = str(uuid4())
         self.staged[receipt] = (kind, info, path)
+        while len(self.staged) > 256:
+            self.staged.pop(next(iter(self.staged)))
         return {"receiptId": receipt, kind: info}
 
     def read(self, reference):
@@ -140,7 +149,7 @@ class Attachments:
                     continue
                 info.update(width=width, height=height, mediaType=media)
                 images.append(digest)
-            self.known[digest] = (info, path)
+            self.remember(digest, info, path)
             restored.append({"type": "image" if media else "file", "attachment": info})
             text = text.replace(token.mention, "", 1).rstrip()
         for item in parts:

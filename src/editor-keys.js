@@ -75,7 +75,19 @@
           let next
           if(pending[0].mode)next=pending.shift().mode
           else while(pending.length&&!pending[0].mode&&keys.length<64)keys.push(pending.shift())
-          const result=await rpc({...snapshot(),mode:next||(!state.token?state.mode:undefined),keys})
+          const params={...snapshot(),mode:next||(!state.token?state.mode:undefined),keys}
+          let result
+          try{result=await rpc(params)}catch(firstError){
+            // W2/P1-05: if backend state was lost (worker restart or an old
+            // build), rebuild the same keymap/cursor once instead of dropping
+            // this key batch and forcing the textarea back to standard.
+            const message=firstError?.message||String(firstError)
+            if(!live()||!params.token||!/过期/.test(message))throw firstError
+            const retry={...params,mode:params.mode||state.mode||preferred||'standard',
+              text:text.value,markers}
+            delete retry.token
+            result=await rpc(retry)
+          }
           if(!live()){release(result.token);return}
           if(before!==text.value){
             release(result.token)

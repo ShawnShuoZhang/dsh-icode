@@ -263,7 +263,14 @@ export function apply(ctx, config = {}) {
           } else value = await worker.call(method, args ?? {}, responseSignal(res,peer))
         }
         result = {ok:true, value}
-      } catch (e) { result = {ok:false, error:failure(e.message)} }
+      } catch (e) {
+        const message = e?.message || String(e)
+        const unavailable = /^请在 DSH 标签使用/.exec(message)
+        const endpoint = unavailable && /iCode 标签未提供 ([^；）]+)/.exec(message)?.[1]
+        result = {ok:false, error: unavailable && endpoint
+          ? {code:'gateway/invocation-unavailable', message, details:{endpoint}}
+          : failure(message)}
+      }
       if (res.destroyed || !isOwner(peer)) return res.end()
       const body = {type:'server-response', rpcId, result}
       if (result.value?.data instanceof Uint8Array) return binaryResponse(res, body)

@@ -164,10 +164,53 @@ def approval_reply(event, req):
                                modified_args=modified, remember_choice=choice)
 
 
-def question_answers(event, req):
-    raw = tuple(AskUserAnswer(values=tuple(a.get("values", [])), note=a.get("note", ""))
-                for a in req.get("answers", []))
-    answers = validate_ask_user_answers(raw, questions=event.questions)
+INVALID_ANSWERS = "回答不合法：请回答每个问题，单选题只能选择一项，多选只能使用提供的选项，自定义回答不能为空。"
+
+
+def normalized_question_answers(event, raw_answers, *, dsh_wire=False):
+    """One validator for session/respond and DSH $events/result question paths.
+
+    Both wire formats are converted to positional AskUserAnswer values and
+    passed through iCode's native validate_ask_user_answers. Invalid input
+    raises before any pending request is withdrawn or answered.
+    """
+    if isinstance(raw_answers, (str, bytes, dict)) or not isinstance(raw_answers, (list, tuple)):
+        raise ValueError(INVALID_ANSWERS)
+    if len(raw_answers) != len(event.questions):
+        raise ValueError(INVALID_ANSWERS)
+    raw = []
+    for index, (row, _question) in enumerate(zip(raw_answers, event.questions)):
+        if not isinstance(row, dict):
+            raise ValueError(INVALID_ANSWERS)
+        if dsh_wire:
+            # DSH outer shell shape: positional id + selected labels + custom.
+            if not {"id", "selected", "custom"} >= set(row):
+                raise ValueError(INVALID_ANSWERS)
+            if row.get("id") != str(index):
+                raise ValueError(INVALID_ANSWERS)
+            selected = row.get("selected", [])
+            custom = row.get("custom")
+            if not isinstance(selected, (list, tuple)) or not all(isinstance(v, str) for v in selected):
+                raise ValueError(INVALID_ANSWERS)
+            if custom is not None and not isinstance(custom, str):
+                raise ValueError(INVALID_ANSWERS)
+            note = (custom or "").strip() if selected else ""
+            values = tuple(selected) or ((custom.strip(),) if custom and custom.strip() else ())
+            raw.append(AskUserAnswer(values=values, note=note))
+        else:
+            # iCode/native Web shape used by session/respond and workflows.
+            if set(row) - {"values", "note"}:
+                raise ValueError(INVALID_ANSWERS)
+            values = row.get("values", [])
+            note = row.get("note", "")
+            if not isinstance(values, (list, tuple)) or not all(isinstance(v, str) for v in values) or not isinstance(note, str):
+                raise ValueError(INVALID_ANSWERS)
+            raw.append(AskUserAnswer(values=tuple(values), note=note))
+    answers = validate_ask_user_answers(tuple(raw), questions=event.questions)
     if not answers or not all(a.answered for a in answers):
-        raise ValueError("请回答每个问题，单选题只能选择一项。")
+        raise ValueError(INVALID_ANSWERS)
     return answers
+
+
+def question_answers(event, req):
+    return normalized_question_answers(event, req.get("answers", []), dsh_wire=False)
