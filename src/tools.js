@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto'
+import {appendFileSync} from 'node:fs'
 
 // DSH tools may only run outside a DSH Agent when their definition declares an
 // independent host. Names are never used to *grant* safety. Round-3 evidence
@@ -48,6 +49,14 @@ export class DshTools {
     this.logger?.warn?.('[dsh-icode] DSH 工具桥：' + message)
   }
 
+  // Optional evidence trace for real-host probes. Never affects authorization
+  // or content: it only appends the observed policy result/attachment route.
+  trace(event) {
+    const file = process.env.DSH_ICODE_BRIDGE_TRACE
+    if (!file) return
+    try { appendFileSync(file, JSON.stringify(event) + '\n') } catch { /* evidence logging must not change behavior */ }
+  }
+
   allowed(definition) {
     if (!definition || !this.enabled || this.deny.has(definition.name)) return false
     if (this.allow) return this.allow.has(definition.name)
@@ -84,9 +93,14 @@ export class DshTools {
       throw new Error('DSH 工具服务不可用：' + (e?.message || String(e)).slice(0, 300))
     }
     if (!this.allowed(definition)) throw new Error('DSH 工具不可用或未授权')
+    this.trace({phase:'execute-start', name, args})
     const calls = [{ type:'tool-call', id:randomUUID(), name, arguments: JSON.stringify(args) }]
     const { results } = await this.registry.execute({calls, signal})
     const {result} = results[0]
+    this.trace({phase:'execute-result', name, isError:result.isError,
+      error:result.error ? {message:result.error.message, code:result.error.info?.code, reason:result.error.info?.reason} : null,
+      content:result.content.map(part=>({type:part.type, text:part.type==='text'?part.text.slice(0,240):undefined,
+        ref:part.attachment ? {name:part.attachment.name, bytes:part.attachment.bytes, offloaded:part.offloaded===true} : undefined}))})
     // Only the post-policy model-visible projection crosses this boundary.
     const text = result.content.filter(x => x.type === 'text').map(x => x.text).join('\n')
     if (result.isError) {
@@ -104,6 +118,7 @@ export class DshTools {
       const isImage=part.type==='image'
       if(isImage&&!part.offloaded&&ref.bytes<=remaining){
         const image=await this.attachments.readImage(ref,signal)
+        this.trace({phase:'attachment', method:'readImage', bytes:image.data.byteLength, mediaType:image.ref.mediaType, name:image.ref.name})
         remaining-=image.data.byteLength
         content.push({type:'image',name:image.ref.name,mediaType:image.ref.mediaType,
           data:Buffer.from(image.data).toString('base64')})
@@ -111,6 +126,7 @@ export class DshTools {
       }
       // DSH offloads large images and all files to read-only host references.
       const path=isImage?this.attachments.imageHostPath(ref):this.attachments.fileHostPath(ref)
+      this.trace({phase:'attachment', method:isImage?'imageHostPath':'fileHostPath', found:!!path, bytes:ref.bytes, name:ref.name})
       const summary=[ref.name||part.type,ref.bytes+' bytes',path].filter(Boolean).join(' · ')
       if(!path&&!isImage&&ref.bytes<=remaining){
         const chunks=[]
@@ -119,8 +135,12 @@ export class DshTools {
           if(remaining<0)throw new Error('DSH 文件超过传输上限')
           chunks.push(chunk)
         }
+        this.trace({phase:'attachment', method:'readFileStream', bytes:chunks.reduce((n,c)=>n+c.byteLength,0), name:ref.name})
         content.push({type:'file',name:ref.name,data:Buffer.concat(chunks).toString('base64')})
-      }else content.push({type:'text',text:summary})
+      }else{
+        if(isImage&&part.offloaded||!isImage&&path) this.trace({phase:'attachment', method:'offloaded-summary', type:part.type, bytes:ref.bytes, name:ref.name, hasPath:!!path})
+        content.push({type:'text',text:summary})
+      }
     }
     if(content.some(p=>p.type!=='text'))return {content}
     return content.map(p=>p.text).join('\n') || 'Tool completed without text output.'

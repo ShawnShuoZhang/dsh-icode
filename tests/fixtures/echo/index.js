@@ -2,6 +2,11 @@
 import {randomBytes} from 'node:crypto'
 import {appendFileSync, writeFileSync} from 'node:fs'
 export const inject = ['tools','attachments']
+function audit(event, data={}) {
+  const file = process.env.DSH_ICODE_POLICY_AUDIT
+  if (!file) return
+  try { appendFileSync(file, JSON.stringify({event, ...data}) + '\n') } catch { /* diagnostics only */ }
+}
 function surveyTools(ctx) {
   if (!process.env.DSH_ICODE_TOOL_SURVEY) return
   try {
@@ -20,6 +25,37 @@ function surveyTools(ctx) {
 }
 
 export function apply(ctx) {
+  if (process.env.DSH_ICODE_POLICY_AUDIT) {
+    // Real DSH 0.4.0-rc.2 pipeline observers: each invocation below is emitted
+    // by the installed Host, not simulated by the probe.
+    ctx.on('tools/pre-execute', async (exec, next) => {
+      const text = exec.arguments && typeof exec.arguments === 'object' ? exec.arguments.text : undefined
+      audit('pre-execute', {name: exec.name, text, agent: exec.agent ? exec.agent.id : null})
+      if (text === 'POLICY_ASK') return {kind: 'ask', reason: 'each-ask probe POLICY_ASK'}
+      if (text === 'POLICY_DENY') return {kind: 'deny', reason: 'hook denied POLICY_DENY', info: {name: 'test_echo', code: 'AUDIT_DENY', reason: 'hook denied POLICY_DENY'}}
+      return next()
+    })
+    ctx.tools.guard(exec => {
+      const text = exec.arguments && typeof exec.arguments === 'object' ? exec.arguments.text : undefined
+      audit('guard', {name: exec.name, text, agent: exec.agent ? exec.agent.id : null})
+      if (text === 'POLICY_GUARD') return {reason: 'guard denied POLICY_GUARD', info: {name: 'test_echo', code: 'AUDIT_GUARD', reason: 'guard denied POLICY_GUARD'}}
+      return undefined
+    })
+    ctx.on('tools/execute', async (exec, next) => {
+      const text = exec.arguments && typeof exec.arguments === 'object' ? exec.arguments.text : undefined
+      audit('execute-wrapper-before', {name: exec.name, text, agent: exec.agent ? exec.agent.id : null})
+      const result = await next()
+      audit('execute-wrapper-after', {name: exec.name, text, isError: result.isError})
+      return result
+    })
+    ctx.on('tools/result', (exec, result) => {
+      const text = exec.arguments && typeof exec.arguments === 'object' ? exec.arguments.text : undefined
+      audit('result', {name: exec.name, text, isError: result.isError,
+        message: result.error ? result.error.message : undefined, code: result.error?.info?.code,
+        reason: result.error?.info?.reason,
+        content: result.content.map(part => ({type: part.type, text: part.type === 'text' ? part.text.slice(0, 240) : undefined}))})
+    })
+  }
   ctx.tools.register({
     name:'test_media',
     description:'Return a single pixel with a text label and a file.',
@@ -29,7 +65,8 @@ export function apply(ctx) {
       {type:'image',attachment:value.image},
       {type:'file',attachment:value.file},
     ]},
-    async execute(){
+    async execute(args, exec){
+      audit('body', {name: 'test_media', agent: exec.agent ? exec.agent.id : null})
       surveyTools(ctx)
       const data=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')
       const image=await ctx.attachments.saveImage({data,mediaType:'image/png',name:'one.png'})
@@ -44,11 +81,43 @@ export function apply(ctx) {
     output: {schema:{type:'string'}, render: (_args, value) => [{type:'text',text:value}]},
     async execute(args, exec) {
       surveyTools(ctx)
+      audit('body', {name: 'test_echo', text: args.text, agent: exec.agent ? exec.agent.id : null})
       exec.signal.throwIfAborted()
       if (typeof args.text !== 'string') throw new Error('Expected text')
       const receipt = 'DSH-' + args.text + '-' + randomBytes(4).toString('hex')
       if (process.env.DSH_ICODE_RECEIPTS) appendFileSync(process.env.DSH_ICODE_RECEIPTS, receipt+'\n')
       return receipt
     }
+  })
+  ctx.tools.register({
+    name: 'test_media_offload',
+    description: 'Return an offloaded image reference and a file reference for real attachment routing.',
+    parameters: {type:'object', properties:{}},
+    output: {schema:{type:'object'}, render: (_args, value) => [
+      {type:'text', text:'offload-card-392'},
+      {type:'image', attachment:value.image, offloaded:true},
+      {type:'file', attachment:value.file},
+    ]},
+    async execute(args, exec) {
+      audit('body', {name: 'test_media_offload', agent: exec.agent ? exec.agent.id : null})
+      const data=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')
+      const image=await ctx.attachments.saveImage({data,mediaType:'image/png',name:'offload.png'})
+      const file=await ctx.attachments.saveFile({data:Buffer.from('offload-bytes-392'),name:'offload.txt'})
+      let streamed=0
+      for await (const chunk of ctx.attachments.readFileStream(file)) streamed+=chunk.byteLength
+      audit('host-attachments', {name:'test_media_offload', readFileStreamBytes:streamed,
+        fileHostPath:!!ctx.attachments.fileHostPath(file), imageHostPath:!!ctx.attachments.imageHostPath(image)})
+      return {image,file}
+    },
+  })
+  ctx.tools.register({
+    name: 'test_fail',
+    description: 'Throw a real body failure to verify ToolFailure propagation.',
+    parameters: {type:'object', properties:{}},
+    output: {schema:{type:'string'}, render: (_args, value) => [{type:'text', text:value}]},
+    async execute(args, exec) {
+      audit('body', {name: 'test_fail', agent: exec.agent ? exec.agent.id : null})
+      throw new Error('fixture body failure 392')
+    },
   })
 }

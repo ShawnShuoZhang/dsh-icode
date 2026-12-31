@@ -65,7 +65,7 @@ export async function fixture({models=['ic-test','ic-alt']}={}) {
 - id: dsh-icode
   config:
     tools:
-      allow: [test_echo, test_media]
+      allow: [test_echo, test_media, test_media_offload, test_fail]
 - insert:
     - id: dsh-test-echo
       name: ${JSON.stringify(testPlugin)}
