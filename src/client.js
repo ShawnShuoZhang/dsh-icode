@@ -368,6 +368,51 @@
             'remote:workspaceFiles':'工作区文件面板','remote.workspaceFiles':'工作区文件面板',sessions:'会话服务',uiWorkspace:'工作区 UI',layout:'布局服务'}
           for(const name of Object.keys(labels)) if(!ctx.get(name)) report('client.'+name,'可选 DSH Client 能力缺失；'+labels[name]+'已关闭，其余功能与 DSH 原标签可用')
         }
+        // Every slot family gets its own visible degradation diagnostic when
+        // missing/renamed. A callback that arrives later retracts that family's
+        // diagnostic, so a healthy DSH 0.4.0-rc.2 baseline has no slot warnings.
+        const slotLabels={
+          'conversation.chat.user-actions':'消息逐轮撤回按钮',
+          'conversation.input.overlay':'输入框旁浮动伙伴',
+          'conversation.session.panel.activity.icon':'会话面板待办活动图标',
+          'conversation.input.placeholder':'输入框 iCode 占位提示',
+          'conversation.input.model.options':'模型菜单的“管理模型/编辑 Agent 预设”入口',
+          'contextMenu.icon':'会话右键菜单图标',
+          'sidebar.right.pane.tab':'右栏 iCode 侧标签内容（顺便问/文件变更）',
+          'sidebar.right.pane.tab.title':'右栏 iCode 侧标签标题',
+          'main':'iCode 主面板宿主（工作流/插件/设置等页面）',
+          'sidebar.footer.action':'左下角“更多”菜单',
+          'conversation.session.header.actions':'会话头活动/沙箱/钩子状态按钮',
+          'conversation.trajectory.images':'DSH 轨迹标签说明增强',
+          'conversation.view':'会话顶部 iCode 视图标签（执行轨迹/运行状态）',
+          'sidebar.session.action':'DSH/iCode 后端切换入口',
+        }
+        const slotWarned=new Set()
+        const slotsInject=typeof ctx.slots?.inject==='function'?ctx.slots.inject.bind(ctx.slots):null
+        const injectSlot=(name,callback)=>{
+          const feature='slot.'+name,label=slotLabels[name]||name
+          if(!slotsInject){
+            if(!slotWarned.has(feature)){slotWarned.add(feature);report(feature,'DSH slot "'+name+'"（'+label+'）不可用：slots.inject 缺失；该功能已降级，其他 iCode 功能与 DSH 原标签可用')}
+            return ()=>{}
+          }
+          let active=false,dispose
+          try{
+            dispose=slotsInject(name,()=>{
+              active=true
+              slotWarned.delete(feature)
+              api.clearCapability?.(feature)
+              return callback()
+            })
+          }catch(error){
+            report(feature,'DSH slot "'+name+'"（'+label+'）注册失败：'+(error?.message||error)+'；该功能已降级，其他 iCode 功能与 DSH 原标签可用')
+            return ()=>{}
+          }
+          if(!active&&!slotWarned.has(feature)){
+            slotWarned.add(feature)
+            report(feature,'DSH slot "'+name+'"（'+label+'）缺失或已改名；对应 iCode 功能已降级，其他功能与 DSH 原标签可用')
+          }
+          return dispose
+        }
         if (api.bindShortcuts) ctx.inject(['shortcuts'],scope=>scope.effect(
           ()=>api.bindShortcuts(scope.shortcuts),'dsh-icode: route Desktop shortcuts'))
         ctx.inject(['configForms'],scope=>{
@@ -421,10 +466,10 @@
             api.workspaceFiles=scope.remote.workspaceFiles
             scope.on('dispose',()=>{delete api.workspaceFiles})
           })
-          ctx.slots.inject('conversation.chat.user-actions',()=>ctx.slots.register({
+          injectSlot('conversation.chat.user-actions',()=>ctx.slots.register({
             name:'conversation.chat.user-actions',id:'dsh-icode-rollback',order:30,
           },UndoTurn))
-          ctx.slots.inject('conversation.input.overlay',()=>ctx.slots.register({
+          injectSlot('conversation.input.overlay',()=>ctx.slots.register({
             name:'conversation.input.overlay',id:'dsh-icode-buddy',order:-100,
           },Buddy))
           ctx.inject(['sessionPanelActivities'],scope=>{
@@ -439,20 +484,20 @@
               }),'dsh-icode: session todos')
             }catch(error){report('sessionPanelActivities','DSH 待办活动注册失败：'+(error?.message||error)+'；待办面板保持可用')}
           })
-          ctx.slots.inject('conversation.session.panel.activity.icon',()=>ctx.slots.register({
+          injectSlot('conversation.session.panel.activity.icon',()=>ctx.slots.register({
             name:'conversation.session.panel.activity.icon',key:'icode-todos',
           },ui.IconChecklistOutlineRegular))
-          ctx.slots.inject('conversation.input.placeholder',()=>ctx.slots.register({
+          injectSlot('conversation.input.placeholder',()=>ctx.slots.register({
             name:'conversation.input.placeholder',id:'dsh-icode-input',order:90,
             select:({sessionId})=>sessionId||null,
           },()=>h('span',{className:'di-placeholder'},
             '输入消息，/ 命令，@ 引用，# 智能体，$ 模型，! 终端',
             h('span',null,'　Ctrl+O 编辑草稿'))))
-          ctx.slots.inject('conversation.input.model.options',()=>ctx.slots.register({
+          injectSlot('conversation.input.model.options',()=>ctx.slots.register({
             name:'conversation.input.model.options',id:'dsh-icode-profiles',order:60,
           },ModelActions))
           for(const [id,Component] of Object.entries(pageIcons)){
-            ctx.slots.inject('contextMenu.icon',()=>ctx.slots.register({
+            injectSlot('contextMenu.icon',()=>ctx.slots.register({
               name:'contextMenu.icon',key:'dsh-icode.'+id,
             },Component))
           }
@@ -490,15 +535,15 @@
                   guide:[{id:page,title,...entry}],
                 }),'dsh-icode: '+kind)
               }catch(error){report('sidebarRightTabs.'+kind,'DSH 右栏标签注册失败：'+(error?.message||error)+'；该侧栏入口已关闭')}
-              ctx.slots.inject('sidebar.right.pane.tab',()=>ctx.slots.register({
+              injectSlot('sidebar.right.pane.tab',()=>ctx.slots.register({
                 name:'sidebar.right.pane.tab',key:kind,inject:()=>({page,controller}),
               },SideView))
-              ctx.slots.inject('sidebar.right.pane.tab.title',()=>ctx.slots.register({
+              injectSlot('sidebar.right.pane.tab.title',()=>ctx.slots.register({
                 name:'sidebar.right.pane.tab.title',key:kind,inject:()=>({page}),
               },SideTitle))
             }
           })
-          ctx.slots.inject('main',()=>ctx.slots.register({
+          injectSlot('main',()=>ctx.slots.register({
             name:'main',key:api.panel.key,
           },MainView))
           ctx.inject(['sessions','uiWorkspace','layout'], scope=>{
@@ -617,10 +662,10 @@
             return api.panel.handle(result)
           })
           onRemote('icode/activity',(id,row)=>api.panel.activity(id,row))
-          ctx.slots.inject('sidebar.footer.action',()=>ctx.slots.register({
+          injectSlot('sidebar.footer.action',()=>ctx.slots.register({
             name:'sidebar.footer.action',id:'dsh-icode-footer',order:100,
           }, Footer))
-          ctx.slots.inject('conversation.session.header.actions',()=>{
+          injectSlot('conversation.session.header.actions',()=>{
             // Optional internal enhancement: when entries or the header store
             // shape is unavailable, register the activity without the shared store.
             let header
@@ -635,7 +680,7 @@
           // DSH's optional developer tab owns this child slot. Its registration
           // can arrive after ours. Change only the label in the iCode document,
           // keeping its renderer, saved id and deep links to requests intact.
-          ctx.slots.inject('conversation.trajectory.images',()=>{
+          injectSlot('conversation.trajectory.images',()=>{
             let raw
             try{raw=typeof ctx.slots.entries==='function'?ctx.slots.entries('conversation.view').find(e=>e.options.id==='trajectory')?.options:undefined}catch(error){report('slots.entries','读取视图内部条目失败：'+(error?.message||error))}
             if(!raw){report('slots.entries','DSH 视图条目接口不可用；DSH 轨迹标签保持原名');return}
@@ -649,12 +694,12 @@
             return ()=>{if(raw.label===detail)raw.label=label}
           })
           for(const [i,[page,label]] of Object.entries(api.panel.sessionViews).entries()){
-            ctx.slots.inject('conversation.view',()=>ctx.slots.register({
+            injectSlot('conversation.view',()=>ctx.slots.register({
               name:'conversation.view',id:'icode-'+page,order:i+1,label,inject:()=>({page}),
             },ConversationView))
           }
         }
-        ctx.slots.inject('sidebar.session.action', () => ctx.slots.register({
+        injectSlot('sidebar.session.action', () => ctx.slots.register({
           name: 'sidebar.session.action', id: 'dsh-icode-switch', order: -100,
         }, Tabs))
       },

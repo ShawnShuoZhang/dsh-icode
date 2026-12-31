@@ -16,6 +16,14 @@ const styles = ['style.css','panel.css','settings.css','sidebar.css']
 const scripts = ['boot.js','panel.js','views.js','aside-ui.js','reports-ui.js','trajectory-ui.js','config-ui.js','settings-ui.js','resources-ui.js',
   'management-ui.js','workflow-ui.js','support-ui.js','theme-ui.js','editor-keys.js','composer.js','sidebar.js','buddy.js']
 const failure = message => ({code:'gateway/internal', message, details:{}})
+// Public Platform links match DSH 0.4.0-rc.2's signed-out account snapshot.
+const accountLinks = {usageUrl:'https://platform.deepseek.com/usage', topUpUrl:'https://platform.deepseek.com/top_up'}
+// A stream frame error the real DSH Remote client can consume. These endpoints
+// have no truthful iCode data; never fabricate []/false as if they were real.
+const disabledStream = (endpoint, feature) => Object.assign(
+  new Error(`请在 DSH 标签使用 ${feature}（iCode 标签未提供 ${endpoint}；DSH 原标签不受影响）`),
+  {stubUnavailable:true, code:'gateway/invocation-unavailable', details:{endpoint}},
+)
 const isOwner = peer => peer?.principal?.kind === 'owner' && !peer.signal.aborted
 const limit = 24 * 1024 * 1024
 
@@ -78,14 +86,20 @@ function streams(ws, peer, worker, ctx, instanceId, terminals) {
     const sinks = {
       send: value => send({type:'item', streamId, value}),
       end: () => { streams.delete(streamId); send({type:'end', streamId}) },
-      fail: err => { streams.delete(streamId); send({type:'error', streamId, error:failure(err.message)}) },
+      fail: err => { streams.delete(streamId); send({type:'error', streamId,
+        error: err?.stubUnavailable ? {code:err.code, message:err.message, details:err.details || {}} : failure(err.message)}) },
     }
     try {
       // UI lifecycle streams that do not carry agent state.
       const shell = {
         'remoteAccess/follow': () => ({type:'baseline', owner:true}),
-        'cuaAccess/sessionApps': () => [],
-        'productAnalytics/watchPolicy': () => false,
+        // These two endpoints are not auto-subscribed on the 0.4.0-rc.2 startup
+        // baseline. The real Host rejects an args-less cuaAccess/sessionApps call
+        // (arguments-invalid) and productAnalytics/watchPolicy is invocation-
+        // unavailable. iCode cannot supply truthful data for either, so both
+        // return an explicit consumable unavailable error, never []/false.
+        'cuaAccess/sessionApps': () => { throw disabledStream('cuaAccess/sessionApps','CUA 会话应用列表') },
+        'productAnalytics/watchPolicy': () => { throw disabledStream('productAnalytics/watchPolicy','DSH 产品遥测策略') },
         'pluginEvents/follow': () => {
           const modules = ctx.get('clientModules')
           if (typeof modules?.graphFor !== 'function') {
@@ -99,7 +113,7 @@ function streams(ws, peer, worker, ctx, instanceId, terminals) {
           }
         },
         'deviceHub/presence': () => ({hostId:instanceId, recognition:'browser-profile'}),
-        'account/watch': () => ({type:'snapshot', state:{status:'signed-out', attempt:null, links:{usageUrl:'',topUpUrl:''}}}),
+        'account/watch': () => ({type:'snapshot', state:{status:'signed-out', attempt:null, links:{...accountLinks}}}),
         'connectorAccounts/watch': () => ({accounts:[]}),
       }
       if (Object.hasOwn(shell, endpoint)) {

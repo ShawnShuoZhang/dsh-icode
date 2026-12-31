@@ -138,6 +138,8 @@ try {
   page.setDefaultTimeout(18000)
   const pageErrors = []
   page.on('pageerror', error => pageErrors.push(error.message))
+  const consoleMessages = []
+  page.on('console', message => consoleMessages.push({type: message.type(), text: message.text()}))
   const cdp = await context.newCDPSession(page)
   await cdp.send('Network.enable')
   const sockets = new Map()
@@ -161,6 +163,7 @@ try {
   await ic.getByText('ic-test', {exact: true}).first().waitFor()
   await delay(2200)
   const attempts = await ic.locator('body').evaluate(() => window.__T25_TRANSPORT_LOG__ || [])
+  const integration = await ic.locator('body').evaluate(() => window.dshIcode?.integration?.() || [])
   const iframeRequests = network.filter(r => r.frameUrl.includes('dsh-icode-view=1'))
   const iframeRpc = iframeRequests.filter(r => r.pathname === '/icode/rpc')
   const iframeNativePaths = [...new Set(iframeRequests.filter(r => r.pathname.startsWith('/api/')).map(r => r.pathname.slice(5)))].sort()
@@ -169,6 +172,9 @@ try {
   const iframeSocket = actualSockets.find(s => s.url === wsOrigin + '/icode/api/remote.mux')
   assert.ok(iframeSocket, 'real iCode iframe must open owner /icode/api/remote.mux via its DSH connection; saw ' + JSON.stringify(actualSockets.map(s => s.url)))
   assert.equal(pageErrors.length, 0, 'real iframe page errors: ' + pageErrors.join(' | '))
+  const slotProblems = consoleMessages.filter(m => /slot entry crashed|slot item crashed/i.test(m.text))
+  assert.deepEqual(slotProblems, [], 'real iframe slot crashes: ' + JSON.stringify(slotProblems))
+  assert.deepEqual(integration.filter(i => i.feature?.startsWith('slot.')), [], 'healthy real 0.4.0-rc.2 baseline must not emit false per-slot warnings: ' + JSON.stringify(integration))
   const sentFrames = iframeSocket.sent.map(text => { try { return JSON.parse(text) } catch { return null } }).filter(Boolean)
   const receivedFrames = iframeSocket.recv.map(text => { try { return JSON.parse(text) } catch { return null } }).filter(Boolean)
   const autoEndpoints = [...new Set(sentFrames.filter(f => f.type === 'open' && typeof f.endpoint === 'string').map(f => f.endpoint))]
@@ -185,7 +191,8 @@ try {
   for (const endpoint of ['cuaAccess/sessionApps', 'productAnalytics/watchPolicy']) assert.ok(!autoEndpoints.includes(endpoint), endpoint + ' was expected to be explicitly opened in the owner-WS stub test, not auto-subscribed on this startup baseline')
   if (autoEndpoints.includes('session/follow')) assert.ok(receivedFrames.some(f => f.type === 'item' && typeof f.streamId === 'string' && f.value && typeof f.value === 'object'), 'session/follow through worker must deliver real iCode projection items')
   console.log('REAL_IFRAME_WS_OK ' + JSON.stringify({urlPath: new URL(iframeSocket.url).pathname, sent: sentFrames.length, received: receivedFrames.length,
-    autoEndpoints, shellSamples: Object.fromEntries(Object.entries(actualShellSamples).map(([k, v]) => [k, compact(v[0])]))}))
+    autoEndpoints, shellSamples: Object.fromEntries(Object.entries(actualShellSamples).map(([k, v]) => [k, compact(v[0])])),
+    slotDiagnostics: integration.filter(i => i.feature?.startsWith('slot.')).length, slotCrashes: slotProblems.length}))
 
   // Transport allowlist audit over the real DSH shell attempts.
   assert.ok(attempts.length >= 20, 'expected real DSH shell transport attempts; got only ' + attempts.length)
@@ -237,19 +244,31 @@ try {
   assert.equal(owner.open, true, 'owner cookie must establish real iCode WS: ' + JSON.stringify({status: owner.status, error: owner.error}))
   // Exercise all seven shell stubs through the real owner socket.
   const stubFrames = {}
+  const stubErrors = {}
+  const DISABLED = new Set(['cuaAccess/sessionApps', 'productAnalytics/watchPolicy'])
   for (const endpoint of SHELL) {
     const id = 'probe-' + randomUUID()
     owner.ws.send(openFrame(id, endpoint))
-    const msgs = await waitMessages(owner, owner.messages.length + 1, 5000)
-    const frame = itemsFor(owner, id).find(f => f.type === 'item')
-    assert.ok(frame, endpoint + ' must return an item frame; messages=' + JSON.stringify(owner.messages.slice(-2)))
-    stubFrames[endpoint] = frame.value
+    let frame
+    const stop = Date.now() + 5000
+    while (Date.now() < stop && !(frame = itemsFor(owner, id).find(f => f.type === 'item' || f.type === 'error'))) await delay(25)
+    assert.ok(frame, endpoint + ' must return an item or error frame; messages=' + JSON.stringify(owner.messages.slice(-2)))
+    if (DISABLED.has(endpoint)) {
+      assert.equal(frame.type, 'error', endpoint + ' must be an explicit unavailable stream error, never a fake item value: ' + JSON.stringify(frame))
+      stubErrors[endpoint] = frame.error
+    } else {
+      assert.equal(frame.type, 'item', endpoint + ' must keep its consumable baseline item')
+      stubFrames[endpoint] = frame.value
+    }
   }
   // Compatibility assertions against real DSH 0.4 frontend contract fields.
   assert.deepEqual(stubFrames['remoteAccess/follow'], {type: 'baseline', owner: true})
-  assert.ok(Array.isArray(stubFrames['cuaAccess/sessionApps']))
-  assert.equal(typeof stubFrames['productAnalytics/watchPolicy'], 'boolean')
-  assert.equal(stubFrames['productAnalytics/watchPolicy'], false)
+  for (const [endpoint, feature] of Object.entries({'cuaAccess/sessionApps':'CUA 会话应用列表','productAnalytics/watchPolicy':'DSH 产品遥测策略'})) {
+    const error = stubErrors[endpoint]
+    assert.equal(error.code, 'gateway/invocation-unavailable')
+    assert.equal(error.details.endpoint, endpoint)
+    assert.ok(error.message.includes('请在 DSH 标签使用') && error.message.includes(endpoint) && error.message.includes(feature), error.message)
+  }
   const graph = stubFrames['pluginEvents/follow']
   assert.equal(graph.type, 'baseline'); assert.equal(typeof graph.graph.rev, 'string'); assert.ok(Array.isArray(graph.graph.entries)); assert.ok(graph.graph.entries.length > 0)
   assert.equal(typeof graph.graph.release?.version, 'string')
@@ -257,9 +276,10 @@ try {
   assert.ok(['browser-profile', 'host'].includes(stubFrames['deviceHub/presence'].recognition))
   const account = stubFrames['account/watch']
   assert.equal(account.type, 'snapshot'); assert.equal(account.state.status, 'signed-out'); assert.equal(account.state.attempt, null)
-  assert.equal(typeof account.state.links.usageUrl, 'string'); assert.equal(typeof account.state.links.topUpUrl, 'string')
+  assert.deepEqual(account.state.links, {usageUrl: 'https://platform.deepseek.com/usage', topUpUrl: 'https://platform.deepseek.com/top_up'})
   assert.equal(typeof stubFrames['connectorAccounts/watch'].accounts === 'object', true); assert.ok(Array.isArray(stubFrames['connectorAccounts/watch'].accounts))
-  report.stubs = {frames: Object.fromEntries(Object.entries(stubFrames).map(([k, v]) => [k, compact(v)]))}
+  report.stubs = {frames: Object.fromEntries(Object.entries(stubFrames).map(([k, v]) => [k, compact(v)])),
+    explicitErrors: Object.fromEntries(Object.entries(stubErrors).map(([k, v]) => [k, {code: v.code, message: v.message, details: v.details}]))}
   console.log('REAL_WS_OWNER_STUBS_OK ' + JSON.stringify(report.stubs))
 
   // Real DSH Host responses for the same seven endpoints, as field-shape ground truth.
@@ -277,6 +297,7 @@ try {
     const frames = itemsFor(outer, id)
     const item = frames.find(f => f.type === 'item')
     if (!item) { compare[endpoint] = {realFrame: frames.find(f => f.type === 'error') || null, fieldDiffs: ['no real Host item frame received within 1.8s']}; continue }
+    if (endpoint === 'account/watch') assert.deepEqual(stubFrames[endpoint].state.links, item.value.state.links, 'account/watch must expose the same real platform links as the DSH Host')
     const diffs = fieldDiff(stubFrames[endpoint], item.value)
     compare[endpoint] = {realValue: compact(item.value), stubValue: compact(stubFrames[endpoint]), fieldDiffs: diffs}
   }
@@ -284,10 +305,16 @@ try {
   console.log('REAL_STUB_FIELD_COMPARE ' + JSON.stringify(compare))
   for (const [endpoint, row] of Object.entries(compare)) {
     if (row.realFrame) { assert.ok(SHELL.includes(endpoint)); continue }
-    // Type/key coverage is required. account/watch is allowed to differ only
-    // in its URL content: the iCode stub deliberately provides blank links.
+    // Type/key coverage is required; account/watch links also matched above.
     assert.deepEqual(row.fieldDiffs, [], endpoint + ' stub fields must cover real DSH frame shape: ' + JSON.stringify(row.fieldDiffs))
   }
+  // Real Host ground truth for the two disabled endpoints: it rejects the
+  // args-less CUA call and has no active productAnalytics policy invocation.
+  assert.equal(compare['cuaAccess/sessionApps'].realFrame?.type, 'error')
+  assert.equal(compare['cuaAccess/sessionApps'].realFrame?.error?.code, 'gateway/arguments-invalid')
+  assert.equal(compare['productAnalytics/watchPolicy'].realFrame?.type, 'error')
+  assert.equal(compare['productAnalytics/watchPolicy'].realFrame?.error?.code, 'gateway/invocation-unavailable')
+  assert.ok(stubErrors['cuaAccess/sessionApps'] && stubErrors['productAnalytics/watchPolicy'])
   owner.ws.close(); outer.ws.close()
 
   // Protocol rejection cases on fresh owner sockets.
@@ -319,9 +346,9 @@ try {
   badType.ws.close()
 
   const duplicate = await connect(mux, {Cookie: cookie}); assert.equal(duplicate.open, true)
-  duplicate.ws.send(openFrame('dup', 'cuaAccess/sessionApps'))
+  duplicate.ws.send(openFrame('dup', 'remoteAccess/follow'))
   await waitMessages(duplicate, 1, 3000)
-  duplicate.ws.send(openFrame('dup', 'productAnalytics/watchPolicy'))
+  duplicate.ws.send(openFrame('dup', 'deviceHub/presence'))
   const duplicateClose = await waitClose(duplicate)
   assert.equal(duplicateClose?.code, 1008, 'duplicate streamId must close 1008: ' + JSON.stringify(duplicateClose))
 
@@ -350,7 +377,13 @@ try {
   await page.close()
   console.log('REAL_TRANSPORT_OK ' + JSON.stringify({node: report.node, iframeSocketPath: new URL(iframeSocket.url).pathname, attempts: attempts.length,
     shared: [...new Set(audit.shared)].length, denied: [...new Set(audit.denied)].length, rpc: [...new Set(audit.rpc)].length, stubs: SHELL.length,
-    stubShapeDiffs: Object.fromEntries(Object.entries(compare).map(([k, v]) => [k, v.fieldDiffs]))}))
+    stubShapeDiffs: Object.fromEntries(Object.entries(compare).filter(([k]) => !DISABLED.has(k)).map(([k, v]) => [k, v.fieldDiffs])),
+    disabledEndpoints: Object.fromEntries([...DISABLED].map(endpoint => [endpoint, {
+      stubFrame: 'error', stubCode: stubErrors[endpoint].code, stubMessage: stubErrors[endpoint].message,
+      realHostFrame: compare[endpoint].realFrame?.type, realHostCode: compare[endpoint].realFrame?.error?.code,
+    }])),
+    baselineSlotDiagnostics: integration.filter(i => i.feature?.startsWith('slot.')).length,
+    baselineSlotCrashes: slotProblems.length}))
 } catch (error) {
   failed = error
   console.error('REAL_TRANSPORT_FAIL', error?.stack || error)

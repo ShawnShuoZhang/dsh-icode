@@ -363,10 +363,11 @@ test('DSH-INT-14/15: Host route API missing/throwing register, registerUpgrade, 
   }
 })
 
-test('DSH-INT-27: each registered slot family independently missing/renamed skips only its own entries without throwing; per-slot visible diagnostics remain residual', () => {
+test('DSH-INT-27: each used slot family independently missing/renamed keeps unrelated registrations and emits its own visible diagnostic', () => {
   const complete = Object.fromEntries(requiredNames.map(name => [name, () => ({})]))
   const baseline = applyClient(complete)
   assert.equal(baseline.error, null)
+  assert.deepEqual(baseline.issues.filter(i => i.feature.startsWith('slot.')), [], 'healthy baseline must have no slot diagnostics')
   assert.ok(baseline.attemptedSlots.length >= 15)
   assert.ok(baseline.registered.includes('main:icode'))
   assert.ok(baseline.registered.includes('sidebar.session.action:dsh-icode-switch'))
@@ -376,16 +377,21 @@ test('DSH-INT-27: each registered slot family independently missing/renamed skip
   for (const missingSlot of families) {
     const variant = applyClient(complete, {slotFault: name => name === missingSlot})
     assert.equal(variant.error, null, missingSlot + ' missing must not throw: ' + variant.error)
+    const ownDiagnostics = variant.issues.filter(i => i.feature === 'slot.' + missingSlot)
+    assert.equal(ownDiagnostics.length, 1, missingSlot + ' must emit exactly one visible diagnostic: ' + JSON.stringify(variant.issues))
+    assert.ok(ownDiagnostics[0].message.includes(missingSlot), missingSlot + ' diagnostic must name the slot: ' + ownDiagnostics[0].message)
+    assert.match(ownDiagnostics[0].message, /缺失或已改名/)
+    assert.match(ownDiagnostics[0].message, /已降级/)
     const expectedOwn = baseline.registered.filter(entry => entry.startsWith(missingSlot + ':'))
     // A few inject callbacks only adapt an existing entry (for example the
     // trajectory label) rather than registering a new entry of their own.
-    if (!expectedOwn.length) { assert.deepEqual(variant.registered, baseline.registered, missingSlot + ' is a non-registering slot hook'); continue }
+    if (!expectedOwn.length) {
+      assert.deepEqual(variant.registered, baseline.registered, missingSlot + ' is a non-registering slot hook')
+      continue
+    }
     const absent = expectedOwn.filter(entry => !variant.registered.includes(entry))
     assert.deepEqual(absent, expectedOwn, missingSlot + ' missing leaves only unrelated registrations')
     for (const entry of baseline.registered) if (!expectedOwn.includes(entry)) assert.ok(variant.registered.includes(entry), missingSlot + ' must not drop unrelated ' + entry)
-    // Deliberately not asserting absence/presence of a diagnostic: the current
-    // adapter has no explicit per-slot reportCapability, recorded as residual
-    // R4-GAP-27 in docs/compat/CLIENT-TRANSPORT-EVIDENCE.md rather than hidden.
     checkedEntries += expectedOwn.length
   }
   assert.ok(checkedEntries >= 15, 'at least 15 slot-owned registrations checked, got ' + checkedEntries)

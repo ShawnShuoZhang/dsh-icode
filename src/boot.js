@@ -17,6 +17,11 @@
       console.warn('[dsh-icode] '+feature+': '+message)
     }
   }
+  // A capability that arrives later (for example a slot declared after this
+  // plugin's apply) retracts its earlier degradation diagnostic.
+  function resolveCapability(feature){
+    for(let i=integration.length-1;i>=0;i--) if(integration[i].feature===feature) integration.splice(i,1)
+  }
   // A key event already queued for the previous document must not reach
   // either its DSH shortcut service or the iCode-specific handlers.
   window.addEventListener('keydown',event=>{
@@ -465,7 +470,7 @@
     if (show) panel.focus()
     else document.querySelector('[data-backend="dsh"]')?.focus()
   }
-  window.dshIcode = { isIcode, selected, activate, notice, activity, reportCapability:note, integration:()=>integration.slice() }
+  window.dshIcode = { isIcode, selected, activate, notice, activity, reportCapability:note, clearCapability:resolveCapability, integration:()=>integration.slice() }
   if (desktop && !isIcode) window.dshIcode.bindShortcuts = shortcuts => {
     // DSH forwards embedded-frame chords to the outer registry as well as
     // the focused frame. Only the visible client should resolve the action.
