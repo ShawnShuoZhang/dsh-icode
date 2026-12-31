@@ -1,4 +1,5 @@
-import {mkdirSync,writeFileSync} from 'node:fs'
+import {mkdirSync} from 'node:fs'
+import {writeOwnedWorkflow} from './workflow-fixture.js'
 import {join} from 'node:path'
 import assert from 'node:assert/strict'
 import {until} from './runtime.js'
@@ -68,7 +69,7 @@ export async function handoff({page,ic,fx,visible,submit,by,panel,close,view,sna
   const globalDir=join(fx.config,'workflows'),dest=join(fx.dir,'My flow folder')
   mkdirSync(globalDir,{recursive:true})
   mkdirSync(dest)
-  writeFileSync(join(globalDir,'elsewhere.py'),demo)
+  writeOwnedWorkflow(join(globalDir,'elsewhere.py'),demo,fx.env.DSH_ICODE_PYTHON)
   await submit(ic,'/workflow elsewhere')
   const flow=view('workflow')
   await flow.getByLabel('工作流运行目录').fill(dest)

@@ -58,9 +58,20 @@ def listing(catalog):
                          for s in found.shadowed]}
 
 
+def source_unavailable_message(discovery, workflow):
+    """Explain a discovery skip instead of hiding its cause behind a generic stale-source error."""
+    reasons = sorted({e.reason for e in discovery.skipped if e.workflow_id == workflow and e.reason})
+    if reasons:
+        return "工作流来源不可用，已被来源校验跳过：" + "；".join(reasons) + "。请修正来源文件后重新读取源码。"
+    return "工作流已移动或更新，请重新读取源码。"
+
+
 def get_source(catalog, req):
-    source = catalog.discover().find(req["workflow"])
-    if not source or (req.get("digest") and source.source_digest != req["digest"]):
+    discovery = catalog.discover()
+    source = discovery.find(req["workflow"])
+    if not source:
+        raise ValueError(source_unavailable_message(discovery, req["workflow"]))
+    if req.get("digest") and source.source_digest != req["digest"]:
         raise ValueError("工作流已移动或更新，请重新读取源码。")
     return source
 

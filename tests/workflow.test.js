@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {runtime,until} from './runtime.js'
-import {addFlow,demo,addPackage} from './workflow-fixture.js'
+import {addFlow,demo,addPackage,writeOwnedWorkflow} from './workflow-fixture.js'
 
 const agent=`from chrys.workflows import WorkflowBuilder
 wf = WorkflowBuilder("Tool test")
@@ -51,7 +51,7 @@ test('native workflow validation reports stages and diagnostics before starting 
   assert.equal(report.workflow.node_count,1)
   assert.deepEqual(report.stages.map(s=>s.name),['resolve','read','metadata','environment','load','graph','bindings'])
   await assert.rejects(rpc('preview',{...ref,confirm:true,directory:fx.dir}),/绑定/)
-  writeFileSync(path,'def broken syntax:/\n')
+  writeOwnedWorkflow(path,'def broken syntax:/\n',fx.env.DSH_ICODE_PYTHON)
   await assert.rejects(rpc('validate',{...ref,confirm:true}),/重新读取/)
   const failed=await rpc('validate',{...await inspect(),confirm:true})
   assert.equal(failed.status,'fail')
@@ -64,7 +64,7 @@ test('global workflow directory selection is independent, pinned, and rejects a 
   const dir=join(fx.config,'workflows'),destination=join(fx.dir,'工作流 路径'),workflow='global-flow'
   mkdirSync(dir,{recursive:true})
   mkdirSync(destination)
-  writeFileSync(join(dir,workflow+'.py'),demo)
+  writeOwnedWorkflow(join(dir,workflow+'.py'),demo,fx.env.DSH_ICODE_PYTHON)
   const ref={...await rpc('inspect',{workflow}),confirm:true,directory:destination}
   assert.equal(ref.canChangeDirectory,true)
   assert.equal(ref.origin,'global')
@@ -86,8 +86,8 @@ test('global workflow directory selection is independent, pinned, and rejects a 
 test('package inspection is scoped to the reviewed source and never imports an extra file',async t=>{
   const {fx,rpc}=await setup(t)
   const {dir,workflow}=addPackage(fx)
-  writeFileSync(join(dir,'config.dat'),'do not read')
-  writeFileSync(join(dir,'source','info.py'),'raise Exception("not executed")\n# api_key=sample-placeholder')
+  writeOwnedWorkflow(join(dir,'config.dat'),'do not read',fx.env.DSH_ICODE_PYTHON)
+  writeOwnedWorkflow(join(dir,'source','info.py'),'raise Exception("not executed")\n# api_key=sample-placeholder',fx.env.DSH_ICODE_PYTHON)
   const {path,digest,files,readable}=await rpc('inspect',{workflow})
   assert.ok(files.includes('config.dat'))
   assert.deepEqual(readable,['source/info.py'])
@@ -99,7 +99,7 @@ test('package inspection is scoped to the reviewed source and never imports an e
   await assert.rejects(read('config.dat'))
   await assert.rejects(read('..\/unrelated.py'))
   await assert.rejects(read('source/info.py',{digest:undefined}))
-  writeFileSync(join(dir,'source','info.py'),'# changed')
+  writeOwnedWorkflow(join(dir,'source','info.py'),'# changed',fx.env.DSH_ICODE_PYTHON)
   await assert.rejects(read('source/info.py'))
   await assert.rejects(rpc('preview',{workflow,path,digest,confirm:true}))
 })
@@ -128,7 +128,7 @@ test('workflow trust, stale preview rejection, questions, replay from disk, mode
   const {digest}=await rpc('inspect',{workflow})
   await assert.rejects(rpc('preview',{workflow,path,digest}),/确认/)
   const stale=await preview(workflow)
-  writeFileSync(path,demo+'\n# changed')
+  writeOwnedWorkflow(path,demo+'\n# changed',fx.env.DSH_ICODE_PYTHON)
   await assert.rejects(launch(stale),/变化|重新检查/)
   const plan=await preview(workflow)
   const flow=await launch(plan)
