@@ -8,10 +8,18 @@ on:
   workflow_dispatch:
     inputs:
       native:
-        description: Run the trusted self-hosted Windows native acceptance job (requires the icode-native runner)
+        description: Run the trusted manual Windows native acceptance job (hosted windows-latest by default; native_runner selects the trusted self-hosted alternative)
         required: false
         default: false
         type: boolean
+      native_runner:
+        description: Runner for the manual native acceptance when native=true. hosted uses the ephemeral GitHub-hosted windows-latest image; self-hosted requires the separately operated trusted icode-native runner.
+        required: false
+        default: hosted
+        type: choice
+        options:
+          - hosted
+          - self-hosted
 
 permissions:
   contents: read
@@ -58,17 +66,18 @@ jobs:
         run: node scripts/ci/verify.mjs --suite offline --require-supported-node
 
   native-windows:
-    name: Native acceptance (manual, self-hosted Windows only)
+    name: Native acceptance (manual, hosted windows-latest or trusted self-hosted)
     # This job never runs for pushes, pull requests, or a default dispatch.
     # A skipped native job is not evidence that native acceptance passed.
+    # Manual native=true runs on the ephemeral GitHub-hosted windows-latest
+    # image by default. Selecting native_runner=self-hosted keeps the original
+    # trusted dedicated-runner entry. Never attach a self-hosted runner to
+    # untrusted pull-request code on this public repository.
     if: github.event_name == 'workflow_dispatch' && inputs.native == true
-    runs-on:
-      - self-hosted
-      - windows
-      - icode-native
+    runs-on: ${{ inputs.native_runner == 'self-hosted' && fromJSON('["self-hosted","windows","icode-native"]') || 'windows-latest' }}
     timeout-minutes: 240
     steps:
-      - name: Checkout trusted code on the dedicated runner
+      - name: Checkout without persisting credentials
         uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -79,13 +88,33 @@ jobs:
           node-version: '24.22.3'
           check-latest: false
 
+      - name: Use Python 3.14.9 on the GitHub-hosted runner for real iCode 0.43.0
+        id: hosted-python
+        if: inputs.native_runner != 'self-hosted'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14.9'
+          architecture: x64
+          check-latest: false
+
       - name: Install locked dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
 
+      - name: Prepare real native prerequisites on the ephemeral GitHub-hosted runner
+        # Downloads the official pinned DSH Desktop 0.4.0-rc.2 installer and
+        # verifies its SHA-512, installs real iCode 0.43.0 from PyPI and the
+        # real npm DSH CLI/PTY stack plus Playwright, all outside the checkout.
+        # The script refuses to run unless this is GitHub-hosted Actions.
+        if: inputs.native_runner != 'self-hosted'
+        shell: pwsh
+        env:
+          DSH_HOSTED_PYTHON: ${{ steps.hosted-python.outputs.python-path }}
+        run: pwsh -NoProfile -File scripts/ci/prepare-native-hosted.ps1
+
       - name: Full verification against real installed iCode, DSH, Desktop and browser
-        # The dedicated runner must already have the real prerequisites listed
-        # in docs/compat/CI.md (iCode Python, compatible DSH CLI, DSH Desktop,
-        # Playwright/Chromium, with DSH_CLI / DSH_ICODE_PYTHON / PLAYWRIGHT_MODULE
-        # configured when automatic discovery does not find them). Missing
-        # prerequisites or failed native tests make this step non-zero.
+        # Hosted runs get DSH_ICODE_PYTHON, DSH_CLI, PLAYWRIGHT_MODULE,
+        # CHROME_PATH and DSH_DESKTOP_EXE from the preparation step. The
+        # self-hosted alternative must already provide the real prerequisites
+        # listed in docs/compat/CI.md. Missing prerequisites or failed native
+        # tests make this step non-zero; SKIP never counts as native pass.
         run: node scripts/ci/verify.mjs --suite full --require-supported-node
