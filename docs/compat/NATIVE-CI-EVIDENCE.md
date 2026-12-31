@@ -1,8 +1,31 @@
 # GitHub Actions 托管原生验收证据（NATIVE-CI-EVIDENCE）
 
-记录日期：2027-01-01（Asia/Shanghai）。本文件只报告本轮真实 `workflow_dispatch` 的 GitHub 服务端事实与日志结论，不修改产品代码、不改既有测试断言、不降低 `verify.mjs` 的门禁，也不把部分通过或 `SKIP` 写成 native full 通过。
+初版记录日期：2027-01-01（Asia/Shanghai）；t29 最近更新：2027-01-01（Asia/Shanghai）。本文件只报告真实 `workflow_dispatch` 的 GitHub 服务端事实与日志结论，不修改产品代码、不改既有测试断言、不降低 `verify.mjs` 的门禁，也不把部分通过或 `SKIP` 写成 native full 通过。
 
-## 1. 结论摘要
+## 0. 现行结论（t29 最新重跑后，优先阅读本节）
+
+> **口径说明**：§0 与 §9 是 t28 修复推送后、在 head `904ae3e2c1a5a6c22f369f6bca1ff61b70c6328a` 上重新派发的最新实测。§1–§8 是 t26 在 `19bb6d6`、`76d78ea` 上的历史记录与当时结论，保留用于追溯，**不得当作最新状态**。本文件没有把任何历史失败删除或改写为通过。
+
+**最新结论：t28 的主修复已在真实托管 runner 上生效，但 native full 仍未全绿；HEAD `904ae3e2` 不能关闭 BASE-03/BASE-04。**
+
+- 触发前提：`904ae3e2c1a5a6c22f369f6bca1ff61b70c6328a`（t28：托管 Windows 工作流夹具按 iCode 原生所有者写入并补来源跳过诊断）已推送到 `origin/main`；派发时本地 `HEAD=origin/main=904ae3e2`。两次实际 run 的 `head_sha` 都是这个精确 SHA，证据不绑定其它提交。
+- 两次独立手动 `workflow_dispatch`（`native=true, native_runner=hosted`，HTTP 204）的 run 结论均为 **`failure`**；native job 均为真实 GitHub 托管 runner 上 `completed/failure`，不是 skipped/queued；每次 prepare `success`，offline 四 job 全部 `success`。
+
+| 确认轮次 | Run URL | Native job / runner | UTC 起止 | prepare | verify full |
+| --- | --- | --- | --- | ---: | --- |
+| t29-R1 | <https://github.com/ShawnShuoZhang/dsh-icode/actions/runs/53015925353> | job `164156982460` / `GitHub Actions 1000000922` | 18:20:20 → 18:41:26Z | success 154s | `completed/failure`，1033s |
+| t29-R2（同 SHA 独立确认） | <https://github.com/ShawnShuoZhang/dsh-icode/actions/runs/53019108684> | job `164167609079` / `GitHub Actions 1000000930` | 18:42:55 → 18:58:26Z | success 106s | `completed/failure`，768s |
+
+- 两次 `verify --suite full` 都实际执行完并给出：**`passed 11, failed 2, warnings 0, skipped/blocked 0`，`Result: FAIL`，step exit 1**；不存在环境缺失型 `SKIP`（job 日志里的 Post steps `skipped` 是条件 post-action，不是 verify 项）。
+- 两次共同实测：真实 `entry-tui` **PASS**；真实 Windows `entry-desktop` **PASS**（含 PTY，日志 `DSH Desktop 0.4.0-rc.2`）；offline 9 项全 PASS；`npm-test` **FAIL** 但为 `tests 80, pass 79, fail 1, skipped 0`；`entry-browser` **FAIL**，t29-R1 为 20/23、t29-R2 为 **22/23**。
+- **t28 主修复有效的直接证据**：`tests/workflow.test.js` 原先在 t26 托管端失败的 9 项，在 t29 两次均通过（npm 总失败只剩新增的 `tests/workflow-owner.test.js` 1 项）；浏览器原先失败的 `extended`、`review`、`handoff` 三组在 t29 两次均 **PASS**。这证明测试夹具改走真实 iCode owner-correct 写入后，原生 workflow 来源校验在 hosted 上已接受原有用例。
+- **残余 A（两次都发生，测试夹具/回归自身）**：唯一 npm 失败 `tests/workflow-owner.test.js:19` 在两次均未进入断言，而在 `writeOwnedWorkflow` 调真实 iCode `atomic_write_owner_only_bytes` 创建临时文件时抛 `SecureFileError: Secure Windows file resolved outside its validated parents.`（路径 `...\Temp\dsh-icode-owner-*\sample\.chrys\workflows\flow-demo.py`，`files.py:1176`）。这是 t28 新增回归测试自身的 hosted 失败，不是原 9 个 workflow 测试失败，也不是要放宽的断言；需要测试 owner 定位该夹具的临时路径/`final_path` 校验差异。
+- **残余 B（浏览器）**：`navigation` 在 t29 两次都 FAIL，但停在不同的真实 UI 等待：t29-R1 `Timed out waiting for change selection`（`tests/web-navigation.js:144`，页面仍有清除会话弹窗/请等待任务完成提示）；t29-R2 `locator.click: Timeout ... waiting for ... '切换到分支'`（`tests/web-navigation.js:58`）。`installed`、`support` 仅在 t29-R1 FAIL（分别等待 `DSH test` 超时、`dsw-icon-download-outline-regular` 未解析），在 t29-R2 都 PASS，属 hosted 偶发/时序差异。`navigation` 在 t26-R2（旧 head `76d78ea`）曾 PASS；自那以后主线还合入了非 t28 的 `src/client.js`、`src/index.js`、`src/boot.js`、`src/tools.js`、`src/views.js` 等提交，因此需由对应实现/QA 在最新代码上判别真实回归或托管时序，不能归罪于 owner 修复。
+- **状态**：t29 两次结果都绑定 `904ae3e2`，不是后续含 t31/t32 的最终 HEAD；即使未来最终 HEAD 变绿，也必须以那个精确 `head_sha` 的新 run 日志为 Round5 证据。t29 未注册自托管 runner、未创建 Release/tag、未改产品/测试/断言、未输出凭据。
+
+详细的 t29 日志事实、残余对照与后续建议见 **§9**。
+
+## 1. t26 历史摘要（已被 §0 取代，不得当作最新结论）
 
 - **已落地**：公开仓库上的手动原生验收现在默认在临时的 GitHub 托管 `windows-latest` runner 上运行；不再依赖尚未注册的自托管 runner。托管 runner 上真实安装并核验了 **iCode-TUI 0.43.0（Python 3.14.9）**、**DSH CLI 0.4.0-rc.2（npm）**、**DSH Desktop 0.4.0-rc.2（官方签名安装包）**、**Playwright Core 1.66.1**、**系统 Chrome 159.0.8154.59**、真实 PTY 模块与 `pnpm 11.28.5`。
 - **已实际执行**：两次手动派发都让 native job 在 GitHub 托管 runner 上真实运行并产生完整准备/验收日志，不再是 `skipped`。两次的四个托管 `offline` job 也全部 `success`。
@@ -168,3 +191,59 @@ gh run view <run-id> --log
 ```
 
 若后续需要本任务的证据对象：第一轮 run `53002992041` / native job `164113605809`；第二轮 run `53007443281` / native job `164128569512`；对应 push run `53002971022` 与 `53007431764`。原始日志未提交进仓库，仅保留在 GitHub Actions 服务端，凭 run/job ID 可复核。
+
+## 9. t29 重新验证详情（head `904ae3e2c1a5a6c22f369f6bca1ff61b70c6328a`）
+
+### 9.1 派发、完整性与服务端事实
+
+- 派发前核对：本地 `HEAD` 与 `git ls-remote origin refs/heads/main` 均为 `904ae3e2c1a5a6c22f369f6bca1ff61b70c6328a`，工作树干净；父提交 `34ab697e`。t28 报告 `docs/compat/HOSTED-WORKFLOW-FIX.md` 已读；其中根因/修复声明由本轮真实 hosted 日志验证，而不是仅凭报告宣称。
+- 通过 GitHub REST `POST /repos/ShawnShuoZhang/dsh-icode/actions/workflows/ci.yml/dispatches`，body `{"ref":"main","inputs":{"native":"true","native_runner":"hosted"}}`，两次均 HTTP 204。第一次 run `53015925353`；为区分确定性缺陷与偶发时序，在远端仍为同一 `904ae3e2` 时再次派发 run `53019108684`。未使用自托管 runner；本轮未改 `.github/`、`scripts/ci/`、`src/`、`backend/`、`tests/`。
+- 日志通过 Actions API `GET /repos/ShawnShuoZhang/dsh-icode/actions/jobs/{job_id}/logs` 实际下载并读取：本轮 R1 job 日志文本约 105,597 bytes / 1,195 行；R2 约 100,034 bytes / 1,073 行。原始日志只在系统临时目录分析、未提交凭据或大日志进仓库；run/job ID 为服务端可复核对象。
+
+### 9.2 t29-R1：run `53015925353`，native job `164156982460`
+
+- Run <https://github.com/ShawnShuoZhang/dsh-icode/actions/runs/53015925353>：event `workflow_dispatch`，head `904ae3e2c1a5a6c22f369f6bca1ff61b70c6328a`，created 18:20:17Z，updated 18:41:27Z，status `completed`，conclusion **`failure`**。
+- Native job `164156982460`：runner `GitHub Actions 1000000922`，started 18:20:20Z，completed 18:41:26Z，conclusion **`failure`**。步骤：#1 Set up job success；#2 Checkout without persisting credentials success；#3 Use supported Node version success；#4 Use Python 3.14.9 … success；#5 Install locked dependencies success；#6 Prepare real native prerequisites … **success 154s**；#7 Full verification against real installed iCode, DSH, Desktop and browser **failure 1033s**；条件 post steps 不属于 verify 结果。
+- offline 四 job 全部 `completed/success`：`Offline (ubuntu-latest, Node 24.22.3)` `164156982683` runner `1000000924`；`Offline (ubuntu-latest, Node 26.13.1)` `164156982702` runner `1000000925`；`Offline (windows-latest, Node 24.22.3)` `164156982794` runner `1000000926`；`Offline (windows-latest, Node 26.13.1)` `164156982671` runner `1000000923`。四者约在 18:20:38–18:20:59Z 完成。
+- `verify full` 逐项：离线 9 项全 PASS（`node-policy` Node v24.22.3、`static-js` 84、`static-python` 35/Python3.14.9、`package-build` 236 ZIP、`package-artifacts` 235 tgz、`package-reproducible` 摘要一致、`tests-core` 12、`tests-ci` 9）；`npm-test` **FAIL** `tests 80, pass 79, fail 1, skipped 0`（242599ms）；`entry-tui` **PASS** 13357ms；`entry-browser` **FAIL** 691024ms；`entry-desktop` **PASS** 76707ms。Summary `passed 11, failed 2, warnings 0, skipped/blocked 0`，Result FAIL。
+- 浏览器 R1 逐组：`standard PASS`、`installed FAIL`、`extended PASS`、`admin PASS`、`blank PASS`、`media PASS`、`activity PASS`、`surfaces PASS`、`navigation FAIL`、`reports PASS`、`tools PASS`、`support FAIL`、`editor PASS`、`review PASS`、`queue PASS`、`commands PASS`、`handoff PASS`、`layout PASS`、`entries PASS`、`side PASS`、`icons PASS`、`tabs PASS`；`Browser suites passed 20/23`，`Failed: installed, navigation, support`。
+- R1 三个浏览器失败的日志原文要点：
+  - `installed`：先实际输出 `Web profile: repeated install and removal OK`，随后 `locator.waitFor: Timeout 18000ms exceeded ... waiting for getByText('DSH test', { exact: true }).first()`，`tests/web.js:119`；失败时页面为欢迎页态（“选择工作区 / 选择一个工作区开始”）。
+  - `navigation`：`Error: Timed out waiting for change selection`，`tests/runtime.js:13` ← `tests/web-navigation.js:144`；当时真实 iCode 页面可见“请等待当前任务完成或停止任务后再操作。”与“清除会话 / 清除并新建 / 取消”弹窗，说明测试等待的变更选择未在超时内完成。
+  - `support`：`AssertionError [ERR_ASSERTION]: dsw-icon-download-outline-regular is an empty or unresolved DSH icon`，`tests/web-icons.js:10` ← `tests/web-support.js:75`；其余 support 场景此前已通过，属图标资源/时序失败。
+- npm 唯一失败：`✖ workflow fixture uses owner-correct writes so native owner verification accepts them, while a foreign owner is still rejected (710.1434ms)`。错误从 `tests/workflow-owner.test.js:19` → `writeOwnedWorkflow` (`tests/workflow-fixture.js:20`) 抛出：`workflow fixture owner-correct write failed for C:\Users\RUNNER~1\AppData\Local\Temp\dsh-icode-owner-NVAgZL\sample\.chrys\workflows\flow-demo.py: ... File "...\tests\workflow-owner.py", line 20, in <module> atomic_write_owner_only_bytes(...) → ...files.py line 1176, in _windows_secure_open raise SecureFileError("Secure Windows file resolved outside its validated parents.")`。其它 npm 79 项均 pass，含原 `tests/workflow.test.js` 9 项。
+
+### 9.3 t29-R2：run `53019108684`，native job `164167609079`（同一 `904ae3e2` 独立确认）
+
+- Run <https://github.com/ShawnShuoZhang/dsh-icode/actions/runs/53019108684>：event `workflow_dispatch`，head `904ae3e2c1a5a6c22f369f6bca1ff61b70c6328a`（与 R1 同 SHA），created 18:42:48Z，updated 18:58:27Z，status `completed`，conclusion **`failure`**。
+- Native job `164167609079`：runner `GitHub Actions 1000000930`，started 18:42:55Z，completed 18:58:26Z，conclusion **`failure`**。准备步骤再次 `success` 106s；`verify full` `failure` 768s；Node/Python/install 步骤均 success。
+- offline 四 job 全 `completed/success`：`Offline (ubuntu-latest, Node 24.22.3)` `164167608806` runner `1000000931`；`Offline (ubuntu-latest, Node 26.13.1)` `164167608414` runner `1000000927`；`Offline (windows-latest, Node 24.22.3)` `164167608818` runner `1000000928`；`Offline (windows-latest, Node 26.13.1)` `164167608983` runner `1000000929`；均约 18:43:10–18:43:33Z 完成。
+- `verify full` 逐项与 R1 同构：离线 9 项 PASS（static-js 84、static-python 35、package 236 ZIP/235 tgz、tests-core 12、tests-ci 9）；`npm-test` **FAIL** `tests 80, pass 79, fail 1, skipped 0`（180795ms；Node 报告 duration_ms 180539.2669）；`entry-tui` **PASS** 9859ms；`entry-browser` **FAIL** 512600ms；`entry-desktop` **PASS** 57798ms。Summary 仍为 `passed 11, failed 2, warnings 0, skipped/blocked 0`，Result FAIL，exit 1。
+- 浏览器 R2 逐组：`standard PASS`、`installed PASS`、`extended PASS`、`admin PASS`、`blank PASS`、`media PASS`、`activity PASS`、`surfaces PASS`、`navigation FAIL`、`reports PASS`、`tools PASS`、`support PASS`、`editor PASS`、`review PASS`、`queue PASS`、`commands PASS`、`handoff PASS`、`layout PASS`、`entries PASS`、`side PASS`、`icons PASS`、`tabs PASS`；`Browser suites passed 22/23`，`Failed: navigation`。
+- R2 `navigation` 失败与 R1 不同点：`locator.click: Timeout 6300ms exceeded. ... waiting for locator('#dsh-icode-view').contentFrame().getByRole('button', { name: '切换到分支', exact: true }).first()` at `tests/web-navigation.js:58:25`；页面当时已显示真实 iCode 对话内容（`RECALLED-917`、`iCode 手动审批`、Code Agent/ic-test、2 轮 2 步），但等待的分支切换按钮未在 6.3s 内出现。R1 的 `installed`、`support` 在 R2 都 PASS，不能算确定性回归。
+- npm 唯一失败仍为 `tests/workflow-owner.test.js:19`，R2 的错误栈/原因与 R1 相同（`Secure Windows file resolved outside its validated parents.`，`files.py:1176`，临时路径 `...\dsh-icode-owner-hbp9Ct\sample\.chrys\workflows\flow-demo.py`，534ms），两次独立 runner 复现，归为确定性测试夹具问题。原 `tests/workflow.test.js` 9 项在 R2 也全部 pass。
+
+### 9.4 t29 实际托管安装/版本日志（两轮一致）
+
+两轮 `[native-hosted]` 日志均重新实测：`runtime: node=v24.22.3 npm=11.19.1`；`base python: C:\hostedtoolcache\windows\Python\3.14.9\x64\python.exe (Python 3.14.9)`；`iCode verified: distribution=iCode-TUI version=0.43.0 python=3.14.9`；`icode --version => 0.43.0`；`@deepseek-ai/dsh@0.4.0-rc.2` entry 在 runner temp；`pnpm verified: version=11.28.5`；`node-pty@1.2.0-beta.15`、`@xterm/headless@6.0.0`、`@xterm/addon-serialize@0.14.0` 从 CLI 入口实际解析并 `loaded=object`；`playwright-core@1.66.1` `loaded=function/function`；`chrome=C:\Program Files\Google\Chrome\Application\chrome.exe fileVersion=159.0.8154.59`；官方 Desktop `deepseek-harness-0.4.0-rc.2-win-x64.exe` bytes 313306880、SHA-512 hex `52b4da23b4df0077a72bcf1ca2f7f6228c55bc58c59e47db7a84ae1508de1a6fb4103853ef959a96660f68f0e3b7bf1a7cc332106f3ba89fcc64717ee736d154` 匹配、Authenticode `Valid`，`/S` exit 0（R1 27.4s，R2 19.9s），`findDesktop()` exe FileVersion `0.4.0-rc.2`。即残余不是缺少真实 iCode/DSH/Playwright/Chrome/Desktop/PTY。
+
+### 9.5 t29 对照与归因
+
+| 观测项 | t26-R2（旧 `76d78ea`） | t29-R1/R2（`904ae3e2`） | 结论 |
+| --- | --- | --- | --- |
+| `tests/workflow.test.js` 9 项 | 9 FAIL | 两轮均 9 项 pass | t28 owner-correct 夹具修复在 hosted 生效 |
+| 新 `tests/workflow-owner.test.js` | 尚不存在 | 两轮均 FAIL（写夹具即抛 SecureFileError） | t28 新增回归自身未覆盖 hosted 路径校验；非产品断言放宽问题 |
+| `extended/review/handoff` | 三组 FAIL（均 workflow inspect 通用错误） | 两轮三组均 PASS | t28 主修复关闭了原浏览器 workflow 残余 |
+| `installed`/`support` | pass | R1 FAIL、R2 PASS | hosted 偶发/时序，不计为确定性回归 |
+| `navigation` | pass | R1 与 R2 均 FAIL，但等待点不同（改选/清会话 vs 切换到分支按钮） | 需在最新主线隔离复现；可能真实 UX 回归或 hosted 时序，非 t28 owner 代码直接范围 |
+| `npm-test` 总计 | 70/79（9 个原 workflow） | 两轮 79/80（仅新 owner 回归） | 主修复有效；仍非 full 绿 |
+| `entry-browser` | 20/23 | R1 20/23、R2 22/23 | 仍非 23/23，不能关闭 native full |
+
+归因建议（交 captain 与后续测试/实现 owner）：
+
+1. **t28 owner 主方案判定成功**：不应回退为普通 Node 写；真实 iCode 校验保持原样。`workflow.test.js` 9/9 与三组真实 Web workflow 场景两轮全过是最直接证据。
+2. **新增回归测试需要单独修正**：`tests/workflow-owner.test.js` 的夹具调用与生产测试同样的 helper，但其根目录直接用 `mkdtempSync(join(tmpdir(), 'dsh-icode-owner-'))`；生产夹具用 `realpathSync.native(tmpdir())`。本轮错误是 iCode 自身 `atomic_write_owner_only_bytes` 在 `_windows_secure_open` 比对 `GetFinalPathNameByHandleW` 的 `final_path` 与 `ntpath.abspath(path)` 不相等。可优先让测试 owner 比较两种路径产生/规范化的差异并在测试夹具中修正，或选用真实 fixture 同款已证可用路径；不得改为绕过 owner 校验或把失败断言吞掉。修正后仍须真实 hosted 日志确认。
+3. **navigation**：需在包含 t31/t32 的最新最终 HEAD 上复跑并经实现/QA 判断。若只是 hosted 6.3s/25s 超时过紧，应修测试等待/时序而不降低核心行为断言；若最新代码已引入真实按钮/弹窗状态回归，则由实现 owner 修产品。不能把 R2 的 22/23 写成 23/23 或 native full。
+4. **Round5 最终证据必须绑定最终 HEAD**：本文件 §9 只证明 `904ae3e2` 的实际结果。最终 HEAD（captain 通知含 t32 的精确 SHA）必须重新 `workflow_dispatch native=true native_runner=hosted`；只有该 run 的 native job `success`、`verify full` exit 0、`failed 0 skipped/blocked 0`、npm 全通过（80 或后续总数）、browser 23/23、TUI/Desktop PASS，且四 offline success/full 日志齐全，才可关闭 BASE-03/BASE-04 并写入新章节作为现行结论。
+
+t29 证据对象：R1 run `53015925353` / native job `164156982460`；R2 run `53019108684` / native job `164167609079`。两 run 均 `completed/failure`，无 native full 成功证据；未将本次部分改善或历史 run 复用为最终成功。

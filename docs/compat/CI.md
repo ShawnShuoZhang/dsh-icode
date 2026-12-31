@@ -1,8 +1,29 @@
 # CI 与离线验证底座（CI）
 
-本文说明 2026-12-31 在 `dsh-icode` fork 上新增的验证入口、GitHub Actions 离线矩阵、真实原生入口的受控运行方式，以及本机基线实测结果。除本文列出的新文件外，本任务没有修改业务源码、既有测试、`package.json` 或 `package-lock.json`、`cordis.patch.yml`。
+本文最初于 2026-12-31 记录 `dsh-icode` fork 上新增的验证入口、GitHub Actions 离线矩阵、真实原生入口的受控运行方式，以及本机初始基线实测结果。2027-01-01 起 t26（托管原生路径）、t28（托管 Windows workflow owner 修复）与 t29（在 t28 提交上的真实重跑）已推进状态；**现行口径以 §0 和 `docs/compat/NATIVE-CI-EVIDENCE.md` 为准**，§3–§12 中标注“初始/历史”的本机早期记录只用于追溯，不再代表当前远端或当前 full 结果。
 
-版本口径以用户要求的当前最新版为准：Captain 在运行中的宿主通过 `cordis_inspect` 的 `Runtime.getVersion` 实测 **DSH 0.4.0-rc.2**；本机实际安装的原生 **iCode-TUI 为 0.43.0**。本文测试分层与失败记录均针对这两个最新运行版本，不把旧版 DSH 0.3.0-rc.1 或旧参考验收的 iCode 0.42.0 当作最终基线。仓库 `scripts/dsh.js` 自带的 CLI 目标常量/错误文案仍写 `0.4.0-rc.1`（不在本任务修改范围），这是当前 CLI 定位缺口的一部分，不能据此把实际运行 DSH 误写为 0.4.0-rc.1。
+版本口径：运行中宿主实测 **DSH 0.4.0-rc.2**，真实 **iCode-TUI 0.43.0**（Python 3.14）。初始记录时 `scripts/dsh.js` 仍硬编码旧的 CLI 期望 `0.4.0-rc.1`；后续已改为从 `package.json engines.dsh` 派生支持范围并接受 `0.4.0-rc.2`，现行以代码与真实托管日志为准。本文不把旧版 DSH 0.3.0-rc.1 或旧参考 iCode 0.42.0 当作最终基线。
+
+## 0. 现行状态（优先阅读；历史章节不得覆盖本节）
+
+### 0.1 现行 CI 形态与远端 offline 事实
+
+- `.github/workflows/ci.yml` 的 `offline` 矩阵仍为 `ubuntu-latest`/`windows-latest` × Node `24.22.3`/`26.13.1`，执行 `npm ci --ignore-scripts --no-audit --no-fund` 与 `node scripts/ci/verify.mjs --suite offline --require-supported-node`；权限仅 `contents: read`，checkout `persist-credentials: false`，无 secrets/GITHUB_TOKEN。
+- 远端 offline 已实际执行并保持绿色：例如 t26 的 push run `53002971022`、`53007431764`，手动 run `53002992041`、`53007443281`，以及后续 push run `53008976949` 均 offline 4/4 `success`。t29 在 `904ae3e2` 的两次手动 run `53015925353`、`53019108684` 的 offline 四 job 也全部 `success`。这些是服务端事实，不再声称“远端只是配置/未触发”。
+- 手动 `workflow_dispatch` 保留布尔输入 `native`（默认 false），另新增 `native_runner` choice（默认 `hosted`，可选 `self-hosted`）。`native-windows` 仅在 `native=true` 时运行：默认在临时 GitHub 托管 `windows-latest`，显式 `self-hosted` 时才用原 `[self-hosted, windows, icode-native]` 标签数组。仓库未注册任何自托管 runner；非手动 push/PR 的 native job 按设计 skipped，skipped 从不计通过。
+- 托管 native 路径：`actions/setup-python@v5` 固定 Python `3.14.9 x64`，运行 `scripts/ci/prepare-native-hosted.ps1`，再原样运行 `node scripts/ci/verify.mjs --suite full --require-supported-node`。准备脚本仅允许 `GITHUB_ACTIONS=true && RUNNER_ENVIRONMENT=github-hosted` 实际执行，`-DryRun` 只打印 pins；在 runner 临时目录/官方默认程序目录安装并核验真实 iCode-TUI `0.43.0`（`icode --version=0.43.0`）、`@deepseek-ai/dsh@0.4.0-rc.2`、`pnpm@11.28.5`、`node-pty@1.2.0-beta.15`、`@xterm/headless@6.0.0`、`@xterm/addon-serialize@0.14.0`、`playwright-core@1.66.1`、系统 Chrome `159.0.8154.59`，以及官方签名 DSH Desktop `0.4.0-rc.2` 安装包（SHA-512 校验、Authenticode Valid、`/S` 静默安装、安装后 exe FileVersion 核对）。并把 `DSH_ICODE_PYTHON`、`DSH_CLI`、`PLAYWRIGHT_MODULE`、`CHROME_PATH`、`DSH_DESKTOP_EXE` 导出到 `GITHUB_ENV`，把 icode/pnpm shim 目录导出到 `GITHUB_PATH`。
+
+### 0.2 最新 t29 托管 full 实测（尚未关闭）
+
+- t28 修复提交 `904ae3e2c1a5a6c22f369f6bca1ff61b70c6328a`（父 `34ab697e`）推送后，t29 在该精确 SHA 上真实手动派发两次：
+  - R1 [run `53015925353`](https://github.com/ShawnShuoZhang/dsh-icode/actions/runs/53015925353) / native job `164156982460` runner `GitHub Actions 1000000922`：prepare success 154s，verify full failure 1033s。
+  - R2 [run `53019108684`](https://github.com/ShawnShuoZhang/dsh-icode/actions/runs/53019108684) / native job `164167609079` runner `GitHub Actions 1000000930`：同 SHA 独立确认，prepare success 106s，verify full failure 768s。
+- 两次 run/native job 结论均 `failure`；每次 offline 4/4 `success`。每次 `verify full` 摘要均为 `passed 11, failed 2, warnings 0, skipped/blocked 0`，`Result: FAIL`，exit 1；无环境缺失型 SKIP。真实 `npm-test` 为 `tests 80, pass 79, fail 1, skipped 0`；`entry-tui` PASS；`entry-desktop` PASS（含 PTY，`DSH Desktop 0.4.0-rc.2`）；`entry-browser` R1 `20/23`、R2 `22/23`。
+- **t28 主修复已生效**：原 `tests/workflow.test.js` 9 项在 t29 两轮全过；原失败的 Web `extended`、`review`、`handoff` 在 t29 两轮全 PASS。真实托管日志不再出现旧通用 workflow 错误主导的 9+3 失败。
+- **残余 1（确定性测试夹具）**：`tests/workflow-owner.test.js:19` 是两轮 npm 唯一失败；在 `writeOwnedWorkflow` 调真实 iCode `atomic_write_owner_only_bytes` 写 `dsh-icode-owner-*\sample\.chrys\workflows\flow-demo.py` 时抛 `SecureFileError: Secure Windows file resolved outside its validated parents.`（原生 `files.py:1176` 的 final path 比对），未进入断言。需要测试 owner 修新增回归夹具，不应绕过或放宽 iCode owner 校验。
+- **残余 2（浏览器）**：`navigation` 两轮均 FAIL，但 R1 是等待 `change selection` 超时（`tests/web-navigation.js:144`，真实页面仍有清除会话/等待任务完成提示），R2 是等待 iCode“切换到分支”按钮点击超时（`:58`）；`installed`、`support` 仅 R1 失败、R2 通过，属 hosted 偶发/时序。`navigation` 在旧 `76d78ea` 曾 PASS，之后主线还合入了 t28 之外的 `src/` 修改，需在最新最终 HEAD 上由实现/QA 判别真实回归或托管时序，不能归咎于 owner 修复。
+- **结论**：`904ae3e2` 不是 Round5 最终 HEAD；t29 结果仅作 `904ae3e2` 的阶段证据。BASE-03/BASE-04 **仍未关闭**。最终 HEAD（含 t31/t32）必须以精确 `head_sha` 重新 hosted native；只有 job `success`、full exit0、failed0/skipped0、npm 全通过、browser 23/23、TUI/Desktop PASS 且 offline4/4 绿，才可在 `docs/compat/NATIVE-CI-EVIDENCE.md` 新增现行成功章节。完整日志事实、失败原文与归因表见该证据文档 §0、§9。
+- 约束：不因求绿降低 `verify.mjs` 门禁、删改断言或 mock iCode；不把部分通过/历史旧 SHA run 冒充最终成功；本轮未创建 Release/tag/自托管 runner，未输出凭据。
 
 ## 1. 文件与入口
 
@@ -10,7 +31,10 @@
 | --- | --- |
 | `scripts/ci/verify.mjs` | 唯一验证入口；实现 `--suite offline`、`--suite full`、分项状态、退出码和失败注入。 |
 | `tests/ci/verify.test.js` | 辅助测试（9 项）：参数/退出码、Node 引擎边界、manifest 漂移、静态发现、语法失败、tar/SHA-256 篡改、摘要解析。不会被现有 `npm test` 的 `tests/*.test.js` glob 收集，也不递归调用离线套件。 |
-| `.github/workflows/ci.yml` | 托管 runner 的离线矩阵，以及仅手动触发的自托管 Windows 原生验收 job。 |
+| `.github/workflows/ci.yml` | 托管 runner 的离线矩阵，以及仅手动触发的 Windows 原生验收 job；默认托管 `windows-latest`，可显式选原可信自托管入口。 |
+| `scripts/ci/prepare-native-hosted.ps1` | 仅在 GitHub-hosted 执行的固定版本真实原生依赖准备脚本（t26 新增，现行见 §0）。 |
+| `docs/compat/NATIVE-CI-EVIDENCE.md` | t26/t29 真实托管 native run 服务端证据、历史保留、残余与决策（现行权威证据）。 |
+| `docs/compat/HOSTED-WORKFLOW-FIX.md` | t28 对托管 elevated Windows 工作流 owner 校验失败的根因、夹具修复与本地验证。 |
 | `docs/compat/CI.md` | 本文。 |
 
 后续实现任务统一调用：
@@ -53,7 +77,7 @@ node scripts/ci/verify.mjs --suite offline|full [选项]
 
 输出先逐项 `[PASS|FAIL|WARN|SKIP] id (ms): detail`，再在 `Summary (<suite>)` 重列每项及计数 `passed / failed / warnings / skipped-blocked`，最后 `Result: PASS|FAIL`。full 的 `npm test` 与已具备前置条件的原生入口输出实时透传。
 
-## 3. 离线套件边界（`--suite offline`）
+## 3. 离线套件边界（`--suite offline`）（机制现行；表中数字为 2026-12-31 初始本机基线）
 
 离线套件是刻意最小化后**可稳定通过**的集合，不等于产品全能力通过。它不调用 `findCli()`、`pythonPath()`、`findDesktop()` 或 Playwright 来运行产品，也不读取用户 profile。
 
@@ -71,7 +95,7 @@ node scripts/ci/verify.mjs --suite offline|full [选项]
 
 离线套件不运行 `npm test` 全量、不启动真实 iCode Python、不启动 DSH CLI/Web/Desktop、不运行 TUI 或浏览器，因此**离线通过不代表任何原生集成、Desktop 或浏览器场景已通过**。它也不下载网络内容；`npm ci` 的依赖下载属于调用前准备，打包只读本地 npm 缓存/工作区并写被忽略的 `dist/`，测试只使用系统临时目录。`--suite offline` 在当前机器每次输出相同分项；两次打包得到的摘要清单一致。
 
-## 4. 完整套件边界（`--suite full`）
+## 4. 完整套件边界（`--suite full`）（机制现行；下述红色为初始本地基线，不是最新远端结果）
 
 full 先执行上述 9 个离线检查，然后打印原生环境诊断并执行：
 
@@ -82,13 +106,13 @@ full 先执行上述 9 个离线检查，然后打印原生环境诊断并执行
 | `entry-browser` | 检查 Playwright、`findCli()` 可用 DSH CLI、已安装 iCode Python；全部具备才执行原 `npm run test:browser`（23 组串行），退出 0 才 `PASS`。 | 任一缺失即 `SKIP` 并列出缺失项，整体非零。 |
 | `entry-desktop` | 检查 Windows、Playwright（Electron）、`findDesktop()` 找到已安装 DSH Desktop、已安装 iCode Python；全部具备才执行原 `npm run test:desktop`。 | 任一缺失即 `SKIP` 并列出缺失项，整体非零。 |
 
-full 只报告，不把环境缺失或 `npm test` 失败伪装成成功。当前机器实际执行 `node scripts/ci/verify.mjs --suite full`：退出 **1**；离线 9 项中 `node-policy WARN`、其余 8 项 `PASS`；`npm-test FAIL`（`tests 71, pass 58, fail 13, skipped 0`，本次 Node 报告 `duration_ms 342665.5642`，约 5 分 43 秒）；`entry-tui PASS`（真实 TUI，36.1 秒）；`entry-browser SKIP`（缺 Playwright 与可解析 DSH CLI）；`entry-desktop SKIP`（缺 Playwright）。完整 Summary 为 `passed 9, failed 1, warnings 1, skipped/blocked 2`、`Result: FAIL`。本次 full 的 13 个失败名与首轮基线完全相同。当前 full 是**红/RED**（见第 7、8 节），这是如实结果；CI 默认离线矩阵不调用 full。需要真实原生环境的受控运行见第 8 节。
+full 只报告，不把环境缺失或 `npm test` 失败伪装成成功。**2026-12-31 初始本机基线**执行 `node scripts/ci/verify.mjs --suite full` 当时退出 1：离线 9 项中 `node-policy WARN`、其余 8 项 PASS；`npm-test FAIL`（`tests 71, pass 58, fail 13, skipped 0`）；`entry-tui PASS`；`entry-browser SKIP`（缺 Playwright 与可解析 DSH CLI）；`entry-desktop SKIP`（缺 Playwright）；Summary `passed 9, failed 1, warnings 1, skipped/blocked 2`。这是历史初始红色基线，其中多数环境/产品缺口已由后续任务关闭，**不得当作现行结果**。现行结果见 §0 与 `docs/compat/NATIVE-CI-EVIDENCE.md`：本机后续受支持 Node full 已多次 13/13 PASS；托管 `904ae3e2` 最新 t29 仍 `passed 11, failed 2, warnings 0, skipped/blocked 0`、`Result: FAIL`。CI 默认离线矩阵仍不调用 full。
 
 ## 5. Node 版本政策与实测证据
 
 `package.json engines.node` 为 `^24.22.3 || >=26.13.1`。因此 Node 24 线最低 24.22.3，Node 26 线最低 26.13.1；低于任一线最低补丁的 Node 24.12.0 不在声明支持范围。`verify` 内置的小型范围求值只支持 engines 使用的比较符（`||`、`^`、`~`、`>=`、`>`、`<=`、`<`、`=`），不联网、不依赖 semver 包；不支持表达式会显式失败。
 
-CI 矩阵固定 `ubuntu-latest`、`windows-latest` 与 Node `24.22.3`、`26.13.1`（四个组合），并传 `--require-supported-node`，用 `actions/setup-node@v4` 的 `check-latest: false` 与 `actions/setup-python@v5`（3.12）提供可复现运行时。**这些远端 job 尚未在 GitHub 上实际执行，不能声称远端 CI 已通过。**
+CI 矩阵固定 `ubuntu-latest`、`windows-latest` 与 Node `24.22.3`、`26.13.1`（四个组合），并传 `--require-supported-node`，用 `actions/setup-node@v4` 的 `check-latest: false` 与 `actions/setup-python@v5`（3.12）提供可复现运行时。**这些远端 job 已在 GitHub 上实际执行并持续通过**：见 §0.1 的 push/手动 run 列表与 `docs/compat/NATIVE-CI-EVIDENCE.md`；§5 表格下半部分是本机 2026-12-31 初始测量，仅作当时运行时对照。现行托管 native 固定使用 Node 24.22.3 + Python 3.14.9（供真实 iCode），不复用早期 3.12 计划口径。
 
 本地实际运行（Windows x64，同一次 2026-12-31 验证）：
 
@@ -107,7 +131,7 @@ CI 矩阵固定 `ubuntu-latest`、`windows-latest` 与 Node `24.22.3`、`26.13.1
 
 另：Node 24.12.0 上 `node --check path.js` 对未闭合表达式实测会静默退出 0，而 stdin 模块检查正确报错；因此 `static-js` 使用 `--check --input-type=module` 经 stdin 解析，不依赖该有缺陷的文件参数路径。这也是不把“命令退出 0”当作语法正确证据的一个实例。
 
-## 6. 现有 71 项与入口的依赖分层（实测）
+## 6. 初始 71 项与入口的依赖分层（2026-12-31 历史实测；当前测试总数已变化）
 
 本机实测环境（2026-12-31，Asia/Shanghai）：
 
@@ -143,9 +167,9 @@ CI 矩阵固定 `ubuntu-latest`、`windows-latest` 与 Node `24.22.3`、`26.13.1
 
 这些 native 测试并不需要真实外部模型凭据：`tests/fixture.js` + `tests/fixture-model.js` 启动仅监听 `127.0.0.1` 的回环 OpenAI 兼容模型，使用临时 iCode 配置中的本地占位 key，并使用临时 `APPDATA`/`HOME`/`DSH_HOME`/`CHRYS_SESSION_ROOT_DIR` 等；测试需要的是真实安装的 iCode Python（当前 v0.43.0）及可选的真实 DSH/Desktop/Playwright。没有发现测试要求真实 API token、密码或远程 MCP 服务。
 
-## 7. 当前已知环境失败（未掩盖、未修复）
+## 7. 初始已知环境失败（2026-12-31 历史基线；后续已修复，不再是现行失败清单）
 
-以下 13 项来自基线 `npm test` 的真实输出；本任务不改业务源码或既有测试断言，因此保留为已知 native 失败。`node scripts/ci/verify.mjs --suite full` 会原样重跑并实时输出这些失败，不用离线结果替代它们。
+以下 13 项来自 2026-12-31 初始基线 `npm test` 的真实输出，保留为历史证据；它们不是现行已知失败清单。后续实现/测试与 t28 已修复其中 DSH CLI/PTY 解析、iCode API 适配与真实行为断言等缺口；当前测试总数也从71增长。`verify --suite full` 从不跳过或伪造这些检查；最新托管结果与残余以 §0 和 `docs/compat/NATIVE-CI-EVIDENCE.md` §0/§9 为准。
 
 ### A. 缺少可解析的 DSH CLI/PTY 环境（3 项，`FAIL`）
 
@@ -181,7 +205,7 @@ CI 矩阵固定 `ubuntu-latest`、`windows-latest` 与 Node `24.22.3`、`26.13.1
 
 这些是真实后端事件/子 Agent 行为与测试期望不一致，或等待条件超时；在当前 iCode 0.43.0 基线实测失败，需要后续兼容性任务定位并修复。离线套件不包含这些用例，故离线通过不能覆盖它们。
 
-## 8. 其他原生入口与受控运行方式
+## 8. 其他原生入口与初始受控运行方式（下表为 2026-12-31 本机历史；现行托管入口见 §0）
 
 入口均不属于 `npm test` 的 71 项，依赖真实程序，不能用离线矩阵替代：
 
@@ -191,21 +215,25 @@ CI 矩阵固定 `ubuntu-latest`、`windows-latest` 与 Node `24.22.3`、`26.13.1
 | `npm run test:browser -- standard` → `node tests/run-web.js standard`，再 spawn `tests/web.js` | **实际退出 1**，`Error: Cannot find module 'playwright'`（从 `tests/web.js`），`Browser suites passed 0/1`。尚未进入任何浏览器步骤。 | 需要 Playwright 模块（`PLAYWRIGHT_MODULE` 可指定）、Chromium/Chrome（或 `CHROME_PATH`）、`findCli()` 可用且兼容的 DSH、真实 iCode、Git（README 说明）。`npm run test:browser` 全量串行 23 组；`npm run test:web` 是直接 `tests/web.js` 的 standard 入口，同样先 require Playwright（本任务未单独运行 `test:web` 命令）。 |
 | `npm run test:desktop` → `node tests/desktop.js` | **实际退出 1**，`Error: Cannot find module 'playwright'` 从 `tests/desktop.js`，在任何 Electron 启动前失败。`findDesktop()` 已找到已安装 Desktop，但桌面验收本身未执行，不能声称通过。 | 仅 Windows；需要 Playwright 的 Electron 支持、真实已安装 DSH Desktop（签名应用，本机 `findDesktop()` 找到其 exe 与随附 wrapper）、真实 iCode Python、回环模型。测试会使用独立 `--user-data-dir`、临时 `DSH_HOME`/native iCode 目录，并检查注册表协议未被意外改变；不会用离线 mock 冒充。 |
 
-**受控原生 job**：`.github/workflows/ci.yml` 的 `native-windows` 只在 GitHub 手动 `workflow_dispatch` 且输入 `native: true` 时运行，使用专用可信自托管 runner 标签 `[self-hosted, windows, icode-native]`，执行 `npm ci --ignore-scripts --no-audit --no-fund` 与 `node scripts/ci/verify.mjs --suite full --require-supported-node`。该 runner 需预先具备：已安装可用的 iCode Python（uv 的 `icode-tui` 或 `DSH_ICODE_PYTHON`），与源码/测试兼容的真实 iCode 版本；可解析的真实 npm DSH CLI（`findCli()` 或 `DSH_CLI`）；已安装的真实 DSH Desktop；支持 Electron 的 Playwright（`PLAYWRIGHT_MODULE`）与浏览器验收所需 Chromium、Git；Windows 终端所需 node-pty/xterm 随 CLI 可用。自托管 runner 不在本仓库配置，未提供时手动触发该 job 会等待/无法执行，绝不是通过；push/PR/默认 dispatch 会跳过它，跳过也不代表原生验收通过。不要把不可信 PR 代码路由到私有 runner；仅由可写成员手动触发，必要时用受保护 Environment 进一步审批。full 在当前基线本就会因第 7 节真实失败而非零，待后续实现关闭差距后才可能全绿。
+**现行受控原生 job（t26 起的实际形态，已在 hosted 实跑）**：`.github/workflows/ci.yml` 的 `native-windows` 只在 GitHub 手动 `workflow_dispatch` 且输入 `native: true` 时运行，并执行 `node scripts/ci/verify.mjs --suite full --require-supported-node`。
 
-## 9. GitHub Actions 工作流
+- 默认 `native_runner=hosted`：在一次性 GitHub 托管 `windows-latest` 运行；checkout（`persist-credentials:false`）、`actions/setup-node@v4` 固定 Node 24.22.3、`actions/setup-python@v5` 固定 Python 3.14.9 x64、`npm ci --ignore-scripts --no-audit --no-fund`、`pwsh -NoProfile -File scripts/ci/prepare-native-hosted.ps1`，然后 full verify。准备脚本要求 `GITHUB_ACTIONS=true` 且 `RUNNER_ENVIRONMENT=github-hosted`，否则拒绝；它只在 runner 临时目录/官方默认安装位置准备真实 iCode、DSH CLI/PTY、pnpm、Playwright、Chrome 与官方签名 DSH Desktop，并做版本/哈希/签名/安装后版本核验，随后把非秘密工具路径写入 `GITHUB_ENV`/`GITHUB_PATH`。实际版本、两轮历史与 t29 最新日志见 `docs/compat/NATIVE-CI-EVIDENCE.md`。
+- 显式 `native_runner=self-hosted`：保留原手动自托管入口，`runs-on` 返回 `[self-hosted, windows, icode-native]`。该专用可信 runner 不在本仓库配置，当前仓库注册 runner 数为 0；需预先具备真实 iCode Python、兼容 DSH CLI（含 node-pty/xterm）、真实 DSH Desktop、支持 Electron 的 Playwright 与 Chromium、Git。未提供时该入口无法执行，绝不是通过；不要把不可信 PR 代码路由到私有 runner，仅由可写成员手动触发，必要时用受保护 Environment。
+- push、PR、默认 dispatch（`native` 非 true）均跳过 native；skipped 不代表原生通过。只有手动 hosted/可信自托管真实运行的 job 结论才算证据；t29 在 `904ae3e2` 的两次 hosted run 仍为 `failure`（见 §0），因此不得把历史/托管部分结果当成现行 full 全绿。
+
+## 9. GitHub Actions 工作流（现行结构与服务端实测）
 
 `.github/workflows/ci.yml`：
 
-- 触发：push 到 `main`、`pull_request`、手动 `workflow_dispatch`（可选布尔 `native`，默认 false）。权限仅 `contents: read`，checkout `persist-credentials: false`。无秘密引用、无令牌、无私人机器路径、无用户 profile、无缓存注入。
+- 触发：push 到 `main`、`pull_request`、手动 `workflow_dispatch`（布尔 `native` 默认 false；choice `native_runner` 默认 `hosted`，可选 `self-hosted`）。权限仅 `contents: read`，checkout `persist-credentials: false`。无秘密引用、无令牌、无私人机器路径、无用户 profile、无缓存注入。
 - `offline` job：`fail-fast: false`，矩阵 `{ubuntu-latest, windows-latest} × {24.22.3, 26.13.1}`；依次 checkout、setup-node（精确版本、不自动追 latest）、setup-python 3.12、`npm ci --ignore-scripts --no-audit --no-fund`、`node scripts/ci/verify.mjs --suite offline --require-supported-node`。verify 离线内部执行两次 `npm run --silent package` 并核对摘要与归档，因此每个矩阵 job 都包含可重复打包/产物校验。超时 20 分钟。
-- `native-windows` job：条件 `github.event_name == 'workflow_dispatch' && inputs.native == true`，标签 `self-hosted/windows/icode-native`，Node 24.22.3，同样 `npm ci ...`，再 `node scripts/ci/verify.mjs --suite full --require-supported-node`。这是明确的受控原生 job，不做 GitHub 托管 runner 上的假原生通过。
+- `native-windows` job：条件 `github.event_name == 'workflow_dispatch' && inputs.native == true`，`runs-on` 由 `native_runner` 决定（默认单标签 `windows-latest`；`self-hosted` 时 `fromJSON` 返回原三标签数组），Node 24.22.3，`npm ci ...`。hosted 路径额外 setup Python 3.14.9 与 `scripts/ci/prepare-native-hosted.ps1` 准备，再 `node scripts/ci/verify.mjs --suite full --require-supported-node`；自托管路径不跑下载准备步骤。它不再只存在于配置：t26 两 run 与 t29 两 run 都在真实 GitHub 托管 runner 上执行并产出日志；因为使用真实固定版本软件与未放宽的 full 门禁，不把部分通过或 hosted 假通过当成功。
 
-**已做的 YAML 校验**：用临时安装的 `yaml@2.8.1`（仓库外）以 `parseDocument(..., {strict: true, uniqueKeys: true})` 解析并 `toJS()`，无 errors；结构断言包括：顶层含 `name/on/permissions/concurrency/jobs`，`on` 为 push/pull_request/workflow_dispatch，离线矩阵含两个 OS 与两个受支持精确版本，步骤命令精确包含 `npm ci --ignore-scripts --no-audit --no-fund` 与 `node scripts/ci/verify.mjs --suite offline --require-supported-node`，native job 条件与标签如设计，全文无 `secrets.`/`GITHUB_TOKEN` 引用。**仅本地解析与静态结构校验；未向 GitHub 推送该 workflow，未实际触发远端 Actions，因此不声称任何远端 CI 结果。**
+**YAML 校验与现状**：t26 改 workflow 后用临时 `yaml@2.8.1`（仓库外）`parseDocument(..., {strict:true, uniqueKeys:true})` + `toJS()` 解析无 errors；结构断言含权限/事件/离线矩阵/两步骤命令、hosted 与 self-hosted 条件、无 `secrets.`/`GITHUB_TOKEN`。该 workflow 已实际推送到 GitHub `main` 并触发；t26/t29 的 run URL、job ID、步骤结论见 `docs/compat/NATIVE-CI-EVIDENCE.md`。本地解析只证明语法/结构，不替代服务端日志。
 
 ## 10. 复现的打包与产物观测
 
-在最终文件集（含 `scripts/ci/verify.mjs`、`tests/ci/verify.test.js`、本文）上，离线 verify 的 `package-build` → `package-artifacts` → `package-reproducible` 在同一工作区快照连续构建两次，`dist/dsh-icode-0.3.0.sha256` 两次逐字节相同，sha256 清单与 zip/tgz 实际摘要匹配，tar 成员全部安全且核心文件存在。最终实测两次均报告 package.py `Verified 199 ZIP entries`、tgz `198` 个安全且包含核心文件的成员；摘要值以每次 `dist/dsh-icode-0.3.0.sha256` 和 verify 输出为准，不在会随打包变化的本文里写死。加入文档或实现会自然增加打包条目数，因此不要固定条目数；harness 不硬编码总数。
+离线 verify 的 `package-build` → `package-artifacts` → `package-reproducible` 在同一工作区快照连续构建两次，`dist/dsh-icode-0.3.0.sha256` 两次逐字节相同，sha256 清单与 zip/tgz 实际摘要匹配，tar 成员全部安全且核心文件存在。摘要值以每次 `dist/dsh-icode-0.3.0.sha256` 和 verify 输出为准，不在会随打包变化的本文里写死。**初始 2026-12-31 基线**当时报告 `Verified 199 ZIP entries`、tgz `198` 个成员；随任务新增脚本、测试、文档与报告，条目数自然增长，**现行 t29（`904ae3e2`）两轮托管实测为 `package-build/reproducible` 各验证 236 个 ZIP 条目、`package-artifacts` 235 个 tgz 成员**。harness 只核对必需成员、安全规则与摘要绑定，不硬编码总数。
 
 基线改动前（仅上游 + 既有文档）`npm run package` 报告 195 个 ZIP 条目、194 个 tgz 成员；加入本任务脚本、自测、审计文档和本文后条目数按实际文件增加，harness 只核对必需成员、安全规则与摘要绑定，不硬编码总数。
 
@@ -223,13 +251,13 @@ CI 矩阵固定 `ubuntu-latest`、`windows-latest` 与 Node `24.22.3`、`26.13.1
 | `package-artifacts` / `package-reproducible` 失败 | 不要使用旧 `dist/` 结果；确认两次 `npm run --silent package` 都退出 0 且输出 `Verified N ZIP entries`，检查摘要清单两行与实际字节、tar 成员安全规则。并行修改工作区会导致两次快照不同，应在稳定快照重跑。 |
 | `tests-ci` 失败 | 读具体分项；自测含临时 tar/SHA 篡改与非法 CLI 调用，不依赖网络/iCode。若改动验证器参数或输出格式，同步更新自测和本文。 |
 | 输出 `injected failure via --inject-failure=...` 且退出 1 | 预期诊断结果，证明故障非零传播；查看 `underlying` 可知被注入项本身当时是否通过。正常验证不要带该参数。 |
-| full 退出 1，`npm-test FAIL` | 读实时 `npm test` 输出与 Summary；当前 13 项已知失败见第 7 节。本任务不改断言、不把 fail 记 skip；由后续产品/兼容修复关闭。 |
-| full 退出 1，`entry-browser`/`entry-desktop SKIP` | 报告环境缺失：先补 Playwright（可设 `PLAYWRIGHT_MODULE`）、受支持且可解析的 DSH CLI、Desktop、iCode、Chromium；或只在专用 runner 走 `native-windows`。`SKIP` 是未运行，不计通过；full 整体非零是诚实结果。 |
-| 远端 Actions 失败/未运行 | 远端尚未验证；先在本地按矩阵版本用 `--require-supported-node` 复跑离线，再检查 Actions setup-node/setup-python 日志。不要用本机 24.12 的结果推断某个远端矩阵已绿。 |
-| native 失败指向 iCode 导入/参数错误 | 先记录当前 iCode 版本（本机 0.43.0）与错误堆栈；这是真实 API 漂移，不应通过 mock 后端或跳过测试宣称通过。 |
+| full 退出 1，`npm-test FAIL` | 读实时 `npm test` 输出与 Summary；§7 的13项是 2026-12-31 初始历史清单，不是现行清单。现行最新托管 t29 在 `904ae3e2` 仅 `tests/workflow-owner.test.js` 1 项夹具失败（`tests 80, pass 79, fail 1`），详见证据文档 §9。不要改断言/把 fail 记 skip；由测试 owner 修正夹具后重新 hosted 验证。 |
+| full 退出 1，`entry-browser`/`entry-desktop SKIP` | 报告环境缺失：先补 Playwright（可设 `PLAYWRIGHT_MODULE`）、受支持且可解析的 DSH CLI、Desktop、iCode、Chromium。托管手动 `native=(true), native_runner=hosted` 已由准备脚本提供真实依赖，不再缺 Playwright/Desktop/PTY；t29 两轮均无 verify SKIP。`SKIP` 仍是从不计通过的诚实结果。 |
+| 远端 Actions 失败/未运行 | 远端 offline 已验证：先看具体 run/job 与 `docs/compat/NATIVE-CI-EVIDENCE.md`；offline 四矩阵多次 success。托管 native 检查准备步骤日志（版本/哈希/签名）、再用受支持 Node 本地复跑同一最终 SHA，不要用本机 Node24.12 的 WARN 结果替远端断言。 |
+| native 失败指向 iCode workflow 来源校验或 `tests/workflow-owner.test.js` | t28 已将原9个workflow测试+3个浏览器组的 owner 校验问题修复并在 t29 hosted 两轮验证通过；剩余新回归测试的 `Secure Windows file resolved outside its validated parents.` 属夹具临时路径写入校验，见证据 §9.5。保持真实 iCode owner 校验，不得绕过；其它 native 错误仍先记录版本/堆栈，不以 mock 或跳过宣称通过。 |
 
-## 12. 本任务未做/不声称
+## 12. 初始任务未做/不声称（2026-12-31 历史边界；现行已推进，见 §0）
 
 - 未改 `src/`、`backend/`、`scripts/dsh.js`、`scripts/desktop.js`、`scripts/package.py`、`tests/*.test.js`、`package.json`、`cordis.patch.yml`；未修第 7 节任何既有失败。
 - 未安装 Playwright/Chromium，也未把可选验收依赖加入项目依赖或锁文件；Desktop 未实际启动验证，浏览器未进入执行；仅如实记录缺失模块的非零基线。
-- 未推送/触发 GitHub Actions；远端矩阵与自托管 native job 只是已解析校验的配置。未声称远端 CI、Desktop、浏览器通过。离线套件在当前机器与官方 Node 24.22.3、26.13.1 本地实际通过，故障注入与严格引擎失败返回非零。
+- 初始 2026-12-31 任务当时未推送/触发 GitHub Actions，远端与自托管 native job 当时只是已解析配置；后续 t26 已推送 workflow、实际触发 hosted native、安装真实 Desktop/Playwright/Chrome 并得到真实日志，t29 又在 t28 修复提交上重跑。**现行事实见 §0 与 `docs/compat/NATIVE-CI-EVIDENCE.md`**：offline 四矩阵持续绿，托管 native 有真实执行但 `904ae3e2` 仍 failure，未达到 native full，BASE-03/04 未关闭。初始离线套件在官方 Node 24.22.3、26.13.1 本地通过及故障注入/严格引擎非零的历史结论保留；不再声称“未触发远端”或“未运行 Desktop/浏览器”。
