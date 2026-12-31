@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      native:
+        description: Run the trusted self-hosted Windows native acceptance job (requires the icode-native runner)
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    name: Offline (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+        node:
+          - '24.22.3'
+          - '26.13.1'
+    steps:
+      - name: Checkout without persisting credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Use supported Node version
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          check-latest: false
+
+      - name: Use standard Python 3 for static parsing and packaging
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Offline verification (pure tests, CI self-tests, static, two package builds and artifact checks)
+        run: node scripts/ci/verify.mjs --suite offline --require-supported-node
+
+  native-windows:
+    name: Native acceptance (manual, self-hosted Windows only)
+    # This job never runs for pushes, pull requests, or a default dispatch.
+    # A skipped native job is not evidence that native acceptance passed.
+    if: github.event_name == 'workflow_dispatch' && inputs.native == true
+    runs-on:
+      - self-hosted
+      - windows
+      - icode-native
+    timeout-minutes: 240
+    steps:
+      - name: Checkout trusted code on the dedicated runner
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Use supported Node version
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+          check-latest: false
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Full verification against real installed iCode, DSH, Desktop and browser
+        # The dedicated runner must already have the real prerequisites listed
+        # in docs/compat/CI.md (iCode Python, compatible DSH CLI, DSH Desktop,
+        # Playwright/Chromium, with DSH_CLI / DSH_ICODE_PYTHON / PLAYWRIGHT_MODULE
+        # configured when automatic discovery does not find them). Missing
+        # prerequisites or failed native tests make this step non-zero.
+        run: node scripts/ci/verify.mjs --suite full --require-supported-node
