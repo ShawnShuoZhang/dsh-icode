@@ -22,6 +22,7 @@ $Pins = [ordered]@{
   ICodePython           = '3.14.9'
   DshPackage            = '@deepseek-ai/dsh'
   DshVersion            = '0.4.0-rc.2'
+  Pnpm                  = '11.28.5'
   NodePty               = '1.2.0-beta.15'
   XtermHeadless         = '6.0.0'
   XtermAddonSerialize   = '0.14.0'
@@ -89,12 +90,18 @@ $icodeVersion = (& $icodePython -I -c "import importlib.metadata as m; print(m.v
 if ($icodeVersion -ne $Pins.ICodeVersion) { throw "expected iCode-TUI $($Pins.ICodeVersion), got $icodeVersion" }
 $icodePythonVersion = (& $icodePython -I -c "import sys; print(sys.version.split()[0])" | Out-String).Trim()
 Write-Step "iCode verified: distribution=$($Pins.ICodeDistribution) version=$icodeVersion python=$icodePythonVersion interpreter=$icodePython"
+$icodeEntry = Join-Path $icodeVenv 'Scripts\icode.exe'
+if (-not (Test-Path -LiteralPath $icodeEntry)) { throw "iCode console entrypoint missing: $icodeEntry" }
+$icodeCliVersion = (& $icodeEntry --version | Out-String).Trim()
+if ($icodeCliVersion -ne $Pins.ICodeVersion) { throw "expected icode --version $($Pins.ICodeVersion), got $icodeCliVersion" }
+Write-Step "iCode console entrypoint verified: icode --version => $icodeCliVersion exe=$icodeEntry"
 
 # --- Real npm DSH 0.4.0-rc.2 CLI plus terminal stack ------------------------
 $cliPrefix = Join-Path $root 'dsh-cli'
 New-Item -ItemType Directory -Path $cliPrefix -Force | Out-Null
 $npmSpecs = @(
   "$($Pins.DshPackage)@$($Pins.DshVersion)",
+  "pnpm@$($Pins.Pnpm)",
   "node-pty@$($Pins.NodePty)",
   "@xterm/headless@$($Pins.XtermHeadless)",
   "@xterm/addon-serialize@$($Pins.XtermAddonSerialize)"
@@ -108,6 +115,11 @@ if (-not (Test-Path -LiteralPath $cliEntry) -or -not (Test-Path -LiteralPath $cl
 $cliPackage = Get-Content -LiteralPath $cliManifest -Raw -Encoding utf8 | ConvertFrom-Json
 if ($cliPackage.version -ne $Pins.DshVersion) { throw "expected @deepseek-ai/dsh $($Pins.DshVersion), got $($cliPackage.version)" }
 Write-Step "npm DSH verified: $($cliPackage.name)@$($cliPackage.version) entry=$cliEntry"
+$pnpmShim = Join-Path $cliPrefix 'node_modules\.bin\pnpm.cmd'
+if (-not (Test-Path -LiteralPath $pnpmShim)) { throw "pnpm shim missing from the npm DSH tool prefix: $pnpmShim" }
+$pnpmVersion = (& $pnpmShim --version | Out-String).Trim()
+if ($pnpmVersion -ne $Pins.Pnpm) { throw "expected pnpm $($Pins.Pnpm), got $pnpmVersion" }
+Write-Step "pnpm verified: version=$pnpmVersion shim=$pnpmShim"
 
 $terminalProbe = Join-Path $root 'probe-terminal.cjs'
 @'
@@ -202,9 +214,20 @@ $environmentLines = @(
   "DSH_DESKTOP_EXE=$($desktop.exe)",
   "DSH_HOSTED_ICODE_VERSION=$icodeVersion",
   "DSH_HOSTED_DSH_CLI_VERSION=$($cliPackage.version)",
+  "DSH_HOSTED_PNPM_VERSION=$pnpmVersion",
   "DSH_HOSTED_DSH_DESKTOP_VERSION=$desktopFileVersion",
   "DSH_HOSTED_PLAYWRIGHT_CORE_VERSION=$($Pins.PlaywrightCore)",
   "DSH_HOSTED_CHROME_VERSION=$chromeVersion"
 )
 Add-Content -LiteralPath $env:GITHUB_ENV -Value $environmentLines -Encoding utf8
+# The product's own browser suite spawns the installed `icode` console
+# entrypoint, and DSH's npm CLI plugin command resolves pnpm from PATH. Both
+# shims live in runner-temp venv/prefixes, so export their directories only.
+if (-not $env:GITHUB_PATH) { throw 'GITHUB_PATH is required to expose the installed icode and pnpm entrypoints to later steps' }
+$pathAdditions = @(
+  (Join-Path $icodeVenv 'Scripts'),
+  (Join-Path $cliPrefix 'node_modules\.bin')
+)
+Add-Content -LiteralPath $env:GITHUB_PATH -Value $pathAdditions -Encoding utf8
+Write-Step ("PATH additions for later steps: " + ($pathAdditions -join '; '))
 Write-Step 'prepared real native prerequisites on the ephemeral GitHub-hosted runner; exported tool paths to GITHUB_ENV'
