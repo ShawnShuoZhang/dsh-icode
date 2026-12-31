@@ -48,7 +48,7 @@ export async function fileRpc(ctx, worker, method, args, signal) {
 
 // Use the same scoped file service as the file tree. The stock DSH mention
 // provider needs an Agent workingDirectory, which an iCode chat does not own.
-async function fileReferences(ctx,worker,{agentId,query=''},signal){
+export async function fileReferences(ctx,worker,{agentId,query=''},signal){
   const roots=await worker.call('session/roots',{sessionId:agentId})
   const q=query.trimStart().replaceAll('\\','/')
   const absolute=isAbsolute(q)

@@ -12,8 +12,12 @@ function registry(entries=null) {
   const map = entries || new Map([
     ['demo',definition('demo',{host:'independent'})],
     ['spare',definition('spare',{host:'independent'})],
-    ['agent_teams_claim_task',definition('agent_teams_claim_task')],
-    ['agent_teams_update_task',definition('agent_teams_update_task')],
+    ['team_task_create',definition('team_task_create',{host:'independent'})],
+    ['team_task_list',definition('team_task_list',{host:'independent'})],
+    ['team_task_get',definition('team_task_get',{host:'independent'})],
+    ['team_task_update',definition('team_task_update',{host:'independent'})],
+    ['agent_teams_claim_task',definition('agent_teams_claim_task',{host:'independent'})],
+    ['agent_teams_update_task',definition('agent_teams_update_task',{host:'independent'})],
     ['session_search',definition('session_search')],
     ['terminal_open',definition('terminal_open')],
     ['bash',definition('bash',{host:'bound'})],
@@ -51,8 +55,25 @@ test('default catalog uses independent host metadata, never name guesses; state 
   const summary=tools.status().summary
   assert.equal(tools.status().mode,'independent-metadata')
   assert.match(summary,/independent/)
-  const hidden=['agent_teams_claim_task','agent_teams_update_task','session_search','terminal_open','bash','write','cua_run_code','ops_grep','remote_ssh_exec','skill','mystery_plugin_tool']
+  assert.match(summary,/共享\/会话状态族/)
+  const hidden=['team_task_create','team_task_list','team_task_get','team_task_update','agent_teams_claim_task','agent_teams_update_task','session_search','terminal_open','bash','write','cua_run_code','ops_grep','remote_ssh_exec','skill','mystery_plugin_tool']
   for(const name of hidden) assert.ok(!tools.catalog().some(t=>t.name===name),name+' must not leak')
+})
+
+test('real DSH metadata shape: independent team_task_* shared-board tools stay hidden by default, only explicit allow opts them in and deny wins', async () => {
+  const reg=registry()
+  // Real DSH 0.4.0-rc.2 registry survey: team_task_* carry host:'independent'.
+  for(const name of ['team_task_create','team_task_list','team_task_get','team_task_update']) assert.equal(reg.get(name).host,'independent')
+  const tools=new DshTools(reg)
+  assert.deepEqual(tools.catalog().map(t=>t.name),['demo','spare'])
+  await assert.rejects(tools.execute('team_task_create',{},new AbortController().signal),/不可用或未授权/)
+  const opted=new DshTools(reg,{allow:['team_task_create','team_task_list','demo'],deny:['team_task_list']})
+  assert.deepEqual(opted.catalog().map(t=>t.name),['demo','team_task_create'])
+  await assert.rejects(new DshTools(reg,{allow:['team_task_create'],deny:['team_task_create']}).execute('team_task_create',{},new AbortController().signal),/不可用或未授权/)
+  for(const name of ['session_search','agent_teams_claim_task','terminal_open','ops_grep','mcp__notion__load_tools','schedule_create','subagent_fork','create_goal','present','read_image']) {
+    const hidden=new DshTools({get:()=>({name,host:'independent'}),getAll:()=>[{name,host:'independent'}]})
+    assert.deepEqual(hidden.catalog(),[],name+' must stay hidden even if metadata says independent')
+  }
 })
 
 test('explicit allow/deny/disabled/unload/abort enforced; allow is the only way to expose non-independent tools', async () => {

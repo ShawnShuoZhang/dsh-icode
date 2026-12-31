@@ -1,10 +1,36 @@
 import {randomUUID} from 'node:crypto'
 
 // DSH tools may only run outside a DSH Agent when their definition declares an
-// independent host. Names are never used to guess safety: DSH's built-in and
-// third-party stateful tools (agent_teams_*, session_search, terminal_*, bash,
-// write, cua_run_code, ops_*, remote_ssh_*, skill, ...) stay hidden unless the
-// user explicitly opts them in through config.tools.allow.
+// independent host. Names are never used to *grant* safety. Round-3 evidence
+// against real DSH 0.4.0-rc.2 showed that the metadata is not sufficient on its
+// own: the shared Team-board tools (team_task_*) are declared `independent`
+// because they work without an Agent, yet they mutate shared state. Default
+// exposure therefore requires BOTH independent metadata AND that the tool is
+// not in the known DSH shared/session-state families below. Explicit
+// config.tools.allow remains the only way to opt those tools in; deny always
+// wins. Unknown third-party tools that declare `independent` stay eligible.
+const SHARED_STATE_PREFIXES = [
+  'agent_teams_', 'team_task_', 'session_', 'terminal_', 'user_terminal_',
+  'remote_ssh_', 'mover_', 'subagent_', 'job_', 'ops_', 'schedule_', 'mcp__',
+  'skill_',
+]
+// Exact DSH 0.4.0-rc.2 tool names whose state lives in the host, an Agent, a
+// session, a workspace, the UI or an approval flow (observed from the real
+// Tool.listTools surface; see docs/compat/WAVE1-ICODE.md round 3).
+const SHARED_STATE_NAMES = new Set([
+  'enter_worktree', 'exit_worktree', 'list_agents', 'wait_agent',
+  'list_subagent_models', 'subagent_fork', 'read_image', 'ask_user_question',
+  'get_goal', 'create_goal', 'update_goal', 'web_search', 'web_fetch', 'bash',
+  'pwsh', 'write', 'edit', 'apply_patch', 'skill', 'present', 'plugin_manager',
+  'cordis_inspect', 'sidebar_open', 'read_mcp_resource',
+  'list_mcp_resources', 'list_mcp_resource_templates', 'cua_run_code',
+  'render_ui', 'validate_dsh_ui', 'write_visual_file',
+])
+
+function sharedStateTool(name) {
+  return typeof name === 'string' && (SHARED_STATE_NAMES.has(name) || SHARED_STATE_PREFIXES.some(prefix => name.startsWith(prefix)))
+}
+
 export class DshTools {
   constructor(registry, options = {}, attachments, logger) {
     this.registry = registry
@@ -25,7 +51,7 @@ export class DshTools {
   allowed(definition) {
     if (!definition || !this.enabled || this.deny.has(definition.name)) return false
     if (this.allow) return this.allow.has(definition.name)
-    return definition.host === 'independent'
+    return definition.host === 'independent' && !sharedStateTool(definition.name)
   }
 
   status() {
@@ -35,7 +61,7 @@ export class DshTools {
       summary: !this.enabled ? 'DSH 工具桥已关闭（config.tools.enabled=false）'
         : this.problem ? ('DSH 工具桥不可用：' + this.problem + '；iCode 原生功能仍可用')
         : this.allow ? '仅显式 allow 列表可用'
-        : '默认仅暴露定义标记为 independent 的 DSH 工具；其他工具需在 config.tools.allow 显式授权',
+        : '默认仅暴露定义标记为 independent 且不属于已知共享/会话状态族的 DSH 工具（如 team_task_* 默认隐藏）；其他工具需在 config.tools.allow 显式授权',
     }
   }
 

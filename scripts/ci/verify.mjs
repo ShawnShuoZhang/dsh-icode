@@ -27,7 +27,7 @@ export const OFFLINE_CHECK_IDS = [
   'tests-core', 'tests-ci',
 ]
 export const FULL_CHECK_IDS = [...OFFLINE_CHECK_IDS, 'npm-test', 'entry-tui', 'entry-browser', 'entry-desktop']
-export const WAVE1_CHECK_IDS = [...OFFLINE_CHECK_IDS, 'wave1-client-guards', 'wave1-platform-contracts', 'wave1-icode-native']
+export const WAVE1_CHECK_IDS = [...OFFLINE_CHECK_IDS, 'wave1-client-guards', 'wave1-platform-contracts', 'wave1-icode-native', 'wave1-evidence']
 const ALL_CHECK_IDS = [...new Set([...FULL_CHECK_IDS, ...WAVE1_CHECK_IDS])]
 
 const USAGE = `dsh-icode verification
@@ -670,6 +670,8 @@ async function runWave1(ctx) {
     runNodeTests(root, ['tests/compat/wave1-platform.test.js']))
   await runCheck(ctx, 'wave1-icode-native', 'Independent real iCode 0.43 acceptance: diff/rollback/fork, approval modes, API probe', () =>
     runNodeTests(root, ['tests/compat/wave1-icode-native.test.js']))
+  await runCheck(ctx, 'wave1-evidence', 'Round-3 residual evidence: Host HTTP/WS boundaries, file-scope boundaries, real boot shortcuts', () =>
+    runNodeTests(root, ['tests/compat/wave1-evidence.test.js']))
 }
 
 function printSummary(ctx, passed) {
