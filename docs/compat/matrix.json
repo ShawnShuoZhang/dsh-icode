@@ -1957,7 +1957,7 @@
       "targetBehavior": "7 个 stub 流返回与 0.4.0-rc.2 前端兼容的帧，或对不支持的外壳功能显式禁用并提示“请在 DSH 标签使用”；不得以矛盾假数据导致崩溃/误导；clientModules 缺失有降级；真实 iframe 各设置/账号/插件/连接器页可打开。",
       "acceptanceTest": "COMPAT-TRANSPORT-ALLOWLIST-01：真实 iframe 打开设置/账号/插件/连接器/CUA 等外壳页，记录请求与流帧、UI 结果；与 stub 对照，不支持项显示明确提示；模拟缺 clientModules → stub 最小合法 baseline 或禁用对应子功能、插件不崩。",
       "ownerRole": "dsh-specialist",
-      "notes": "端点名存续是正面证据；帧 schema 与前端消费行为未逐字段验证；假 signed-out/空数组可能误导。"
+      "notes": "端点名存续是正面证据；帧 schema 与前端消费行为未逐字段验证；假 signed-out/空数组可能误导。【Round4 后续修订 note（t34 裁决 D4，contract §7 #25）】Round4（HEAD 7cad3c0）曾判 fail（cuaAccess/sessionApps 假 []、productAnalytics/watchPolicy 假 false、account links 空）。t30 修复后：两条不可真实提供的 endpoint 改为显式 `gateway/invocation-unavailable` error 帧 + “请在 DSH 标签使用”，5 条自动消费 item stub 字段 diff=[]、account/watch links 与真实 Host 默认逐值相等，健康 iframe baseline slotDiagnostics0/slotCrashes0/pageErrors=[]；**原 acceptanceTest 不放宽、不删除**，待 QA t33 按原验收独立复验后由 QA/t14 决定状态；本裁决不把 status 改 verified，不宣布通过。残余：两条 error 帧是在 owner WS 协议级与真实 Host error 帧同构验证，未观察到真实前端主动订阅时的展示文案/禁用 UI；account/watch 仅默认 platform origin 的 signed-out 快照。"
     },
     {
       "id": "DSH-INT-20",
@@ -2035,9 +2035,9 @@
       },
       "status": "gap",
       "targetBehavior": "真实最新组合下完整回环可用：iCode 主/子/工作流授权后 dsh_ 工具出现在模型请求；iCode 审批批准后 DSH 工具恰好执行一次，拒绝不执行；结果/错误/图片/文件回传；release 后失效；300s 超时不悬挂 worker；DSH 策略/hook/guard 语义有据；默认不泄漏状态工具。",
-      "acceptanceTest": "COMPAT-TOOLS-BRIDGE-01 + COMPAT-LATEST-COMBO-01：`node --test tests/ownership.test.js tests/workflow.test.js` 的 :104/:209 通过；真实 profile 批准/拒绝/release/超时/附件回传/多定义冲突测试；记录 DSH each-ask/guard/hook 日志与执行次数；IC-CAP-10 与 IC-EXT-05 场景通过。",
+      "acceptanceTest": "COMPAT-TOOLS-BRIDGE-01 + COMPAT-LATEST-COMBO-01（Round4 裁决 D1/D2，见 contract §7 #22/#23 与 ROUND4-DECISIONS.md）：① iCode 桥真实主流程：`tests/ownership.test.js`/`tests/workflow.test.js` 的 :104/:209 及真实 profile 探针通过；iCode 原生审批“允许一次”后 dsh_ 工具经 DSH pipeline 恰好执行一次（body=1、receipt=1），iCode“拒绝”时 Host audit=0/trace=0/receipt=0；pre-execute deny/guard deny→无 body、可读错误；body throw→可读 ToolFailure；附件真实回传/offload 摘要；release 失效/多定义冲突/RegistryUnavailable 有真实或受控夹具证据。② agentless each-ask：真实 DSH Host 0.4.0-rc.2 在 iCode 桥无 Agent 时于 approval.request 前返回 `APPROVAL_UNAVAILABLE`，插件 fail closed、不执行 body、receipt=0，`/tools` 面板、bridge status approval 字段、Host logger 警告与 bridge trace `agentless-ask` 可见；**不要求 iCode 桥达成或伪造 DSH each-ask allowed-once**；allowed-once 仅作为 DSH 自有 Agent 路径正向证据（真实外层审批 UI“允许一次”→body=1/receipt=1；拒绝→`APPROVAL_REJECTED`/body=0）。③ 超时/取消语义：接受 t31 受控短超时与取消实测——DSH 自有 Agent each-ask + 受控测试 answerer `timeout:250`（约259ms 返回 cancelled，`APPROVAL_CANCELLED`，无 guard/wrapper/body、receipt=0）与 iCode 原生审批 `CHRYS_APPROVAL_TIMEOUT_SECONDS=1`（约1s 到期，无 Host audit/trace/receipt、模型收到超时、worker 继续）及 iCode `session/cancel`（Host audit=0、worker 继续）作为超时/取消语义的实际验证；不要求真等满生产 300s；notes 必须诚实写明生产 300s 未端到端实测、凭据为配置/短超时同代码路径、DSH 生产审批 UI 无内建超时且测试 answerer 为受控 fixture。",
       "ownerRole": "dsh-specialist",
-      "notes": "真实 iCode 0.43 工具共享测试当前失败/超时；审批只走 iCode 声明，不展示 DSH 审批 UI；DSH 工具以 Host 权限运行，沙箱边界需明示。"
+      "notes": "P1 Round4 裁决（contract §7 #22/#23；ROUND4-DECISIONS D1/D2）：iCode 桥是 agentless standalone（exec.agent=null），DSH each-ask 在 Host 0.4.0-rc.2 返回 APPROVAL_UNAVAILABLE（在 approval.request 前，不运行 guard/wrapper/body）；iCode 原生审批是桥唯一批准入口，批准后 DSH pre-execute/guard/hook 仍生效、DSH ask 仍 fail closed；allowed-once 仅 DSH 自有 Agent 路径真实可达（t24/t31），不得要求 iCode 桥伪造成功。超时/取消：t31 用真实 Host 受控 answerer `timeout:250`（259ms cancelled）与 iCode 1s 超时/取消验证等待不悬挂、无 body/收据、worker 继续；生产 300s 常量在 backend/tools_bridge.py 保留但未端到端等满；DSH 生产审批 UI/服务无内建超时，测试 answerer 是受控 fixture、不是生产 UI 超时。详细中文指引在 /tools 面板、bridge trace 与 Host 日志，iCode 模型消息仅见 Error: Function failed.（如实记录，不声称模型可见全文）。状态未由本裁决升级，由 QA t33/t14 判定；本裁决不放宽安全/审批门槛。"
     },
     {
       "id": "DSH-INT-25",
@@ -2085,7 +2085,7 @@
       "targetBehavior": "iCode 注册的约 15 类 slot（sidebar.session.action、sidebar.footer.action、main、conversation.view×3、conversation.input.*、conversation.chat.user-actions、conversation.session.header.actions、conversation.session.panel.activity.icon、sidebar.right.pane.tab/title、contextMenu.icon、conversation.input.model.options、conversation.input.overlay、conversation.trajectory.images）在 0.4.0-rc.2 Desktop/Web 真实 iframe 中全部正确渲染，props/store/inject/order/key 正常、无 entry crash；slot 缺失/改名时对应 UI 降级并提示。",
       "acceptanceTest": "COMPAT-LATEST-COMBO-01 的 entry-desktop/entry-browser 全绿 + 逐 slot 渲染检查清单（截图/console/DOM 断言）；COMPAT-DSH-INTERNALS-01：模拟每个 slot 不存在/改名 → 该项 UI 跳过且有诊断、核心功能不受影响；IC-CAP-26 覆盖各入口。",
       "ownerRole": "dsh-specialist",
-      "notes": "外层 sidebar slot active 是唯一实测渲染；其余 14 类仅名称存在/静态；slot 名与 props 随 UI 重构变化风险高。"
+      "notes": "外层 sidebar slot active 是唯一实测渲染；其余 14 类仅名称存在/静态；slot 名与 props 随 UI 重构变化风险高。【Round4 后续修订 note（t34 裁决 D4，contract §7 #25）】Round4 曾判 fail（逐 slot 缺失静默跳过无诊断）。t30 已改 `injectSlot` 逐族 `reportCapability('slot.<name>')` + 声明到达时 `clearCapability`，VM 每族缺失恰一条可读诊断、仅丢本族、其他族保留，真实健康 transport `slotDiagnostics0/slotCrashes0/pageErrors[]`；**原 acceptanceTest 不放宽、不删除**，待 QA t33 按原验收独立复验（逐 slot 缺失/改名 → 该项 UI 跳过且有诊断、核心功能不受影响）后由 QA/t14 决定状态。t31 观察到健康真实 Desktop 打开 iCode 时 20 条迟到 `slot.*` console 警告（随后由 clearCapability 从 integration 清除）为残余 UI noise，仅记录给后续（建议 t30 follow-up 消除瞬时假告警），不纳入本裁决放行、不作为 DSH-INT-27 通过条件。"
     },
     {
       "id": "DSH-INT-28",
@@ -2163,9 +2163,9 @@
       },
       "status": "gap",
       "targetBehavior": "对每个私有全局读写做存在性/形状探测与版本适配；缺失时 iCode 对应能力（fetch 桥、上传、目录选择、宿主路径、Desktop 快捷键、模块加载）可见降级并提示，不白屏、不抛未捕获错误、不破坏 DSH 外壳；0.4.0-rc.2 下真实形状与不变量经实测固定。",
-      "acceptanceTest": "COMPAT-DSH-INTERNALS-01：真实 Desktop/Web iframe 启动、上传图片/文件、目录选择、下载、宿主路径获取、快捷键转发全流程通过并记录全局形状；模拟逐项移除/改形 → 对应功能禁用或无副作用降级、无 white screen、DSH 原标签正常、诊断可见；静态审计每个访问点有守卫。",
+      "acceptanceTest": "COMPAT-DSH-INTERNALS-01（Round4 裁决 D3，见 contract §7 #24 与 ROUND4-DECISIONS.md）：(A) 真实 Desktop/Web 基线：iframe 启动、上传图片/文件、目录选择、下载、宿主路径获取、快捷键转发全流程通过并记录真实全局形状/descriptors、pageErrors=[]；(B) 真实可注入故障：外层 parent `__DSH_TRANSPORT__` 移除与两种改形→可读 notice/console 诊断、回 DSH、DSH 原 Agent 可用；缺 `parent.dshIcode.shortcutConfig`→唯一 `desktop.shortcuts` 诊断、不造假桥、iCode/DSH 双标签可用；iframe 输出 `__DSH_FILE_UPLOAD__`/`__DSH_TRANSPORT__` 写入被拦截为 missing/string/`{}` 等（5 形态）→boot 修复并冻结，真实上传+发送成功且无 pageErrors；输出被不可配畸形全局占用（2 形态）→可读退避、移除 iframe 回 DSH、DSH 原 Agent 可用；发布后删除/赋值/define/嵌套篡改被阻断且真实上传/发送继续成功；晚移除外层 `__ModuleLoader__` 无副作用。(C) Electron contextBridge 冻结父桥（`__DSH_DIRECTORY_PICKER__`/`__DSH_HOST_PATHS__`/`dshDesktop`）在真实 renderer 不可移除/改形：记录真实 `configurable:false/writable:false/frozen` 与 delete/assign/define 实际受阻证据（解释器层面不可注入故障）；对应的缺/畸形 boot 降级分支由基于真实源码的 VM 夹具覆盖（缺 picker/hostPaths/整个 dshDesktop、嵌套非函数等→对应功能禁用/可见诊断/不白屏/DSH 原标签可用），VM 只记边界覆盖、不得记为真实注入。(D) 真实插件加载前移除/畸形 `__ModuleLoader__` 未实测（会先破坏 DSH 内层壳，仅 VM 覆盖）；若未来 Electron/DSH 不再冻结父桥或形状变化须重跑真实注入。",
       "ownerRole": "dsh-specialist",
-      "notes": "全部名称在 0.4 产物中仍找到是正面证据，但均为内部桥且形状未验证；任何字段/命名变化会白屏或功能失效。"
+      "notes": "P0 Round4 裁决（contract §7 #24；ROUND4-DECISIONS D3）：真实 Desktop 0.4.0-rc.2/Electron 44.11.5 基线全局形状与 descriptor 已固定（外层 `__DSH_TRANSPORT__` 可配可写 ownsHost/streamBaseUrl；`__DSH_DIRECTORY_PICKER__`/`__DSH_HOST_PATHS__`/`dshDesktop` 为 contextBridge configurable:false/writable:false/frozen；iframe 输出 `__DSH_TRANSPORT__`/`__DSH_FILE_UPLOAD__` 只读不可配且 frozen）。t31 真实可注入故障：外层 parent transport 移除/改形3、缺 parent dshIcode.shortcutConfig（唯一 desktop.shortcuts 诊断、不造假桥）、输出桥写入拦截5形态由 boot 修复/冻结并真实上传发送成功、不可配畸形占用2形态可读退避回 DSH、发布后篡改被阻断、晚移除 ModuleLoader 无副作用；Electron contextBridge 冻结父桥（picker/hostPaths/dshDesktop）无法在真实 renderer delete/assign/define，解释器层面不可测移除，由真实冻结/受阻证据 + 基于真实源码 VM 夹具覆盖缺/畸形降级分支（非真实注入）。残余：插件加载前真实移除/畸形 loader 未真实注入（会先破坏 DSH 内层壳，VM 覆盖）；父桥缺失无真实渲染；未来父桥若不再冻结或形状变化必须重跑真实注入；VM 证据只记边界覆盖，不冒充真实；不据此直接升级 status，由 QA t33/t14 判定。"
     },
     {
       "id": "DSH-INT-33",
@@ -2307,9 +2307,9 @@
       },
       "status": "unverified",
       "targetBehavior": "iCode 调用共享 DSH 工具时 DSH 策略语义有明确且经实测的行为：要么在 iCode 展示并执行 DSH each-ask/guard 结果，要么明确禁止会依赖 Agent/ask 的工具并说明；拒绝/guard 拒绝时 Host 工具不执行；hook 观察记录可见；iCode 沙箱不约束 DSH 工具的边界在 UI/文档明示。",
-      "acceptanceTest": "COMPAT-TOOLS-BRIDGE-01：隔离真实 profile 设 each-ask，从 iCode 调用要求 approval 的工具，观察 DSH 审批/挂起/是否执行一次/guard 拒绝/hook 日志；切换 iCode 拒绝后确认 Host 未执行；越界路径读写测试核对 iCode 沙箱边界与提示；将实测行为写入合同与 UI 诊断。",
+      "acceptanceTest": "COMPAT-TOOLS-BRIDGE-01（Round4 裁决 D1/D2，见 contract §7 #22/#23 与 ROUND4-DECISIONS.md）：① iCode agentless 桥主契约=显式说明 + 安全拒绝（fail closed）：真实 profile 设 each-ask 后从 iCode 调用需 DSH 审批工具，Host 0.4.0-rc.2 返回 `APPROVAL_UNAVAILABLE`（agent 缺省，在 approval.request 前），body=0/receipt=0、guard/wrapper 不运行；`/tools` 面板可见“无 Agent 时不支持 DSH each-ask…APPROVAL_UNAVAILABLE…请在 DSH 原标签”、bridge status approval 字段、Host logger 警告、bridge trace `agentless-ask` 保留原错误；iCode 自有审批“允许一次”仍经 pre-execute→guard→execute-wrapper→body→result 恰好一次，pre-execute deny / guard deny 不执行 body，iCode“拒绝”时 Host audit=0/trace=0；真实 hook 观察/trace 与附件回传由真实 Host probe 记录（附件回传计数与 offload 摘要）。② DSH 自有 Agent 路径正向证据（非 iCode 桥要求）：真实外层审批 UI“允许一次”→body=1/receipt=1、拒绝→`APPROVAL_REJECTED`/body=0、受控 fixture `timeout:250`→`APPROVAL_CANCELLED`/body=0（生产 300s 未端到端等满、DSH 生产审批 UI 无内建超时，如实标注）。③ 越界路径/沙箱边界由真实/既有测试与 UI、文档说明核对；不得把 iCode agentless 写成已执行 DSH each-ask allowed-once。",
       "ownerRole": "dsh-specialist",
-      "notes": "当前行为完全未验证；两套审批体系可能造成“iCode 已批准但 DSH 策略拒绝”或绕过 DSH 策略；用户可能在 iCode 界面误以为统一防护。"
+      "notes": "P1 Round4 裁决（contract §7 #22/#23；ROUND4-DECISIONS D1/D2）：接受“显式说明 + 安全拒绝（APPROVAL_UNAVAILABLE fail closed）”为 iCode agentless 桥的主契约，不再要求 iCode 无 Agent 时展示或执行 DSH each-ask allowed-once（真实 Host 无 Agent 无路由目标，该分支在 iCode 桥不可达）；allowed-once/reject/timeout 作为 DSH 自有 Agent 路径正向证据，不要求 iCode 桥伪造。t24/t31 真实 Web 探针确认 /tools 可见文案、bridge status、trace agentless-ask、body0/receipt0、iCode 允许一次仅一次、pre/guard deny、附件回传、DSH Agent allowed-once/reject/controlled timeout；超时以 t31 250ms/1s 受控配置和 iCode 取消验证，生产 300s 未端到端等满、DSH 生产审批 UI 无内建超时、fixture 非生产 UI 超时须诚实标注。iCode 审批不等于 DSH 统一审批，用户边界须在 UI/文档继续明示；状态未由本裁决升级，由 QA t33/t14 判定。"
     },
     {
       "id": "DSH-ECO-03",

@@ -29,6 +29,14 @@
 
 > 范围说明（2026-12-31 澄清）：本表及全部波次、项数、依赖与退出门禁只覆盖当前 154 行 LATEST 合同（DSH 0.4.0-rc.2 + iCode 0.43.0 + 受支持 Node / Windows x64）；未新增旧版矩阵条目、旧版适配/回归路线项或验收目标。§1 第 7 条与 §11 第 8 条仅为未来前向兼容架构原则，不构成当前 P0/P1 或验收门禁。
 
+### 2.1 Round4 验收语义裁决执行标注（2027-01-01，t34；不改当前门禁/状态）
+
+> 以下路线项按 `contract.md` §7 #22–#25 与 `ROUND4-DECISIONS.md` 裁决执行；matrix 的 154 行、ID/顺序/计数/优先级、status、P0/P1 指标与硬门禁均不变，最终 pass 仍由 QA t33/t14 判定，本裁决不宣布任何条目通过。
+
+- **DSH-GAP-P1-02（DSH-INT-24、DSH-ECO-02）**：验收按 D1/D2 执行——iCode agentless 桥对 DSH each-ask 以“显式说明 + fail closed（APPROVAL_UNAVAILABLE，不执行 body，/tools、bridge status、Host logger、trace `agentless-ask` 可见）”为主契约；allowed-once 仅作 DSH 自有 Agent 路径正向证据，不要求 iCode 桥伪造；超时/取消接受 t31 受控短超时（DSH Agent + fixture `timeout:250`；iCode `CHRYS_APPROVAL_TIMEOUT_SECONDS=1`）与 iCode `session/cancel` 作为实际验证，不强制真等满生产 300s，但 notes/报告须写明生产 300s 未端到端实测、fixture 非生产 UI 超时。
+- **DSH-GAP-P0-04（DSH-INT-32）**：验收按 D3 执行——真实可注入故障（parent `__DSH_TRANSPORT__` 移除/改形、缺 `dshIcode.shortcutConfig`、输出桥写入拦截修复/冻结、不可配占用退避、发布后篡改阻断、晚移除 loader）+ Electron 冻结父桥（picker/hostPaths/dshDesktop）真实形状/冻结/受阻证据 + 基于真实源码 VM 的缺/畸形降级分支覆盖；VM 只记边界覆盖、不冒充真实注入；真实预加载 loader 移除/畸形仍为残余，若父桥未来不再冻结须重跑真实注入；不得据此直接升 status。
+- **DSH-GAP-P1-03 / RM-W1-DSH-E2E（DSH-INT-19、DSH-INT-27）**：原 acceptanceTest 不放宽；t30 修复后由 QA t33 按原验收独立复验，t34 不宣布通过；t31 观察到的 20 条迟到 `slot.*` 警告仅为残余 UI noise 记录给后续（建议 t30 follow-up 消除瞬时假告警），不纳入本裁决放行，也不作为 DSH-INT-27 通过条件。
+
 ## 3. Wave 1A — DSH 生态与运行时硬化（t6，`dsh-specialist`）
 
 | 路线项 | 标题 | 任务 / 负责人 | 覆盖矩阵 ID | 依赖 | 验收证据（可执行） | 退出条件 |
