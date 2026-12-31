@@ -1,37 +1,124 @@
 import {existsSync, readFileSync, readdirSync, realpathSync} from 'node:fs'
 import {createRequire} from 'node:module'
+import {spawnSync} from 'node:child_process'
 import {homedir} from 'node:os'
-import {join, resolve} from 'node:path'
+import {delimiter, join, resolve} from 'node:path'
 
-export const testedVersion = '0.4.0-rc.1'
 export const root = resolve(import.meta.dirname, '..')
 const entry = '@deepseek-ai/dsh/lib/bin.js'
+const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+const tokens = String(manifest.engines?.dsh || '').split('||').map(s => s.trim()).filter(Boolean)
+// The declared DSH range is the single source of truth for CLI version checks.
+export const supportedDshVersions = Object.freeze(tokens.map(token => token.replace(/^[=^~]+/, '')).filter(Boolean))
+export const testedVersion = supportedDshVersions[0] || ''
 
-export function findCli() {
-  if (process.env.DSH_CLI) return realpathSync.native(process.env.DSH_CLI)
-  try {
-    return createRequire(import.meta.url).resolve(entry)
-  } catch (e) {
-    if (e.code !== 'MODULE_NOT_FOUND') throw e
+function versionFromPackageFile(cli) {
+  let dir = resolve(cli, '..')
+  for (let i = 0; i < 4; i++) {
+    const file = join(dir, 'package.json')
+    if (existsSync(file)) {
+      try {
+        const pkg = JSON.parse(readFileSync(file, 'utf8'))
+        if (pkg.name === '@deepseek-ai/dsh' && typeof pkg.version === 'string') return pkg.version
+      } catch { /* keep looking for the package manifest */ }
+    }
+    const parent = resolve(dir, '..')
+    if (parent === dir) break
+    dir = parent
   }
+  return null
+}
+
+function probeWrapperVersion(cli) {
+  const windows = process.platform === 'win32'
+  const env = {...process.env}
+  let result
+  if (windows) {
+    env.DSH_ICODE_CLI_PROBE = cli
+    result = spawnSync(env.ComSpec || 'cmd.exe',
+      ['/d','/v:off','/s','/c','""%DSH_ICODE_CLI_PROBE%" --version"'],
+      {env, encoding:'utf8', windowsHide:true, timeout:10000, windowsVerbatimArguments:true})
+  } else {
+    result = spawnSync(cli, ['--version'], {env, encoding:'utf8', windowsHide:true, timeout:10000})
+  }
+  if (result.error || result.status !== 0) return null
+  const text = `${result.stdout || ''}\n${result.stderr || ''}`
+  const match = /\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/.exec(text)
+  return match?.[1] || null
+}
+
+function inspectCli(path) {
+  const real = realpathSync.native(path)
+  const js = /\.(?:js|mjs|cjs)$/i.test(real)
+  const kind = js ? 'npm' : (/resources[\\/]runtime[\\/]cli[\\/]bin/i.test(real) ? 'bundled' : 'wrapper')
+  const version = js ? versionFromPackageFile(real) : probeWrapperVersion(real)
+  if (!version) throw new Error(`无法确认 DSH CLI 版本（形态 ${kind}）：${real}。请设置 DSH_CLI 指向 @deepseek-ai/dsh/lib/bin.js 或完整的 Desktop 内置 dsh 命令。`)
+  if (!supportedDshVersions.includes(version)) {
+    throw new Error(`发现的 DSH CLI 版本 ${version}（形态 ${kind}）不在 dsh-icode 支持范围 ${supportedDshVersions.join(', ')} 内：${real}。请安装兼容版本或切换受支持的 DSH 安装。`)
+  }
+  return {path: real, kind, version}
+}
+
+function* bundledCandidates() {
+  const env = process.env
+  const names = new Set()
+  const add = exe => {
+    if (!exe) return
+    const resources = join(resolve(exe), '..', 'resources')
+    names.add(join(resources, 'runtime', 'cli', 'bin', process.platform === 'win32' ? 'dsh.cmd' : 'dsh'))
+  }
+  add(env.DSH_DESKTOP_EXE)
+  add(env.DSH_NODE_EXECUTABLE)
+  if (process.platform === 'win32') {
+    for (const dir of [env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'Programs'), env.LOCALAPPDATA, env.ProgramFiles, env['ProgramFiles(x86)']]) {
+      if (dir) add(join(dir, 'DeepSeek Harness', 'DeepSeek Harness.exe'))
+    }
+    for (const dir of (env.PATH || env.Path || '').split(delimiter).filter(Boolean)) {
+      const cmd = join(dir, 'dsh.cmd')
+      if (existsSync(cmd)) names.add(cmd)
+    }
+  } else if (process.platform === 'darwin') {
+    for (const dir of ['/Applications', join(homedir(), 'Applications')]) add(join(dir, 'DeepSeek Harness.app', 'Contents', 'MacOS', 'DeepSeek Harness'))
+  } else {
+    for (const dir of ['/opt/DeepSeek Harness', '/opt/deepseek-harness', join(homedir(), '.local', 'opt', 'deepseek-harness')]) add(join(dir, 'deepseek-harness'))
+  }
+  for (const candidate of names) if (existsSync(candidate)) yield candidate
+}
+
+// Return the CLI location and its observed form/version. Throws actionable errors
+// for missing, unverifiable, or unsupported CLIs instead of guessing.
+export function findCliInfo() {
+  if (process.env.DSH_CLI) {
+    const path = resolve(process.env.DSH_CLI)
+    if (!existsSync(path)) throw new Error(`DSH_CLI 路径无效或不存在：${path}。请指向 @deepseek-ai/dsh/lib/bin.js 或受支持的 DSH 命令。`)
+    return inspectCli(path)
+  }
+  let declared
+  try { declared = createRequire(import.meta.url).resolve(entry) } catch (e) { if (e.code !== 'MODULE_NOT_FOUND') throw e }
+  if (declared) return inspectCli(declared)
   const {APPDATA, LOCALAPPDATA, npm_config_cache, npm_config_prefix} = process.env
+  let incompatible = null
+  const remember = error => { if (!incompatible) incompatible = error }
   for (const prefix of [npm_config_prefix, APPDATA && join(APPDATA, 'npm'), resolve(process.execPath, '../../lib')]) {
     if (!prefix) continue
     const cli = join(prefix, 'node_modules', entry)
-    if (existsSync(cli)) return realpathSync.native(cli)
+    if (existsSync(cli)) { try { return inspectCli(cli) } catch (e) { remember(e) } }
   }
-  // A previous "npx @deepseek-ai/dsh" installation also works offline.
   const cache = npm_config_cache || (LOCALAPPDATA ? join(LOCALAPPDATA, 'npm-cache') : join(homedir(), '.npm'))
   const npx = join(cache, '_npx')
   for (const dir of existsSync(npx) ? readdirSync(npx) : []) {
-    const modules = join(npx, dir, 'node_modules')
-    const manifest = join(modules, '@deepseek-ai/dsh/package.json')
-    const cli = join(modules, entry)
-    if (!existsSync(cli) || !existsSync(manifest)) continue
-    const pkg = JSON.parse(readFileSync(manifest, 'utf8'))
-    if (pkg.name === '@deepseek-ai/dsh' && pkg.version === testedVersion) return realpathSync.native(cli)
+    const cli = join(npx, dir, 'node_modules', entry)
+    if (existsSync(cli)) { try { return inspectCli(cli) } catch (e) { remember(e) } }
   }
-  throw new Error('未找到 DSH。请设置 DSH_CLI 为 dsh/lib/bin.js 的路径，或安装 @deepseek-ai/dsh@' + testedVersion)
+  for (const cli of bundledCandidates()) {
+    try { return inspectCli(cli) } catch (e) { remember(e) }
+  }
+  if (incompatible) throw incompatible
+  throw new Error(`未找到受支持的 DSH CLI（支持范围 ${supportedDshVersions.join(', ')}）。请设置 DSH_CLI 指向 @deepseek-ai/dsh/lib/bin.js，或安装 @deepseek-ai/dsh@${testedVersion}；本机仅有未受支持/无法校验的 DSH 时不会启动 Web。`)
+}
+
+export function findCli() {
+  return findCliInfo().path
 }
 
 export function profileFile(name) {

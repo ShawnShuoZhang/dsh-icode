@@ -5,6 +5,7 @@ import {once} from 'node:events'
 import {dirname,isAbsolute,join,relative,resolve,sep} from 'node:path'
 import {homedir} from 'node:os'
 import {profileFile,isInstalled,root} from './dsh.js'
+import {requireSupportedNode} from './runtime.js'
 
 const windows = process.platform === 'win32'
 const mac = process.platform === 'darwin'
@@ -83,6 +84,7 @@ async function launch({exe},wait) {
 }
 
 export async function desktop(action) {
+  requireSupportedNode('desktop')
   if (!['start','install','remove'].includes(action))
     throw new Error('用法  node scripts/desktop.js start | install | remove')
   const profile = profileFile('desktop')
@@ -104,8 +106,8 @@ export async function desktop(action) {
       await launch(runtime,true)
     }
     if (!existsSync(profile)) throw new Error('请先打开一次 Desktop 再完全退出，或运行 npm run start:desktop。')
-    // Adding a new local version updates the existing package link through
-    // Desktop's own profile manager, without first removing the working copy.
+    // Remove an old link first; DSH may reject adding a name that is already installed.
+    if (installed && !linkedHere(profile)) manage(runtime,false)
     manage(runtime,true)
     if (!linkedHere(profile)) throw new Error('Desktop 未加载当前目录，请在插件列表核对安装路径。')
     console.log('已安装 dsh-icode。请保留插件目录，Desktop 会从这里加载插件。')

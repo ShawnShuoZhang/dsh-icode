@@ -3,7 +3,37 @@
 import {createRequire} from 'node:module'
 import {existsSync} from 'node:fs'
 import {join, delimiter, basename} from 'node:path'
-import {findCli} from '../scripts/dsh.js'
+import {findCliInfo} from '../scripts/dsh.js'
+
+// Resolve the PTY stack from anchors the running Host actually owns. Desktop
+// resolves through its own entry (or DSH_ICODE_TERMINAL_MODULES during tests);
+// a supported npm CLI resolves from its lib/bin.js. A bare bundled .cmd is not
+// a Node module root, so it yields a readable diagnostic instead of guessing.
+export function terminalAnchors() {
+  const anchors=[]
+  if (process.env.DSH_ICODE_TERMINAL_MODULES) anchors.push(...process.env.DSH_ICODE_TERMINAL_MODULES.split(delimiter).filter(Boolean))
+  if (process.versions.electron && process.argv[1]) anchors.push(process.argv[1])
+  try {
+    const info=findCliInfo()
+    if (info.kind==='npm') anchors.push(info.path)
+    else if (process.platform==='win32') anchors.push(join(info.path.replace(/[\\/]runtime[\\/]cli[\\/]bin[\\/][^\\/]+$/, ''), 'app.asar', 'dsh', 'node_modules'))
+  } catch {}
+  if (process.argv[1]) anchors.push(process.argv[1])
+  return [...new Set(anchors)]
+}
+export function resolveTerminalModules(anchors=terminalAnchors()) {
+  const names=['node-pty','@xterm/headless','@xterm/addon-serialize']
+  const missing=[]
+  for (const anchor of anchors) {
+    try {
+      const req=createRequire(anchor)
+      const modules={}
+      for (const name of names) modules[name]=req(name)
+      return {anchor,modules,names}
+    } catch (error) { missing.push(`${anchor}: ${error?.code||error?.message||error}`) }
+  }
+  throw new Error('DSH 终端依赖不可用（node-pty / @xterm）；iCode 自有终端入口已禁用，请在 DSH 标签使用终端或升级/切换 DSH。尝试的解析位置：'+missing.join('；'))
+}
 
 const limits={maxInputBytes:65536,maxBufferedBytes:1048576,maxCols:500,maxRows:250,scrollback:4000}
 const owner=args=>args.sessionId || args.agentId
@@ -69,12 +99,11 @@ export class Terminals {
     const shells=localShells()
     const shell=shellPath?shells.find(s=>s.path===shellPath):shells[0]
     if(!shell) throw new Error('未找到可用的本机终端程序')
-    // Resolve the native PTY against the running Host's ABI. Desktop ships
-    // node-pty and xterm alongside its entry point, independently of npm dsh.
-    const require=createRequire(process.versions.electron ? process.argv[1] : findCli())
-    const pty=require('node-pty')
-    const {Terminal}=require('@xterm/headless')
-    const {SerializeAddon}=require('@xterm/addon-serialize')
+    // Resolve the native PTY against the running Host's own anchors.
+    const resolved=resolveTerminalModules()
+    const pty=resolved.modules['node-pty']
+    const {Terminal}=resolved.modules['@xterm/headless']
+    const {SerializeAddon}=resolved.modules['@xterm/addon-serialize']
     const cols=size(request.cols,limits.maxCols), rows=size(request.rows,limits.maxRows)
     const screen=new Terminal({allowProposedApi:true,cols,rows,scrollback:limits.scrollback})
     const serializer=new SerializeAddon()

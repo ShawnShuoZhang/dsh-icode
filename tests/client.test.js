@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import test from 'node:test'
-import {Script} from 'node:vm'
+import {Script,runInNewContext} from 'node:vm'
 import {apply} from '../src/index.js'
 
 // Parse the actual injected bootstrap as a single script. A syntax error in
@@ -10,6 +10,9 @@ test('DSH Web injects a complete, parseable client for the active owner only',t=
   const handlers=new Map()
   apply({
     on:(event,handler)=>handlers.set(event,handler),
+    get:name=>({tools:{getAll:()=>[],get:()=>undefined,execute:async()=>({results:[]})},
+      attachments:{},clientModules:{graphFor:()=>({rev:'',entries:[],batches:[]})}})[name],
+    logger:{info(){},warn(){}},
     effect(run){
       const dispose=run()
       if(dispose)t.after(dispose)
@@ -49,7 +52,7 @@ test('Desktop only renders a fresh same-origin Host document for a live owner',a
       }})
     },
   }
-  apply({on(){},webServer,effect(run){const dispose=run();if(dispose)t.after(dispose)}})
+  apply({on(){},webServer,get:()=>undefined,logger:{info(){},warn(){}},effect(run){const dispose=run();if(dispose)t.after(dispose)}})
   const route=routes.get('/dsh-icode-view')
   assert.equal(route.auth,'required')
   assert.equal(route.kind,'exact')
@@ -63,4 +66,44 @@ test('Desktop only renders a fresh same-origin Host document for a live owner',a
   assert.match(ok.headers.get('Content-Security-Policy'),/object-src 'none'.*frame-ancestors 'self'/)
   assert.equal((await route.resource(request,owner)).status,503)
   assert.equal((await route.resource(request,owner)).status,403)
+})
+
+test('client adapter probes every primitives export and falls back without crashing when exports are missing',()=>{
+  const source=readFileSync(new URL('../src/client.js',import.meta.url),'utf8')
+  const run=(primitives)=>{
+    let loaded
+    const issues=[]
+    const react={createElement:()=>({}),useState:v=>[v,()=>{}],useRef:()=>({current:null}),useEffect(){},useLayoutEffect(){}}
+    const window={dshIcode:{isIcode:true,reportCapability:(feature,message)=>issues.push({feature,message}),panel:{}},__ModuleLoader__:{load:def=>{loaded=def}}}
+    runInNewContext(source,{window,console:{warn(){},log(){},error(){}},navigator:{}})
+    const module=loaded.factory(name=>{
+      if(name==='react')return react
+      if(name==='@deepseek-ai/dsh-client-ui-primitives/client')return primitives
+      throw new Error('unexpected require '+name)
+    })
+    return {module,issues}
+  }
+  const full=new Proxy({},{get:(_,name)=>name==='then'?undefined:()=>({})})
+  const ok=run(full)
+  assert.deepEqual(ok.issues,[])
+  assert.equal(typeof ok.module.apply,'function')
+  const partial=run({})
+  assert.equal(partial.issues.length,1)
+  assert.equal(partial.issues[0].feature,'ui.primitives')
+  assert.match(partial.issues[0].message,/缺失导出 \d+\/\d+/)
+  assert.match(partial.issues[0].message,/已使用内置控件\/备用图标/)
+  assert.equal(typeof partial.module.apply,'function')
+})
+
+test('DOM marker cleanup: retired DSH 0.4 data-windows-menu selector is gone and active markers stay in source',()=>{
+  const css=readFileSync(new URL('../src/style.css',import.meta.url),'utf8')
+  assert.ok(!css.includes('data-windows-menu'))
+  assert.ok(css.includes('data-windows-titlebar'))
+  assert.ok(css.includes('--dsh-windows-titlebar-height'))
+  const boot=readFileSync(new URL('../src/boot.js',import.meta.url),'utf8')
+  assert.match(boot,/reportCapability/)
+  assert.match(boot,/data-sidebar-collapsed/)
+  const client=readFileSync(new URL('../src/client.js',import.meta.url),'utf8')
+  assert.ok(!/isIcode\?require\('@deepseek-ai\/dsh-client-ui-primitives\/client'\)/.test(client))
+  assert.match(client,/loadUi\(require\)/)
 })

@@ -52,6 +52,7 @@ class Backend:
         self.draft_editors = None
         self.ops = set()
         self.tools = ToolBridge(send)
+        self.tool_status = {}
         self.store = JsonFileStateStore()
         self.spaces = Workspaces(self.store, self.chats, self.publish)
         self.flows = Flows(self)
@@ -514,7 +515,11 @@ class Backend:
             if opening:
                 await self.open(uid, method, args)
             else:
+                if isinstance(msg.get("toolStatus"), dict):
+                    self.tool_status = msg["toolStatus"]
                 value = await self.command(method, args, msg.get("tools", []))
+                if isinstance(value, dict) and method in ("session/tools", "icode/runtime", "backend/info"):
+                    value.setdefault("bridge", self.tool_status)
                 self.send(kind="reply", id=uid, result=value)
         except Exception as exc:
             self.debug("Failure", method, type(exc).__name__, str(exc)[:160])

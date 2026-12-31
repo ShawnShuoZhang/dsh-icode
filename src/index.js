@@ -7,7 +7,10 @@ import { Terminals } from './terminal.js'
 import {fileRpc, watchFiles, binaryResponse} from './files.js'
 
 export const name = 'dsh-icode'
-export const inject = ['webServer', 'connection', 'tools', 'clientModules', 'attachments']
+// Only the browser transport is mandatory. tools, attachments and clientModules
+// are optional capabilities obtained with ctx.get at use time so a profile
+// without them still gets the iCode switcher and native conversation.
+export const inject = ['webServer', 'connection']
 const read = name => readFileSync(new URL(name, import.meta.url), 'utf8')
 const styles = ['style.css','panel.css','settings.css','sidebar.css']
 const scripts = ['boot.js','panel.js','views.js','aside-ui.js','reports-ui.js','trajectory-ui.js','config-ui.js','settings-ui.js','resources-ui.js',
@@ -83,7 +86,18 @@ function streams(ws, peer, worker, ctx, instanceId, terminals) {
         'remoteAccess/follow': () => ({type:'baseline', owner:true}),
         'cuaAccess/sessionApps': () => [],
         'productAnalytics/watchPolicy': () => false,
-        'pluginEvents/follow': () => ({type:'baseline', graph:ctx.clientModules.graphFor(peer.principal)}),
+        'pluginEvents/follow': () => {
+          const modules = ctx.get('clientModules')
+          if (typeof modules?.graphFor !== 'function') {
+            tools.note('clientModules 不可用，pluginEvents/follow 已降级为最小基线')
+            return {type:'baseline', graph:{rev:'', entries:[], batches:[]}}
+          }
+          try { return {type:'baseline', graph:modules.graphFor(peer.principal)} }
+          catch (error) {
+            tools.note('clientModules.graphFor 失败，pluginEvents/follow 已降级：'+(error?.message||error))
+            return {type:'baseline', graph:{rev:'', entries:[], batches:[]}}
+          }
+        },
         'deviceHub/presence': () => ({hostId:instanceId, recognition:'browser-profile'}),
         'account/watch': () => ({type:'snapshot', state:{status:'signed-out', attempt:null, links:{usageUrl:'',topUpUrl:''}}}),
         'connectorAccounts/watch': () => ({accounts:[]}),
@@ -101,7 +115,7 @@ function streams(ws, peer, worker, ctx, instanceId, terminals) {
 }
 
 export function apply(ctx, config = {}) {
-  const tools = new DshTools(ctx.tools, config.tools, ctx.attachments)
+  const tools = new DshTools(ctx.get('tools'), config.tools, ctx.get('attachments'), ctx.logger)
   const worker = new Worker(tools, ctx.logger)
   const terminals = new Terminals(worker)
   const wss = new WebSocketServer({noServer:true, maxPayload:limit, perMessageDeflate:false})

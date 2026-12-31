@@ -10,6 +10,13 @@
   let panel
   let switching
   let running = false
+  const integration=[]
+  function note(feature,message){
+    if(!integration.some(item=>item.feature===feature&&item.message===message)){
+      integration.push({feature,message})
+      console.warn('[dsh-icode] '+feature+': '+message)
+    }
+  }
   // A key event already queued for the previous document must not reach
   // either its DSH shortcut service or the iCode-specific handlers.
   window.addEventListener('keydown',event=>{
@@ -37,8 +44,10 @@
       const transport = parent.__DSH_TRANSPORT__
       const host = new URL(transport?.streamBaseUrl)
       if (!transport.ownsHost || !/^https?:$/.test(host.protocol) ||
-          host.hostname !== '127.0.0.1' || !host.port || host.username || host.password)
+          host.hostname !== '127.0.0.1' || !host.port || host.username || host.password){
+        note('desktop.transport','DSH Desktop 本地传输地址缺失或形状不兼容；iCode 流式连接已停用，DSH 原标签不受影响')
         throw new Error('无法连接 DSH Desktop 本地服务。')
+      }
       streamBase = host.origin + '/'
       if (parent.__DSH_DIRECTORY_PICKER__?.pick)
         window.__DSH_DIRECTORY_PICKER__ = { pick:() => selected() ? parent.__DSH_DIRECTORY_PICKER__.pick() : Promise.resolve(null) }
@@ -217,6 +226,15 @@
           const args=JSON.parse(init.body)?.payload?.args
           if (['ui-theme','locale'].includes(args?.ns)) return fetch(input,init)
         }
+        // DSH-native shell features that the iCode backend does not emulate:
+        // fail readably instead of routing them to the iCode RPC worker.
+        if (/^(?:pluginManager\/(?!listBundles)|account\/|connectorAccounts\/|connectors\/|mcpManager\/|cuaAccess\/|deviceHub\/|schedule\/|automation\/)/.test(path)) {
+          let rpcId=''
+          try { rpcId=JSON.parse(init.body).rpcId || '' } catch { return new Response(null,{status:400}) }
+          window.dshIcode.reportCapability?.('transport.denied',path+' 未在 iCode 标签中实现；请在 DSH 标签使用此功能')
+          return Response.json({type:'server-response',rpcId,result:{ok:false,
+            error:{code:'gateway/internal',message:'请在 DSH 标签使用此 DSH 功能（iCode 标签未提供）：'+path,details:{}}}})
+        }
         return fetch(shared.has(path) ? input : 'icode/rpc', init)
       },
     }
@@ -325,13 +343,16 @@
     if (show) panel.focus()
     else document.querySelector('[data-backend="dsh"]')?.focus()
   }
-  window.dshIcode = { isIcode, selected, activate, notice, activity }
+  window.dshIcode = { isIcode, selected, activate, notice, activity, reportCapability:note, integration:()=>integration.slice() }
   if (desktop && !isIcode) window.dshIcode.bindShortcuts = shortcuts => {
     // DSH forwards embedded-frame chords to the outer registry as well as
     // the focused frame. Only the visible client should resolve the action.
     const registry = shortcuts.registry
     if (typeof registry?.dispatch !== 'function' || typeof registry.invoke !== 'function' ||
-        !Object.isExtensible(registry) || !shortcuts.config?.getSnapshot) return
+        !Object.isExtensible(registry) || !shortcuts.config?.getSnapshot){
+      window.dshIcode.reportCapability?.('shortcuts.registry','DSH 快捷键内部注册表不可用/被冻结；Desktop 快捷键转发已关闭，原生快捷键与 iCode 菜单仍可用')
+      return
+    }
     const {dispatch,invoke} = registry
     const active = () => panel && !panel.hidden
     const routeKeys = function(...args) {

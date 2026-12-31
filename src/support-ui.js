@@ -223,6 +223,7 @@
         id:item.id,locale:data.locale,args}))):empty('没有匹配的主题。'))
   }
   pages.diagnostics=async({call,show,tick,live})=>{
+    const issues=api.integration?.()||[]
     const module=select([['','所有模块']])
     module.setAttribute('aria-label','日志模块')
     const level=select([['debug','DEBUG'],['info','INFO'],['warning','WARNING'],['error','ERROR']],'info')
@@ -254,7 +255,9 @@
     module.onchange=level.onchange=()=>update(true).catch(error)
     search.oninput=draw
     const pause=pauseButton(value=>{paused=value})
-    show(p('当前 iCode 进程的内存日志，可能包含项目路径和内容。复制前请检查隐私。'),
+    show(issues.length?card(title('DSH 集成自检 · '+issues.length+' 项已降级'),
+        stack(...issues.map(item=>small(code(item.feature)+' · '+item.message)))):null,
+      p('当前 iCode 进程的内存日志，可能包含项目路径和内容。复制前请检查隐私。'),
       row(module,level,pause,filler(),copyButton('复制日志',()=>list.textContent)),
       row(search,counter),list)
     await update(true)

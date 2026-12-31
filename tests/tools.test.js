@@ -3,21 +3,40 @@ import {join} from 'node:path'
 import test from 'node:test'
 import {DshTools} from '../src/tools.js'
 import {fileScope} from '../src/files.js'
+import {resolveTerminalModules} from '../src/terminal.js'
 
-function registry() {
-  const entries = new Map(['demo','spare','team_task_list','plugin_manager','session_query'].map(
-    name=>[name,{name,description:'Example',parameters:{type:'object'},output:{},execute() {}}]))
+function definition(name, extra={}) {
+  return {name,description:'Example',parameters:{type:'object'},output:{},execute(){},...extra}
+}
+function registry(entries=null) {
+  const map = entries || new Map([
+    ['demo',definition('demo',{host:'independent'})],
+    ['spare',definition('spare',{host:'independent'})],
+    ['agent_teams_claim_task',definition('agent_teams_claim_task')],
+    ['agent_teams_update_task',definition('agent_teams_update_task')],
+    ['session_search',definition('session_search')],
+    ['terminal_open',definition('terminal_open')],
+    ['bash',definition('bash',{host:'bound'})],
+    ['write',definition('write',{host:'explicit'})],
+    ['cua_run_code',definition('cua_run_code')],
+    ['ops_grep',definition('ops_grep')],
+    ['remote_ssh_exec',definition('remote_ssh_exec')],
+    ['skill',definition('skill')],
+    ['mystery_plugin_tool',definition('mystery_plugin_tool')],
+  ])
   return {
-    get: name => entries.get(name),
-    getAll: () => [...entries.values()],
-    remove: name => entries.delete(name),
+    map,
+    get:name=>map.get(name),
+    getAll:()=>[...map.values()],
+    remove:name=>map.delete(name),
     async execute({calls,signal,agent}) {
       signal.throwIfAborted()
       assert.equal(agent,undefined)
       assert.equal(calls.length,1)
       assert.equal(calls[0].type,'tool-call')
-      assert.equal(calls[0].name,'demo')
-      assert.deepEqual(JSON.parse(calls[0].arguments),{word:'你好'})
+      const entry=map.get(calls[0].name)
+      assert.ok(entry)
+      if(entry.executeResult)return {results:[{result:entry.executeResult(JSON.parse(calls[0].arguments))}]}
       return {results:[{result:{isError:false,value:'internal',content:[
         {type:'text',text:'public'}, {type:'image',data:'unavailable'}, {type:'text',text:'value'},
       ]}}]}
@@ -25,31 +44,58 @@ function registry() {
   }
 }
 
-test('only standalone DSH tools are declared and only model-facing text is returned', async () => {
-  const tools = new DshTools(registry())
+test('default catalog uses independent host metadata, never name guesses; state tools stay hidden', () => {
+  const tools=new DshTools(registry())
   assert.deepEqual(tools.catalog().map(t=>t.name),['demo','spare'])
   assert.deepEqual(Object.keys(tools.catalog()[0]),['name','description','parameters'])
-  assert.equal(await tools.execute('demo',{word:'你好'},new AbortController().signal),'public\nvalue')
+  const summary=tools.status().summary
+  assert.equal(tools.status().mode,'independent-metadata')
+  assert.match(summary,/independent/)
+  const hidden=['agent_teams_claim_task','agent_teams_update_task','session_search','terminal_open','bash','write','cua_run_code','ops_grep','remote_ssh_exec','skill','mystery_plugin_tool']
+  for(const name of hidden) assert.ok(!tools.catalog().some(t=>t.name===name),name+' must not leak')
 })
 
-test('deny, allow, disabled, unload and abort are enforced at execution', async () => {
-  const reg = registry()
-  const tools = new DshTools(reg,{allow:['demo','spare'],deny:['spare']})
-  assert.deepEqual(tools.catalog().map(t=>t.name),['demo'])
-  const signal = new AbortController().signal
-  await assert.rejects(tools.execute('spare',{},signal),/不可用/)
+test('explicit allow/deny/disabled/unload/abort enforced; allow is the only way to expose non-independent tools', async () => {
+  const reg=registry()
+  const sig=new AbortController().signal
+  const tools=new DshTools(reg,{allow:['demo','spare','bash'],deny:['spare']}, {readImage:async()=>({ref:{name:'x',mediaType:'image/png'},data:Buffer.from('x')})})
+  assert.deepEqual(tools.catalog().map(t=>t.name),['demo','bash'])
+  assert.equal(tools.status().mode,'explicit-allow')
+  await assert.rejects(tools.execute('spare',{},sig),/不可用或未授权/)
+  await assert.rejects(tools.execute('agent_teams_claim_task',{},sig),/不可用或未授权/)
   await assert.rejects(tools.execute('demo',{},AbortSignal.abort()),{name:'AbortError'})
-  await assert.rejects(new DshTools(reg,{enabled:false}).execute('demo',{},signal),/不可用/)
+  await assert.rejects(new DshTools(reg,{enabled:false},{readImage:async()=>{}}).execute('demo',{},sig),/不可用或未授权/)
   assert.deepEqual(new DshTools(reg,{allow:[]}).catalog(),[])
   reg.remove('demo')
-  await assert.rejects(tools.execute('demo',{},signal),/不可用/)
-  assert.deepEqual(tools.catalog(),[])
+  await assert.rejects(tools.execute('demo',{},sig),/不可用或未授权/)
+  assert.ok(!tools.catalog().some(t=>t.name==='demo'))
 })
 
-test('a DSH tool failure propagates to iCode', async () => {
-  const reg = registry()
-  reg.execute = async () => ({results:[{result:{isError:true,content:[{type:'text',text:'unavailable here'}]}}]})
-  await assert.rejects(new DshTools(reg).execute('demo',{},new AbortController().signal),/unavailable here/)
+test('only model-facing text is returned; text+image/file requires attachments and never silently drops bytes', async () => {
+  const attachments={readImage:async ref=>({ref:{name:ref.name||'x',mediaType:ref.mediaType||'image/png'},data:Buffer.from('img')}),
+    imageHostPath:()=>undefined,fileHostPath:()=>undefined}
+  const tools=new DshTools(registry(),undefined,attachments)
+  await assert.rejects(tools.execute('demo',{word:'你好'},new AbortController().signal),/缺少附件引用/)
+  const plain=registry(); plain.map.get('demo').executeResult=()=>({isError:false,content:[{type:'text',text:'public'},{type:'text',text:'value'}]})
+  assert.equal(await new DshTools(plain,undefined,attachments).execute('demo',{word:'你好'},new AbortController().signal),'public\nvalue')
+  await assert.rejects(new DshTools(registry()).execute('demo',{},new AbortController().signal),/附件服务不可用/)
+})
+
+test('tool failures propagate readable error info; registry faults and getAll conflicts degrade with visible status', async () => {
+  const reg=registry()
+  reg.map.get('demo').executeResult=()=>({isError:true,error:{message:'',info:{code:'DENIED',reason:'审批策略拒绝'}},content:[]})
+  const tools=new DshTools(reg,undefined,{readImage:async()=>{}})
+  await assert.rejects(tools.execute('demo',{},new AbortController().signal),/审批策略拒绝/)
+  const broken=registry(); broken.getAll=()=>{throw new Error('ToolCompositionError: duplicate tool name')}
+  const degraded=new DshTools(broken,undefined,{}, {warn(){}})
+  assert.deepEqual(degraded.catalog(),[])
+  assert.match(degraded.status().problem,/duplicate tool name/)
+  assert.match(degraded.status().summary,/iCode 原生功能仍可用/)
+  broken.get=()=>{throw new Error('ToolRegistryUnavailableError: root unloaded')}
+  await assert.rejects(degraded.execute('demo',{},new AbortController().signal),/DSH 工具服务不可用.*root unloaded/)
+  const missing=new DshTools(undefined,undefined,{}, {warn(){}})
+  assert.deepEqual(missing.catalog(),[])
+  assert.ok(missing.status().problem)
 })
 
 test('native workspace roots are authoritative for the file panel', async () => {
@@ -64,4 +110,10 @@ test('native workspace roots are authoritative for the file panel', async () => 
   await assert.rejects(scope(join(import.meta.dirname,'../package.json')),/工作区之外/)
   await assert.rejects(scope('../package.json',{baseFile:import.meta.filename}),/工作区之外/)
   await assert.rejects(scope('file.txt'),/绝对路径/)
+})
+
+test('terminal dependency resolution reports a readable degradation when no Host anchor provides node-pty/xterm',()=>{
+  const temp=join(import.meta.dirname,'fixtures','missing-terminal-modules')
+  assert.throws(()=>resolveTerminalModules([join(temp,'anchor.js')]),
+    error=>/DSH 终端依赖不可用（node-pty \/ @xterm）/.test(error.message)&&/请在 DSH 标签使用终端/.test(error.message)&&/MODULE_NOT_FOUND/.test(error.message))
 })

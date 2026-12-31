@@ -33,8 +33,10 @@ def main():
                 raise ValueError(f"Unexpected archive member {key}")
             files[key] = tar.extractfile(member).read()
     required = {"src/index.js", "src/client.js", "backend/main.py", "start.cmd", "start-desktop.cmd", "node_modules/ws/package.json",
-                "tests/fixtures/echo/package.json", "tests/run-web.js", "docs/DETAIL.md", "docs/COVERAGE.md"}
-    for folder, glob in [("backend", "*.py"), ("scripts", "*"), ("tests", "**/*"), ("src", "*"), ("docs", "*")]:
+                "tests/fixtures/echo/package.json", "tests/run-web.js", "docs/DETAIL.md", "docs/COVERAGE.md",
+                "locale/en.json", "locale/zh.json", "icon.svg", "cordis.patch.yml", "README.md",
+                "docs/compat/contract.md", "docs/compat/matrix.json", "docs/compat/roadmap.md"}
+    for folder, glob in [("backend", "*.py"), ("scripts", "**/*"), ("tests", "**/*"), ("src", "**/*"), ("docs", "**/*"), ("locale", "*.json")]:
         required.update(p.relative_to(ROOT).as_posix() for p in (ROOT / folder).glob(glob) if p.is_file())
     if missing := required - files.keys():
         raise ValueError(f"Missing from npm pack: {missing}")

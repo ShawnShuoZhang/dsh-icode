@@ -123,8 +123,11 @@ export class Worker {
   call(method, args, signal) {
     signal?.throwIfAborted()
     this.ensure()
-    const tools = ['session/prompt', 'session/retry', 'session/tools', 'commands/execute', 'backend/info',
-      'icode/runtime', 'workflow/start', 'workflow/retry'].includes(method) ? this.tools.catalog() : undefined
+    const wantsTools = ['session/prompt', 'session/retry', 'session/tools', 'commands/execute', 'backend/info',
+      'icode/runtime', 'workflow/start', 'workflow/retry'].includes(method)
+    const tools = wantsTools ? this.tools.catalog() : undefined
+    const toolStatus = wantsTools ? this.tools.status?.() : undefined
+    if (toolStatus?.problem) this.logger?.warn?.('[dsh-icode] ' + toolStatus.summary)
     if (tools && process.env.DSH_ICODE_DEBUG === '1') this.logger.info('iCode tools: ' + tools.map(t => t.name).join(', '))
     const id = randomUUID()
     const pending = Promise.withResolvers()
@@ -135,7 +138,7 @@ export class Worker {
       if (this.pending.delete(id)) pending.reject(signal.reason)
     }
     signal?.addEventListener('abort', abort, {once:true})
-    try { this.write({kind:'call', method, args, id, tools}) }
+    try { this.write({kind:'call', method, args, id, tools, toolStatus}) }
     catch (error) { this.pending.delete(id); pending.reject(error) }
     return pending.promise.finally(() => signal?.removeEventListener('abort', abort))
   }

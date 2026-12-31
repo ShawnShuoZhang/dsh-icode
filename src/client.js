@@ -6,7 +6,41 @@ window.__ModuleLoader__.load({
     const {createElement:h, useState, useRef, useEffect, useLayoutEffect} = require('react')
     const api = window.dshIcode
     const {isIcode, activate} = api
-    const ui=isIcode?require('@deepseek-ai/dsh-client-ui-primitives/client'):{}
+    const report=(feature,message)=>{console.warn('[dsh-icode] '+feature+': '+message);api.reportCapability?.(feature,message)}
+    const ui=isIcode?loadUi(require):{}
+    function loadUi(require){
+      const names=['Button','Tooltip','Menu','UserMessageBubble','writeClipboard',
+        'IconInfoOutlineRegular','IconTerminalOutlineRegular','IconClockOutlineRegular','IconQuestionOutlineRegular',
+        'IconFilesDiffOutlineRegular','IconDatabaseOutlineRegular','IconGaugeOutlineRegular','IconSettingsOutlineRegular',
+        'IconQuestionOutlineMedium','IconFilesDiffOutlineMedium','IconCheckOutlineRegular','IconCopyOutlineRegular',
+        'IconQuoteOutlineRegular','IconQueueOutlineRegular','IconGitBranchOutlineRegular','IconShieldOutlineRegular',
+        'IconHubOutlineRegular','IconPluginPinwheelOutlineRegular','IconCordisPluginOutlineRegular','IconLinkOutlineRegular',
+        'IconInspectOutlineRegular','IconBrowseOutlineRegular','IconEllipsisOutlineMedium','IconSlidersTwoOutlineRegular',
+        'IconAgentPresetOutlineRegular','IconChecklistOutlineRegular','IconChevronDownOutlineRegular','IconStopFillRegular',
+        'IconSendOutlineMedium','IconCodeOutlineRegular','IconFlatListOutlineRegular','IconDownloadOutlineRegular']
+      let real={}; let loadError=''
+      try{real=require('@deepseek-ai/dsh-client-ui-primitives/client')||{}}catch(error){loadError=error?.message||String(error)}
+      const fallbackIcon=props=>h('svg',{viewBox:'0 0 24 24',width:props?.size||16,height:props?.size||16,fill:'none','aria-hidden':'true'},
+        h('circle',{cx:12,cy:12,r:7,stroke:'currentColor',strokeWidth:1.6}),h('path',{d:'M9 12h6',stroke:'currentColor',strokeWidth:1.6}))
+      const fallbacks={
+        Button:({children,onClick,disabled,title,variant,size,...rest})=>h('button',{type:'button',onClick,disabled,title,...rest},children),
+        Tooltip:({children})=>children,
+        Menu:({open,anchor,items=[],onSelect,onClose})=>h('span',{className:'di-ui-fallback-menu'},anchor,open&&h('div',{role:'menu'},
+          items.filter(item=>item.type!=='separator').map((item,index)=>h('button',{type:'button',role:'menuitem',key:item.id||index,
+            onClick:()=>{onSelect?.(item.id,item);onClose?.()}},item.label)))),
+        UserMessageBubble:({children,className})=>h('div',{className},children),
+        writeClipboard:async text=>{try{await navigator.clipboard.writeText(text);return true}catch{return false}},
+      }
+      const ui={}
+      const missing=[]
+      for(const name of names){
+        if(typeof real[name]==='function'){ui[name]=real[name];continue}
+        missing.push(name)
+        ui[name]=fallbacks[name]||fallbackIcon
+      }
+      if(loadError||missing.length) report('ui.primitives',(loadError?'加载失败：'+loadError+'；':'')+'缺失导出 '+missing.length+'/'+names.length+'（'+(missing.slice(0,8).join(', ')||'无')+'），已使用内置控件/备用图标')
+      return ui
+    }
     const pageIcons={
       rename:ui.IconInfoOutlineRegular,access:ui.IconTerminalOutlineRegular,
       sessions:ui.IconClockOutlineRegular,btw:ui.IconQuestionOutlineRegular,
@@ -298,10 +332,22 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots','remote'],
       apply(ctx) {
+        if(typeof ctx.get==='function'){
+          const labels={shortcuts:'Desktop/iframe 快捷键转发',configForms:'主题/语言/用量偏好同步',sessionPanelActivities:'会话面板待办活动',
+            contextMenus:'会话右键菜单',sidebarRightTabs:'右栏标签类型',sidebarRight:'右侧栏控制器',commandUi:'斜杠命令装饰',
+            'remote:workspaceFiles':'工作区文件面板','remote.workspaceFiles':'工作区文件面板',sessions:'会话服务',uiWorkspace:'工作区 UI',layout:'布局服务'}
+          for(const name of Object.keys(labels)) if(!ctx.get(name)) report('client.'+name,'可选 DSH Client 能力缺失；'+labels[name]+'已关闭，其余功能与 DSH 原标签可用')
+        }
         if (api.bindShortcuts) ctx.inject(['shortcuts'],scope=>scope.effect(
           ()=>api.bindShortcuts(scope.shortcuts),'dsh-icode: route Desktop shortcuts'))
-        ctx.inject(['configForms'],scope=>scope.effect(()=>followDisplay(scope.configForms),
-          'dsh-icode: follow DSH display preferences'))
+        ctx.inject(['configForms'],scope=>{
+          const forms=scope.configForms
+          if(typeof forms?.describe!=='function'||typeof forms?.get!=='function'||!forms?.developerTools?.enabled){
+            report('configForms','DSH 配置表单接口形状不兼容，主题/语言/用量显示同步已关闭；请在 DSH 标签调整外观')
+            return
+          }
+          scope.effect(()=>followDisplay(forms),'dsh-icode: follow DSH display preferences')
+        })
         const active = new Set()
         const status = (id, running) => {
           if (running) active.add(id)
@@ -318,8 +364,10 @@ window.__ModuleLoader__.load({
         })
         if (isIcode) {
           api.panel.writeClipboard=ui.writeClipboard
-          api.panel.installAside(require('react'),require('react-dom/client'),ui)
-          api.panel.installTraceMenus(require('react'),require('react-dom/client'),ui)
+          try{
+            api.panel.installAside?.(require('react'),require('react-dom/client'),ui)
+            api.panel.installTraceMenus?.(require('react'),require('react-dom/client'),ui)
+          }catch(error){report('panel.install','附加上下文/轨迹菜单安装失败：'+(error?.message||error))}
           api.running=active
           api.flows=new Map()
           api.pending=new Map()
@@ -406,32 +454,60 @@ window.__ModuleLoader__.load({
             // this navigator, then open the id it returns. Keep DSH's title
             // and placement logic, offering the choice only after success.
             scope.effect(()=>{
-              const workspace=scope.uiWorkspace,original=workspace.forkSession
+              const workspace=scope.uiWorkspace,original=workspace?.forkSession
+              if(typeof original!=='function'||!Object.isExtensible(workspace)){
+                report('uiWorkspace.forkSession','DSH 会话 fork 接口不可用或对象被冻结；原生 fork 保持可用，但 iCode 目的地选择已关闭')
+                return ()=>{}
+              }
               const fork=async(...args)=>{
                 const before=api.panel.current()||args[0]
                 const id=await original.apply(workspace,args)
                 return api.selected()?api.panel.chooseFork(id,before):id
               }
-              workspace.forkSession=fork
+              try{workspace.forkSession=fork}catch(error){
+                report('uiWorkspace.forkSession','无法包装 fork 接口：'+(error?.message||error)+'；原生 fork 保持可用')
+                return ()=>{}
+              }
               return ()=>{if(workspace.forkSession===fork)workspace.forkSession=original}
             },'dsh-icode: choose fork destination')
-            scope.effect(()=>scope.layout.panelInfo.subscribe(()=>{
-              if(scope.layout.panelInfo.getSnapshot().activePanelId!==api.panel.key)api.panel.leftMain()
-            }),'dsh-icode: follow panel navigation')
-            scope.effect(()=>scope.uiWorkspace.selection.subscribe(api.panel.selectionChanged),
-              'dsh-icode: close a narrow drawer when its session changes')
-            scope.remote.$on('icode/history-reset', id=>{
+            scope.effect(()=>{
+              const info=scope.layout?.panelInfo
+              if(typeof info?.subscribe!=='function'||typeof info?.getSnapshot!=='function'){
+                report('layout.panelInfo','DSH 面板状态接口不可用；iCode 面板切回对话时的自动收起已关闭')
+                return ()=>{}
+              }
+              return info.subscribe(()=>{if(info.getSnapshot().activePanelId!==api.panel.key)api.panel.leftMain()})
+            },'dsh-icode: follow panel navigation')
+            scope.effect(()=>{
+              const selection=scope.uiWorkspace?.selection
+              if(typeof selection?.subscribe!=='function'){
+                report('uiWorkspace.selection','DSH 会话选择观察接口不可用；窄屏侧栏随会话切换自动关闭已停用')
+                return ()=>{}
+              }
+              return selection.subscribe(api.panel.selectionChanged)
+            },'dsh-icode: close a narrow drawer when its session changes')
+            ctx.remote.$on('icode/history-reset', id=>{
               window.dispatchEvent(new CustomEvent('icode:history-reset',{detail:{id}}))
               // Native retry, rollback and CLI edits can replace a suffix or
               // shorten the log. A DSH follow stream accepts only ONE snapshot.
               // Reset only this session's projection cursors and let DSH open
               // a fresh subscription. The composer and its draft stay alive.
-              const ref=scope.sessions.retainAgentScope(id)
+              if(typeof scope.sessions?.retainAgentScope!=='function'||typeof scope.sessions?.binding!=='function'){
+                report('sessions.projection','DSH 会话投影内部接口不可用；历史重置后的实时投影刷新已关闭，刷新页面可恢复')
+                return
+              }
+              let ref
               try{
+                ref=scope.sessions.retainAgentScope(id)
                 const {session}=scope.sessions.binding(id)
+                if(typeof session?.projections?.clear!=='function'||typeof session?.resync!=='function'){
+                  report('sessions.projection','DSH 会话投影形状变化；历史重置后的实时投影刷新已跳过，原生会话未受影响')
+                  return
+                }
                 session.projections.clear()
                 session.resync().catch(api.panel.error)
-              }finally{ref.release()}
+              }catch(error){report('sessions.projection','历史重置投影刷新失败：'+(error?.message||error))}
+              finally{ref?.release?.()}
             })
             api.panel.bind({
               layout:scope.layout,
@@ -467,21 +543,25 @@ window.__ModuleLoader__.load({
             name:'sidebar.footer.action',id:'dsh-icode-footer',order:100,
           }, Footer))
           ctx.slots.inject('conversation.session.header.actions',()=>{
-            // Reuse the session-scoped store and selector DSH binds to its
-            // own tab clicks. This also opens views folded into More.
-            const header=ctx.slots.entriesOfSlot('conversation.session.header')[0]
+            // Optional internal enhancement: when entries or the header store
+            // shape is unavailable, register the activity without the shared store.
+            let header
+            try{header=typeof ctx.slots.entriesOfSlot==='function'?ctx.slots.entriesOfSlot('conversation.session.header')?.[0]:undefined}catch(error){report('slots.entriesOfSlot','读取会话头内部条目失败：'+(error?.message||error))}
+            if(!header?.store||typeof header?.inject!=='function') report('slots.entriesOfSlot','DSH 会话头条目接口不可用/形状变化；活动标签已降级为独立只读渲染')
             return ctx.slots.register({
               name:'conversation.session.header.actions',id:'dsh-icode-activity',order:-9,
               store:header?.store,
-              inject:(sessionId,actions)=>({navigation:header?.inject?.(sessionId,actions)}),
+              inject:(sessionId,actions)=>({navigation:typeof header?.inject==='function'?header.inject(sessionId,actions):undefined}),
             },Activity)
           })
           // DSH's optional developer tab owns this child slot. Its registration
           // can arrive after ours. Change only the label in the iCode document,
           // keeping its renderer, saved id and deep links to requests intact.
           ctx.slots.inject('conversation.trajectory.images',()=>{
-            const raw=ctx.slots.entries('conversation.view').find(e=>e.options.id==='trajectory')?.options
-            if(!raw||Object.isFrozen(raw))return
+            let raw
+            try{raw=typeof ctx.slots.entries==='function'?ctx.slots.entries('conversation.view').find(e=>e.options.id==='trajectory')?.options:undefined}catch(error){report('slots.entries','读取视图内部条目失败：'+(error?.message||error))}
+            if(!raw){report('slots.entries','DSH 视图条目接口不可用；DSH 轨迹标签保持原名');return}
+            if(Object.isFrozen(raw)){report('slots.entries','DSH 视图条目被冻结；DSH 轨迹标签保持原名');return}
             const label=raw.label
             const detail=()=>{
               const value=typeof label==='function'?label():label

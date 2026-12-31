@@ -1,44 +1,79 @@
-import { randomUUID } from 'node:crypto'
+import {randomUUID} from 'node:crypto'
 
-// These tools manage the DSH agent graph itself or require a live DSH
-// session. No artificial DSH agent is created to stand in for iCode.
-const scoped = /^(?:agent_team|team_task|subagent|session_control|session_query|goal|schedule|job|plugin_manager|ask_user_question|update_plan|todo_write|plan_mode|run_code)(?:_|$)/
-
+// DSH tools may only run outside a DSH Agent when their definition declares an
+// independent host. Names are never used to guess safety: DSH's built-in and
+// third-party stateful tools (agent_teams_*, session_search, terminal_*, bash,
+// write, cua_run_code, ops_*, remote_ssh_*, skill, ...) stay hidden unless the
+// user explicitly opts them in through config.tools.allow.
 export class DshTools {
-  constructor(registry, options = {}, attachments) {
+  constructor(registry, options = {}, attachments, logger) {
     this.registry = registry
     this.attachments = attachments
-    this.allow = options.allow && new Set(options.allow)
-    this.deny = new Set(options.deny || [])
+    this.logger = logger
     this.enabled = options.enabled !== false
+    this.allow = Array.isArray(options.allow) ? new Set(options.allow) : null
+    this.deny = new Set(options.deny || [])
+    this.problem = ''
+    this.mode = this.allow ? 'explicit-allow' : 'independent-metadata'
   }
 
-  allowed(name) {
-    return this.enabled && !this.deny.has(name) &&
-      (this.allow ? this.allow.has(name) : !scoped.test(name))
+  note(message) {
+    this.problem = message
+    this.logger?.warn?.('[dsh-icode] DSH 工具桥：' + message)
+  }
+
+  allowed(definition) {
+    if (!definition || !this.enabled || this.deny.has(definition.name)) return false
+    if (this.allow) return this.allow.has(definition.name)
+    return definition.host === 'independent'
+  }
+
+  status() {
+    return {
+      enabled: this.enabled, mode: this.mode, allow: this.allow ? [...this.allow] : null,
+      deny: [...this.deny], problem: this.problem,
+      summary: !this.enabled ? 'DSH 工具桥已关闭（config.tools.enabled=false）'
+        : this.problem ? ('DSH 工具桥不可用：' + this.problem + '；iCode 原生功能仍可用')
+        : this.allow ? '仅显式 allow 列表可用'
+        : '默认仅暴露定义标记为 independent 的 DSH 工具；其他工具需在 config.tools.allow 显式授权',
+    }
   }
 
   catalog() {
+    this.problem = ''
     if (!this.enabled) return []
-    return this.registry.getAll()
-      .filter(({name}) => this.allowed(name))
-      .map(({name, description, parameters}) => ({ name, description, parameters }))
+    let all
+    try { all = this.registry.getAll() } catch (e) {
+      this.note((e?.message || String(e)).slice(0, 300))
+      return []
+    }
+    return all.filter(definition => this.allowed(definition))
+      .map(({name, description, parameters}) => ({name, description, parameters}))
   }
 
   async execute(name, args, signal) {
     signal.throwIfAborted()
-    if (!this.allowed(name) || !this.registry.get(name)) throw new Error('DSH 工具不可用')
+    let definition
+    try { definition = this.registry.get(name) } catch (e) {
+      throw new Error('DSH 工具服务不可用：' + (e?.message || String(e)).slice(0, 300))
+    }
+    if (!this.allowed(definition)) throw new Error('DSH 工具不可用或未授权')
     const calls = [{ type:'tool-call', id:randomUUID(), name, arguments: JSON.stringify(args) }]
     const { results } = await this.registry.execute({calls, signal})
     const {result} = results[0]
     // Only the post-policy model-visible projection crosses this boundary.
     const text = result.content.filter(x => x.type === 'text').map(x => x.text).join('\n')
-    if (result.isError) throw new Error(text || result.error?.message || 'DSH tool failed')
+    if (result.isError) {
+      const detail = result.error?.info?.reason || result.error?.message || result.error?.info?.code
+      throw new Error(text || detail || 'DSH tool failed')
+    }
     const content=[]
     let remaining=16*1024*1024
     for(const part of result.content){
       if(part.type==='text'){content.push({type:'text',text:part.text});continue}
-      if(!['image','file'].includes(part.type)||!part.attachment||!this.attachments)continue
+      if(!['image','file'].includes(part.type))continue
+      if(!this.attachments) throw new Error('DSH 附件服务不可用，无法回传 '+part.type+' 内容；请启用 attachments 后重试')
+      if(!part.attachment) throw new Error('DSH '+part.type+' 内容缺少附件引用，拒绝把丢失字节当成功')
       const ref=part.attachment
       const isImage=part.type==='image'
       if(isImage&&!part.offloaded&&ref.bytes<=remaining){
