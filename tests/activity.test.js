@@ -120,7 +120,7 @@ test('live to-do list, native subagent and user interrupt of sleep',async t=>{
   const {rt,id,req}=await setup(t)
   const todos=[{content:'unit',status:'in_progress',active_form:'demo'}]
   rt.fx.model.actions=[
-    {trigger:'child-explore',name:'explore_agent',args:{prompt:'child-task-only'}},
+    {trigger:'child-explore',name:'sub_agent',args:{action:'start',profile:'explore_agent',prompt:'child-task-only'}},
     {trigger:'todo-fixture',name:'todo_write',args:{todos}},
     {trigger:'skip-delay',name:'sleep',args:{seconds:10,reason:'short unit delay'}},
   ]
@@ -148,17 +148,28 @@ test('rate limit skip and child invocation failure decisions execute through iCo
   await rt.done(id)
   assert.equal(rt.fx.model.calls.length,2)
   assert.equal((await req('monitor')).waitId,'')
-  rt.fx.model.actions=[{trigger:'child-explore',name:'explore_agent',args:{prompt:'child-task-only'}}]
+  rt.fx.model.actions=[{trigger:'child-explore',name:'sub_agent',args:{action:'start',profile:'explore_agent',prompt:'child-task-only'}}]
   for(const action of ['retryAgent','abortAgent']){
     rt.fx.model.failures=[{trigger:'child-task-only',remaining:1,status:400}]
     await rt.prompt(id,'child-explore '+action)
     const [child,reason]=await until(async()=>Object.entries((await req('monitor')).paused)[0],'child pause')
-    assert.match(reason,/400/)
+    // iCode 0.43 collapses the child HTTP failure to a localized pause reason;
+    // older versions surfaced the status code. Both are real pause evidence.
+    assert.match(reason,/Subagent execution failed\.|400/)
     await req('controlAction',{id:child,action})
     await rt.done(id)
     const s=await req('monitor')
     assert.deepEqual(s.paused,{})
-    assert.ok(s.events.some(e=>e.invocation===child&&e.kind===(action==='retryAgent'?'InvocationResumed':'InvocationAborted')))
+    if(action==='retryAgent'){
+      assert.ok(s.events.some(e=>e.invocation===child&&e.kind==='InvocationResumed'))
+    }else{
+      // iCode 0.43 async sub-agent abort ends the invocation through
+      // InvocationProgress + TurnFinished without emitting InvocationAborted;
+      // the pause card must still disappear and the turn must settle.
+      assert.ok(s.events.some(e=>e.invocation===child&&['InvocationAborted','InvocationProgress'].includes(e.kind)))
+      assert.equal(s.running,false)
+      assert.ok(!s.events.some(e=>e.invocation===child&&e.kind==='InvocationResumed'))
+    }
   }
   assert.equal(await rt.chat(id,'new question'),'iCode OK')
 })

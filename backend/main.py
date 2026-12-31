@@ -23,6 +23,7 @@ from chrys.service.profiles.models.resolver import resolve_active_profile
 from chrys.service.profiles.models.schema import is_model_profile_selectable
 from chrys.service.state.store import JsonFileStateStore
 
+import compat
 from engine import Chat
 from activity import follow_job
 from commands import command_rpc
@@ -62,12 +63,19 @@ class Backend:
         self.history_writer = support.PromptHistoryWriter()
         self.instance_id = uuid4().hex
         self.creation = asyncio.Lock()
+        self.models, self.agents, self.default_model, self.default_agent = {}, {}, "", ""
+        # Probe the installed private iCode API once, before any user command.
+        # A drifted or future iCode stays isolated: no writes, readable reason.
+        self.compat = compat.evaluate()
 
     def debug(self, *args):
         if os.getenv("DSH_ICODE_DEBUG") == "1":
             print(*args, file=sys.stderr, flush=True)
 
     async def load(self, loaded):
+        if not self.compat["ok"]:
+            self.debug("iCode compatibility gate closed:", self.compat["message"][:200])
+            return
         await self.reload_catalogs(loaded)
         await self.refresh()
 
@@ -198,6 +206,8 @@ class Backend:
 
     async def open(self, stream_id, method, args):
         req = args.get("request", args)
+        if not self.compat["ok"]:
+            raise compat.IncompatibleIcode(self.compat["message"])
         sid = None
         if method == "session/follow":
             sid = req["address"]["sessionId"]
@@ -267,6 +277,8 @@ class Backend:
 
     async def command(self, method, args, tools):
         req = args.get("request", args)
+        if method != "backend/info" and not self.compat["ok"]:
+            raise compat.IncompatibleIcode(self.compat["message"])
         if method.startswith("workflow/"):
             return await self.flows.command(method.split("/")[1], req, tools)
         if method.startswith("config/"):
@@ -337,9 +349,10 @@ class Backend:
         if method == "backend/refresh":
             return await self.refresh_backend()
         if method == "backend/info":
-            if req.get("refresh"):
+            if req.get("refresh") and self.compat["ok"]:
                 await self.refresh_backend()
             return {"version": icode_version, "models": len(self.models), "sandbox": guard.status_report(),
+                    "compatibility": self.compat,
                     "tools": [{"name": public_name(t["name"]), "original": t["name"],
                                "description": t["description"]} for t in tools]}
         if method == "models/catalog":
@@ -364,7 +377,9 @@ class Backend:
                        {"value": "icode-bypass", "name": "iCode 跳过审批", "description": "允许工具直接执行"}]
             return {"options": options, "defaultOptions": options, "defaultPreset": "icode-"+self.new_chat_mode}
         if method == "permissionPresets/set":
-            chat = self.chat(args.get("agentId") or req.get("sessionId"))
+            # Accept both the real DSH payload (args are the request) and the
+            # nested {request:{...}} transport form used by the worker tests.
+            chat = self.chat(req.get("agentId") or req.get("sessionId"))
             async with chat.lock:
                 return await chat.set_mode({"danger-full-access":"bypass", "icode-manual":"manual",
                                             "auto":"auto", "icode-auto":"auto", "icode-bypass":"bypass"
@@ -487,6 +502,12 @@ class Backend:
                                                req.get("zip") is True)
             if method == "session/rename":
                 return await chat.rename(req["title"])
+            if method == "session/fork":
+                # fork() owns its chat.lock scope so it can release it before
+                # refreshing/creating (avoids lock-order inversion with
+                # workspace edits that hold the creation lock while waiting
+                # for chat.lock).
+                return await chat.fork(req)
             async with chat.lock:
                 return await chat.session_action(method.split("/")[1], req, tools)
         # No DSH account, credential management, computer control or scheduled

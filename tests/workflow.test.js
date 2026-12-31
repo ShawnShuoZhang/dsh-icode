@@ -213,7 +213,7 @@ test('workflow agent review decisions and opt-in DSH tools in a nested native su
     async execute(){hits++;return 'DSH-demo-1234abcd'},
   })
   const {workflow}=addFlow(fx,agent)
-  fx.model.actions=[{trigger:'delegate-sample',name:'general_agent',args:{prompt:'tool-test child'}},
+  fx.model.actions=[{trigger:'delegate-sample',name:'sub_agent',args:{action:'start',profile:'general_agent',prompt:'tool-test child'}},
     {trigger:'native-edit',name:'write_file',args:{path:'edit.md',content:'text-102',overwrite:true}}]
   await session('approval',{mode:'auto'})
   fx.model.judge={approved:false,reason:'manual required'}

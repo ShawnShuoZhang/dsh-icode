@@ -122,6 +122,19 @@ test('native fork, confirmed rollback with a real tool edit, branch independence
   await call('backend/refresh')
   assert.ok(!(await call('session/list')).items.some(i=>i.sessionId===id))
   assert.ok((await call('session/list')).items.some(i=>i.sessionId===branch))
+  // fork at an earlier recorded turn end trims only the new branch. The
+  // source conversation and working tree stay untouched.
+  const branchEvents=(await session(branch,'events')).records
+  const firstEnd=branchEvents.find(r=>r.event.type==='turn/end')
+  const earlier=await session(branch,'fork',{atSeq:firstEnd.event.seq})
+  assert.notEqual(earlier.sessionId,branch)
+  const earlierText=(await session(earlier.sessionId,'copy',{args:'all'})).text
+  assert.match(earlierText,/TEST-917/)
+  assert.doesNotMatch(earlierText,/native-edit/)
+  assert.match((await session(branch,'copy',{args:'all'})).text,/native-edit/)
+  assert.equal(readFileSync(path,'utf8'),'before\n')
+  await assert.rejects(session(branch,'fork',{atSeq:99999}),/分叉位置无效/)
+  await session(earlier.sessionId,'delete',{confirm:true})
 })
 
 test('native recent directories are seeded, ordered, shared, and honor the disabled setting',async t=>{
@@ -161,9 +174,22 @@ test('workspace roots, switching live agents, approval modes, reload and moving 
   assert.equal(await req('agent',{agent:'QA'}),'QA')
   assert.equal(await chat(id,'remember-me'),'RECALLED-917')
   assert.equal(await req('agent',{agent:'Code'}),'Code')
+  const defaults=async()=>((await call('config/settings',{sessionId:id})).fields
+    .find(f=>f.key==='approval.default_mode')||{}).value
+  const defaultBefore=await defaults()
   for (const mode of ['auto','bypass','manual']){
+    // The host is already alive here: these are real live-mode switches.
     assert.equal((await req('approval',{mode})).currentValue,'icode-'+mode)
+    assert.equal((await req('monitor')).mode,mode)
   }
+  for (const [value,mode] of [['icode-manual','manual'],['icode-auto','auto'],['auto','auto'],
+                              ['icode-bypass','bypass'],['danger-full-access','bypass']]){
+    assert.equal((await call('permissionPresets/set',{agentId:id,value})).currentValue,'icode-'+mode)
+    assert.equal((await req('monitor')).mode,mode)
+  }
+  await call('permissionPresets/set',{agentId:id,preset:'icode-manual'})
+  assert.equal((await req('monitor')).mode,'manual')
+  assert.equal(await defaults(),defaultBefore,'session approval switches must not rewrite the iCode default')
   assert.equal((await req('reload')).agent,'Code')
   const dest=(await call('workspace/create',{title:'ic-dest',path:other})).workspace
   assert.equal((await req('chdir',{workspaceId:dest.workspaceId,confirm:true})).cwd,other)
@@ -171,6 +197,42 @@ test('workspace roots, switching live agents, approval modes, reload and moving 
   await call('workspace/delete',{workspaceId:dest.workspaceId})
   assert.equal(await chat(id,'remember-me'),'RECALLED-917')
   assert.equal((await call('workspace/catalog',{sessionId:id})).workspaces.filter(i=>i.native).length,1)
+  // fork takes chat.lock and releases it before refresh/create; workspace
+  // edits (`updateEnvironment`, the shared path for add/remove folder/delete)
+  // take creation first and then chat.lock. Run them concurrently in both
+  // launch orders and repeat to catch a lock-order inversion. Alternate with
+  // rename and with fork-at-earlier-turn (which trims the new branch).
+  const firstEnd=(await req('events')).records.find(r=>r.event.type==='turn/end')
+  const base=other, extra=fx.cwd
+  let wsKey=(await call('icode/chats')).find(c=>c.id===id).workspaceId
+  for(let n=0;n<20;n++){
+    const run=async(second,lockedEdit)=>{
+      const forkArgs=n%3===0?{atSeq:firstEnd.event.seq}:{}
+      const a=session(id,'fork',forkArgs)
+      const b=lockedEdit
+        ? call('workspace/updateEnvironment',{workspaceId:wsKey,
+            resources:n%4===0?[{kind:'dir',path:base}]:[{kind:'dir',path:base},{kind:'dir',path:extra}]})
+        : call('workspace/rename',{workspaceId:wsKey,title:'ic-ws-rename-'+n})
+      const tasks=second?[b,a]:[a,b]
+      const result=await Promise.race([
+        Promise.all(tasks),
+        new Promise((_,reject)=>setTimeout(()=>reject(new Error('fork/workspace deadlock after 5s')),5000)),
+      ])
+      const forkResult=result[second?1:0], workspaceResult=result[second?0:1]
+      assert.ok(forkResult.sessionId)
+      assert.ok(workspaceResult.workspace.workspaceId)
+      wsKey=workspaceResult.workspace.workspaceId
+      if(lockedEdit){
+        const roots=await call('session/roots',{sessionId:id})
+        assert.deepEqual([...roots].sort(), (n%4===0?[base]:[base,extra]).sort())
+      }else assert.equal(workspaceResult.workspace.title,'ic-ws-rename-'+n)
+    }
+    await run(n%2===1,n%2===0)
+    const listed=await call('icode/chats')
+    assert.equal(listed.length,n+2)
+  }
+  assert.equal((await call('backend/info')).compatibility.ok,true)
+  assert.equal(await chat(id,'remember-me'),'RECALLED-917')
 })
 
 test('image choice checks uploads and inline references without consuming or sending either',async t=>{

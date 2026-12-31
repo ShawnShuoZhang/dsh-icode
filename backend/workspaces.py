@@ -271,13 +271,25 @@ class Workspaces:
             folders = [f for f in folders if identity(f) != identity(path)]
         # Release idle iCode hosts before changing their directory grants.
         # Their next turn will restore history with the new native definition.
-        if any(c.running or c.lock.locked() or c.host and c.host.running_background_tasks for c in affected):
+        if any(c.running or c.host and c.host.running_background_tasks for c in affected):
             raise ValueError("请先结束工作区中正在进行的任务，再修改目录。")
         held = []
         try:
             for chat in affected:
-                await chat.lock.acquire()
+                # Serialize with fork/prompt/etc. rather than rejecting merely
+                # because a short-lived chat.lock is held.  fork never waits
+                # for the global creation lock while holding chat.lock, so
+                # creation -> chat.lock here cannot invert into a deadlock.
+                try:
+                    await asyncio.wait_for(chat.lock.acquire(), timeout=5)
+                except TimeoutError as exc:
+                    raise ValueError("工作区中的其他操作尚未结束，请稍后重试。") from exc
                 held.append(chat.lock)
+            # Re-check after taking every lock: a turn may have started while
+            # we were waiting for the previous chat's lock.
+            for chat in affected:
+                if chat.running or chat.host and chat.host.running_background_tasks:
+                    raise ValueError("请先结束工作区中正在进行的任务，再修改目录。")
                 chat.require_releasable()
             if method != "delete":
                 await asyncio.to_thread(self.registry.check_folders, primary, folders)

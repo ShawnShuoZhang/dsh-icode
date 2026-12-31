@@ -130,13 +130,27 @@ export async function extended({page,ic,fx,visible,submit,tab,root,errors}){
       await close()
     }
     await save()
-    fx.model.actions=[{trigger:'tool-delegation',name:'general_agent',args:{prompt:'tool-test child'}}]
+    fx.model.actions=[{trigger:'tool-delegation',name:'sub_agent',args:{action:'start',profile:'general_agent',prompt:'tool-test child'}}]
     const shared=call=>call.tools.map(t=>t.function.name).filter(k=>k.startsWith('dsh_'))
     await submit(ic,'tool-delegation')
     await by(ic,'允许一次').click()
-    await ic.getByText(/^DSH-demo-[0-9a-f]{8}$/).first().waitFor()
+    // iCode 0.43 async sub-agents report back through reminders; the child's
+    // own tool result is authoritative in monitor events rather than a new
+    // top-level assistant bubble. Wait for execution + parent turn idle.
+    const monitor=()=>ic.locator('body').evaluate(()=>window.dshIcode
+      .request('session/monitor',{sessionId:window.dshIcode.panel.current()}))
+    const state=await until(async()=>{
+      const m=await monitor()
+      const hit=(m.events||[]).find(e=>e.kind==='InvocationToolCallResult'&&e.origin==='sub_agent'&&
+        e.tool_name==='dsh_test_echo'&&/^DSH-demo-[0-9a-f]{8}$/.test(String(e.text||'')))
+      return hit&&!m.running?{m,hit}:null
+    },'nested DSH tool result and parent turn end',30000)
+    assert.match(String(state.hit.text),/^DSH-demo-/)
+    assert.ok(state.m.events.some(e=>e.kind==='InvocationStarted'&&e.origin==='sub_agent'&&e.tool_name==='general_agent'))
     const rows=fx.model.calls.filter(c=>c.model==='ic-test')
-    assert.equal(rows.length,4)
+    // iCode 0.43 async sub-agents add reminder/report passes; all must expose
+    // only the opted-in DSH tool to the model.
+    assert.ok(rows.length>=4, rows.length)
     for(const c of rows)assert.deepEqual(shared(c),['dsh_test_echo'])
     await submit(ic,'/tools')
     await by(tools,'关闭共享').click()
@@ -327,11 +341,16 @@ export async function extended({page,ic,fx,visible,submit,tab,root,errors}){
     console.log('Browser: iCode starts with no profiles, adds model, chat and reload')
   }
   async function activity(){
+    // iCode 0.43 async sub-agents keep the parent turn alive through
+    // reminder/report passes; `running` is the authoritative completion flag.
+    const idle=()=>until(async()=>!await ic.locator('body').evaluate(()=>window.dshIcode
+      .request('session/monitor',{sessionId:window.dshIcode.panel.current()})).then(s=>s.running),
+      'iCode activity turn completion',30000)
     const note=join(fx.cwd,'example.md')
     writeFileSync(note,'before\n')
     fx.model.actions=[
       {trigger:'try-write',name:'write_file',args:{path:'example.md',content:'after\n',overwrite:true}},
-      {trigger:'child-explore',name:'explore_agent',args:{prompt:'child-task-only'}},
+      {trigger:'child-explore',name:'sub_agent',args:{action:'start',profile:'explore_agent',prompt:'child-task-only'}},
       {trigger:'web-sleep-18',name:'sleep',args:{seconds:20,reason:'Web skip fixture'}},
       {trigger:'mark-todo',name:'todo_write',args:{todos:[{content:'unit-test-todo',status:'in_progress',active_form:'demo'}]}},
       {trigger:'job-fixture',name:'pwsh',args:{command:"Write-Output 'ALPHA_WEB'; Start-Sleep -Seconds 30",reason:'Web fixture'}},
@@ -348,17 +367,21 @@ export async function extended({page,ic,fx,visible,submit,tab,root,errors}){
     await visible(ic,'TOOL-FINISHED')
     assert.equal(readFileSync(note,'utf8'),'after\n')
     await submit(ic,'child-explore')
-    await ic.getByText('TOOL-FINISHED',{exact:true}).nth(1).waitFor()
+    await idle()
+    await ic.getByText(/iCode OK/).last().waitFor()
     await submit(ic,'mark-todo')
-    await ic.getByText('TOOL-FINISHED',{exact:true}).nth(2).waitFor()
+    await idle()
     const todo=ic.locator('[data-activity-item]').filter({hasText:'unit-test-todo'})
     await todo.locator('[data-activity-text]').waitFor()
     await snap('todos')
     await todo.locator('[data-activity-text]').click()
     await view('tasks').getByText('unit-test-todo',{exact:true}).first().waitFor()
     await view('tasks').getByText('Explore Agent',{exact:true}).first().waitFor()
+    await view('tasks').getByText(/已返回/).first().waitFor()
     await view('tasks').locator('summary').filter({hasText:/执行结果 ·/}).first().click()
-    await view('tasks').getByText('iCode OK',{exact:true}).first().waitFor()
+    // Async delegation: the sub_agent tool result is the child run receipt;
+    // the child's own final text is delivered through the report reminder.
+    await view('tasks').getByText(/run_id/).first().waitFor()
     await snap('activity')
     await close()
     await submit(ic,'web-sleep-18')
@@ -370,7 +393,7 @@ export async function extended({page,ic,fx,visible,submit,tab,root,errors}){
     await skip.waitFor({state:'hidden',timeout:6000})
     await view('tasks').locator('details').filter({hasText:'Sleep skipped by user'}).first().waitFor({timeout:6000})
     await close()
-    await ic.getByText('TOOL-FINISHED',{exact:true}).nth(3).waitFor()
+    await idle()
     console.log('Browser: skip the active sleep from iCode status and confirm the native result')
     const chatId=()=>ic.locator('body').evaluate(()=>window.dshIcode.panel.current())
     const firstId=await chatId()

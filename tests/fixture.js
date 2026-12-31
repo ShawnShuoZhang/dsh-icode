@@ -74,6 +74,6 @@ export async function fixture({models=['ic-test','ic-alt']}={}) {
     model.closeAllConnections()
     model.close()
     if (existsSync(dir) && dir.startsWith(prefix) && !process.env.KEEP_FIXTURE)
-      rmSync(dir, {recursive:true, force:true, maxRetries:4, retryDelay:250})
+      rmSync(dir, {recursive:true, force:true, maxRetries:12, retryDelay:300})
   } }
 }

@@ -1,6 +1,6 @@
 // Optional end-to-end test. Uses a real DSH web profile, Python iCode,
 // Chromium and local model. Only the isolated test directories are modified.
-import {spawn, execFileSync, execFile} from 'node:child_process'
+import {spawn, spawnSync, execFileSync, execFile} from 'node:child_process'
 import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs'
 import {promisify} from 'node:util'
 import {once} from 'node:events'
@@ -26,7 +26,13 @@ if(process.argv.includes('--support'))execFileSync('git',['init','-b','demo/bran
   windowsHide:true,env:fx.env,stdio:'pipe',
 })
 const launcher = join(process.env.DSH_ICODE_TEST_ROOT || root, 'scripts/start.js')
-const opts = {env:{...fx.env, DSH_CLI:findCli()}, windowsHide:true, cwd:fx.cwd}
+const webEnv={...fx.env, DSH_CLI:findCli(), DSH_ICODE_WORKDIR:fx.cwd}
+// A browser run may itself be launched from inside a DSH host shell. Never leak
+// the host's profile/session variables into the isolated test Web server.
+for(const name of Object.keys(webEnv)){
+  if(/^DSH_(?:PROFILE|PROFILE_DIR|SHELL|SESSION_ID|WEB_URL|NODE_EXECUTABLE|INSTALL_DIR)$/.test(name))delete webEnv[name]
+}
+const opts = {env:webEnv, windowsHide:true, cwd:fx.cwd}
 const missing = process.argv.includes('--missing-icode')
 if (missing) opts.env.DSH_ICODE_PYTHON = join(fx.dir,'uninstalled-python')
 let child, page, browser
@@ -265,10 +271,15 @@ try {
   await browser?.close()
   if (child && child.exitCode === null) {
     const exited = once(child,'exit')
-    child.kill()
+    if (process.platform === 'win32') {
+      // The launcher node process owns cmd -> Electron -> Python. Killing only
+      // the launcher leaves the DSH Web child holding the fixture directory.
+      try { spawnSync('taskkill',['/pid',String(child.pid),'/T','/F'],{windowsHide:true,stdio:'ignore'}) }
+      catch { child.kill() }
+    } else child.kill()
     await exited
     // On Windows the Python child receives EOF after the CLI handle closes.
-    await delay(1300)
+    await delay(1600)
   }
   try {
     if(installed&&hasBundle()){

@@ -1,11 +1,13 @@
 """Chat operations. Always let the iCode engine own changes to a live conversation."""
 import asyncio
 import difflib
+import inspect
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
+import compat
 from chrys.foundation.events import types as ev
 from chrys.foundation.models.workspace import WorkspaceConfirmation
 from chrys.foundation.models.workspace_operations import WorkspaceOperation
@@ -31,8 +33,12 @@ async def publish(host, event, *observed):
         for kind in types:
             await bus.unsubscribe(kind, capture)
     result = getattr(event, "result", None)
-    if result and result.error and not (result.rollback and result.rollback.reached_target):
-        raise ValueError(result.error.message)
+    # Result dataclasses differ by event (e.g. ApprovalModeResult has no
+    # ``error``/``rollback`` in 0.43); inspect the fields they actually expose.
+    error = getattr(result, "error", None)
+    rollback = getattr(result, "rollback", None)
+    if error and not (rollback and getattr(rollback, "reached_target", False)):
+        raise ValueError(getattr(error, "message", str(error)))
     for row in reversed(seen):
         if isinstance(row, observed):
             return row
@@ -74,7 +80,9 @@ def patch_for(item, limit=500000):
 
 def as_diff(store, native_id, cwd, req, mutations=None):
     """Compare iCode snapshots. The browser selects a period, never a disk filename."""
-    from chrys.app.tui.screens.diff import load_diff_entries_by_period
+    # iCode 0.43 moved this helper from the TUI diff screen to the mutation
+    # service.  Resolve new-first and keep the old location as a fallback.
+    load_diff_entries_by_period = compat.get_helper("diff.load_diff_entries_by_period")
     data = load_diff_entries_by_period(store, native_id, cwd, mutations_data=mutations)
     period = int(req.get("period") or 0)
     entries = data.per_period_entries.get(period, []) if period else data.all_entries
@@ -179,9 +187,11 @@ class RollbackPreview:
 
 def project_rollback(tracker, coordinator, target, cwd):
     """Use the same plan and inverse diff as the iCode rollback picker."""
-    from chrys.app.tui.screens.diff.rollback_modal import (
-        _entries_for_target, filter_and_dedupe_entries, plan_for_target,
-    )
+    # 0.43 split the rollback modal helpers into service.mutations.*; old TUI
+    # locations remain the fallback for pre-0.43 installations.
+    plan_for_target = compat.get_helper("rollback.plan_for_target")
+    _entries_for_target = compat.get_helper("rollback.entries_for_target")
+    filter_and_dedupe_entries = compat.get_helper("rollback.filter_and_dedupe_entries")
     plan = plan_for_target(tracker, target)
     if plan is None:
         return [], None
@@ -232,8 +242,15 @@ class SessionActions:
         if mode not in {a.value for a in ApprovalMode}:
             raise ValueError("不支持的审批模式")
         if self.host:
+            # 0.43 replaced the old ``persist`` keyword with ``reserve_write``.
+            # Never pass ``persist``; omitting reserve_write keeps this change
+            # scoped to the live session and never rewrites iCode defaults.
+            parameters = inspect.signature(ev.SetApprovalMode).parameters
+            options = {"session_id": self.native_id, "mode": mode}
+            if "persist" in parameters:
+                options["persist"] = False
             changed = await publish(self.host, ev.SetApprovalMode(
-                session_id=self.native_id, mode=mode, persist=False), ev.ApprovalModeUpdated)
+                **options), ev.ApprovalModeUpdated)
             mode = changed.mode
             if changed.prejudge_warning:
                 self.log("Warning", changed.prejudge_warning.message)
@@ -352,34 +369,49 @@ class SessionActions:
         return {"title": self.title, "seq": seq}
 
     async def fork(self, req):
-        require_idle(self)
-        if self.blank:
-            raise ValueError("当前会话还没有可以分叉的对话")
-        await self.history()
-        await self.start()
-        engine = self.host.engine
-        target = engine.current_turn_number
-        if req.get("atSeq") is not None:
-            cut = int(req["atSeq"])
-            if not 0 <= cut <= self.seq:
-                raise ValueError("分叉位置无效")
-            completed = [r["event"]["data"]["turn"] for r in self.records[:cut+1]
-                         if r["event"]["type"] == "turn/end"]
-            target = completed[-1] if completed else 0
-            if target < engine.current_turn_number and target not in engine.available_rollback_turns():
-                raise ValueError("iCode 没有保留这个位置的快照")
+        # Lock ordering: chat.lock is never held while acquiring the global
+        # creation lock.  Workspace edits acquire creation first and then the
+        # chat locks; holding chat.lock across app.create/app.refresh here made
+        # the two operations deadlock.  The RPC layer therefore calls fork
+        # without an outer chat.lock and this method scopes it explicitly.
+        async with self.lock:
+            require_idle(self)
+            if self.blank:
+                raise ValueError("当前会话还没有可以分叉的对话")
+            await self.history()
+            await self.start()
+            engine = self.host.engine
+            current_turn = engine.current_turn_number
+            target = current_turn
+            if req.get("atSeq") is not None:
+                cut = int(req["atSeq"])
+                if not 0 <= cut <= self.seq:
+                    raise ValueError("分叉位置无效")
+                completed = [r["event"]["data"]["turn"] for r in self.records[:cut+1]
+                             if r["event"]["type"] == "turn/end"]
+                target = completed[-1] if completed else 0
+                if target < current_turn and target not in engine.available_rollback_turns():
+                    raise ValueError("iCode 没有保留这个位置的快照")
+            workspace_id = self.app.spaces.mapping[self.id]
+            preset = self.preset
+            new_native_id = ""
+            if target != 0:
+                event = await publish(self.host, ev.SessionFork(session_id=self.native_id), ev.SessionForked)
+                new_native_id = event.new_session_id
+        # No chat.lock is held here: refresh/create may take the creation lock
+        # while a workspace edit waits for this chat's lock.
         if target == 0:
-            return await self.app.create({"workspaceId": self.app.spaces.mapping[self.id], "agentPreset": self.preset})
-        event = await publish(self.host, ev.SessionFork(session_id=self.native_id), ev.SessionForked)
+            return await self.app.create({"workspaceId": workspace_id, "agentPreset": preset})
         await self.app.refresh()
-        child = next((c for c in self.app.chats.values() if c.native_id == event.new_session_id), None)
+        child = next((c for c in self.app.chats.values() if c.native_id == new_native_id), None)
         if not child:
             raise ValueError("iCode 分支已保存，请刷新会话列表")
-        if target < engine.current_turn_number:
+        if target < current_turn:
             # Trim only the new branch, never the source or the working tree.
             try:
-                plan = await child.rollback_plan({"target": target})
-                await child.rollback({"token": plan["token"], "confirm": True, "revert": False})
+                async with child.lock:
+                    plan = await child.rollback_plan({"target": target})
+                    await child.rollback({"token": plan["token"], "confirm": True, "revert": False})
             except Exception:
                 await child.remove({"confirm": True})
                 raise
@@ -498,6 +530,7 @@ class SessionActions:
                 self.asides.clear()
                 self.injections.clear()
                 self.paused.clear()
+                self.pause_ids.clear()
                 self.wait_id = ""
                 meta = await self.app.store.load_session_meta(self.native_id)
                 if meta:

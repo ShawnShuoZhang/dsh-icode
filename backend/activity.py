@@ -2,6 +2,7 @@
 import asyncio
 import codecs
 from dataclasses import asdict
+import inspect
 from pathlib import Path
 import json
 from uuid import uuid4
@@ -104,6 +105,7 @@ class Activity:
         self.asides = {}
         self.injections = {}
         self.paused = {}
+        self.pause_ids = {}
         self.wait_id = ""
         self.current_turn = False
         self.native_tool_count = None
@@ -263,8 +265,10 @@ class Activity:
                            parent=origin.parent.invocation_id if origin.parent else None)
             if isinstance(event, ev.InvocationPaused):
                 self.paused[origin.invocation_id] = event.last_error or event.reason
+                self.pause_ids[origin.invocation_id] = str(getattr(event, "event_id", "") or "")
             elif isinstance(event, ev.InvocationResumed | ev.InvocationAborted | ev.InvocationCascadeAborted):
                 self.paused.pop(origin.invocation_id, None)
+                self.pause_ids.pop(origin.invocation_id, None)
         if isinstance(event, ev.InvocationRetryAttempt):
             self.wait_id = event.wait_id
         if isinstance(event, ev.InvocationToolCallStart):
@@ -395,12 +399,20 @@ class Activity:
         uid = req.get("id", "")
         if action == "skipSleep":
             return await self.skip_sleep(uid)
+        def pause_request(cls):
+            # iCode 0.43 requires the paused event id to bind a per-card
+            # retry/abort to the current pause; older releases lack the field.
+            options = {"invocation_id": uid}
+            if "pause_event_id" in inspect.signature(cls).parameters:
+                options["pause_event_id"] = self.pause_ids.get(uid, "")
+            return cls(**options)
+
         events = {
             "background": ev.ShellToBackground,
             "stopJob": lambda: ev.BackgroundTaskStop(task_id=uid),
             "skipRetry": lambda: ev.RetryWaitSkip(wait_id=uid),
-            "retryAgent": lambda: ev.InvocationRetryRequested(invocation_id=uid),
-            "abortAgent": lambda: ev.InvocationAbortRequested(invocation_id=uid),
+            "retryAgent": lambda: pause_request(ev.InvocationRetryRequested),
+            "abortAgent": lambda: pause_request(ev.InvocationAbortRequested),
             "cancelInject": lambda: ev.UserInjectCancel(injection_id=uid),
             "steerInject": lambda: ev.UserInjectSteer(injection_id=uid),
         }

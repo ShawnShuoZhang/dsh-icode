@@ -293,6 +293,10 @@ class Chat(SessionActions, Activity, Journal):
                 self.current_turn = False
                 self.foreground_shells.clear()
                 self.sleeps.clear()
+                # Paused sub-agents cannot outlive their parent turn; drop any
+                # stale pause cards when iCode ends a turn without an event.
+                self.paused.clear()
+                self.pause_ids.clear()
                 self.wait_id = ""
                 for uid in list(self.injections):
                     self.pop_injection(uid)

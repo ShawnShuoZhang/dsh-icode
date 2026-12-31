@@ -20,6 +20,7 @@ async function pythonChecks(t,name,timeout=30000){
 test('desktop launch arguments, UTF-8 archive page boundaries and literal search',t=>pythonChecks(t,'desktop'))
 test('retry only transient Windows migration renames, preserving all other results',t=>pythonChecks(t,'migration'))
 test('early sleep skip reaches the late iCode subscriber exactly once for the selected call',t=>pythonChecks(t,'sleep'))
+test('private iCode API compatibility probes are green on 0.43.0 and fail closed on simulated drift',t=>pythonChecks(t,'compat',90000))
 
 test('critical path matches native analytics and archive reads are explicit and bound to one chat',async t=>{
   const {invoke,prompt,session,create,rt}=await setup(t)

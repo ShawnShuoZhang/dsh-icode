@@ -8,6 +8,16 @@ import { randomUUID } from 'node:crypto'
 
 const entry = fileURLToPath(new URL('../backend/main.py', import.meta.url))
 
+// Pure verdict used by Worker.call and unit tests.  backend/info is the only
+// handshake that may report an incompatible private iCode API; the native
+// backend already keeps all mutating commands closed in that state.
+export function backendCompatibilityProblem(method, reply) {
+  if (method !== 'backend/info' || !reply || typeof reply !== 'object') return ''
+  const compatibility = reply.compatibility
+  if (!compatibility || compatibility.ok === true) return ''
+  return compatibility.message || '当前 iCode 的私有 API 契约不满足，已停用 iCode 后端。'
+}
+
 // The Desktop Host starts in profiles/desktop, which contains the app's
 // plugin manifests, not a project. Keep new iCode work out of that directory.
 function workingDirectory() {
@@ -140,7 +150,11 @@ export class Worker {
     signal?.addEventListener('abort', abort, {once:true})
     try { this.write({kind:'call', method, args, id, tools, toolStatus}) }
     catch (error) { this.pending.delete(id); pending.reject(error) }
-    return pending.promise.finally(() => signal?.removeEventListener('abort', abort))
+    return pending.promise.finally(() => signal?.removeEventListener('abort', abort)).then(reply => {
+      const problem = backendCompatibilityProblem(method, reply)
+      if (problem) throw new Error(problem)
+      return reply
+    })
   }
 
   open(method, args, sinks) {

@@ -53,7 +53,10 @@ export async function fixtureModel() {
       send({tool_calls:[{id:'question-'+randomUUID(),index:0,type:'function',
         function:{name:'ask_user',arguments:JSON.stringify({questions})}}]})
       send({},'tool_calls')
-    } else if (input.role==='user' && last.includes('tool-test')) {
+    } else if (input.role==='user' && last.includes('tool-test') && !last.includes('Subagent reports.')) {
+      // iCode 0.43 async sub-agents report their task back to the parent as a
+      // user-role reminder. That report is evidence, not a new parent tool
+      // instruction, so only the actual task text may trigger a tool call.
       const name = icode ? 'dsh_test_echo' : 'test_echo'
       send({tool_calls:[{id:'demo-'+randomUUID(),index:0,type:'function',function:{name,arguments:'{"text":"demo"}'}}]})
       send({},'tool_calls')

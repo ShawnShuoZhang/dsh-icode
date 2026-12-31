@@ -114,8 +114,8 @@ test('DSH tool selection is per chat and nested sharing expires on release',asyn
   await assert.rejects(policy({save:true,main,children:['other'],confirm:true}))
   await policy({save:true,main,children:main,confirm:true})
   fx.model.actions=[
-    {trigger:'delegate-now',name:'general_agent',args:{prompt:'tool-test child'}},
-    {trigger:'delegate-only',name:'general_agent',args:{prompt:'query child'}},
+    {trigger:'delegate-now',name:'sub_agent',args:{action:'start',profile:'general_agent',prompt:'tool-test child'}},
+    {trigger:'delegate-only',name:'sub_agent',args:{action:'start',profile:'general_agent',prompt:'query child'}},
   ]
   await prompt(id,'delegate-now')
   const approval=await take(e=>e.event==='approval/request','sub-agent approval')
@@ -124,16 +124,28 @@ test('DSH tool selection is per chat and nested sharing expires on release',asyn
   await answer(approval.eventId,'allowed-once')
   await done(id)
   const has=(call,name)=>call.tools.some(t=>t.function.name==='dsh_'+name)
+  // Async sub-agent calls are identified by their task prompt. Parent model
+  // passes mention the child only inside "Subagent reports." reminders.
+  const childCalls=(calls,text)=>calls.filter(c=>c.messages.some(m=>m.role==='user'&&
+    JSON.stringify(m.content).includes(text)&&!JSON.stringify(m.content).includes('Subagent reports.')))
   assert.equal(hits,1)
-  assert.equal(fx.model.calls.length,4)
+  // Async sub-agents add reminder/report model passes; every pass must carry
+  // only the opted-in tool, and approval must have executed exactly once.
+  assert.ok(fx.model.calls.length>=4, fx.model.calls.length)
   assert.ok(fx.model.calls.every(c=>has(c,'test_echo')&&!has(c,'other')))
   await session(id,'release')
   assert.deepEqual((await policy()).items.map(i=>[i.main,i.children]),[[true,false],[false,false]])
   await chat(id,'delegate-only')
-  assert.ok(!has(fx.model.calls.at(-2),'test_echo'))
+  const releasedChildren=childCalls(fx.model.calls,'query child')
+  assert.ok(releasedChildren.length>=1,'child model calls for released chat')
+  assert.ok(releasedChildren.every(c=>!has(c,'test_echo')),'released chat child must lose shared tools')
   const other=(await call('session/create',{cwd:fx.cwd})).sessionId
+  const beforeOther=fx.model.calls.length
   await chat(other,'delegate-only')
-  assert.ok(has(fx.model.calls.at(-1),'other')&&!has(fx.model.calls.at(-2),'other'))
+  const otherChildren=childCalls(fx.model.calls.slice(beforeOther),'query child')
+  assert.ok(otherChildren.length>=1,'child model calls for new chat')
+  assert.ok(otherChildren.every(c=>!has(c,'test_echo')&&!has(c,'other')),'new chat child starts without shared DSH tools')
+  assert.ok(has(fx.model.calls.at(-1),'other'),'new chat parent sees only its own catalog')
   await open()
   assert.deepEqual((await policy()).items.map(i=>i.main),[true,false])
   await policy({save:true,main:[],confirm:true})
