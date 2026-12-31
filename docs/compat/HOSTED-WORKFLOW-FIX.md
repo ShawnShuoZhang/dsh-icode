@@ -130,3 +130,51 @@ gh run view <run-id> --job <native-job-id> --log        # 或只读 actions/jobs
 3. 托管 elevated runner 若 Node 进程与 Python 后端的 TokenUser 不同账户，helper 仍以实际后端 Python 的 TokenUser 显式写入，因此 owner 匹配 Python 校验身份；文件 owner-only DACL只授该 SID，Node 测试进程若不同 SID 可能不能读回自己的夹具（当前 runner 两者同账户；本地探针/测试已验证 Node 读回）。若未来 runner 拆分账户，需要调整测试读取权限，不能削弱原生 owner 校验。
 4. 生产用户经 elevated 外部编辑器写出的 Administrators-owned workflow 仍会被 iCode 拒绝，这是上游安全设计；本轮不放宽，仅让 DSH 后端给出可操作诊断。若未来要产品层处理外部 owner，需单独安全设计（验证身份/显式用户授权），不属于 t28。
 5. 开发机验证为 Node24.22.3 + 干净 PyPI venv 的 workflow9/9、owner1/1、受影响浏览器3组3/3及真实 probe；未在本地重跑全部 npm 80项/浏览器23/Desktop/full（避免把本地外推为托管）。t29 真实托管日志是最终依据。
+
+## 8. 后续修复（t35）：hosted workflow-owner 回归的临时路径规范化
+
+日期：2027-01-01（Asia/Shanghai，t29 之后）。范围仅 `tests/` 与本报告；**不改 iCode/后端/`src` 安全校验，不放宽/删除负面断言**。本节覆盖前文 §5 对 `workflow-owner.test.js` 的旧预期（当时仅 1 项，现为 2 项）。
+
+### 8.1 t29 事实与根因
+
+- t29 两轮托管 run（`53015925353`/job `164156982460`、`53019108684`/job `164167609079`，head `904ae3e2`）确认：t28 主修复有效，原 `tests/workflow.test.js` 9 项与 `extended/review/handoff` 真实 Web workflow 组全过；npm 唯一失败是 t28 新增的 `tests/workflow-owner.test.js`，在两轮 runner 均于写入夹具时抛 `SecureFileError("Secure Windows file resolved outside its validated parents.")`。详情见 [NATIVE-CI-EVIDENCE.md](NATIVE-CI-EVIDENCE.md) §9，未改写该 owner 报告。
+- 真实 iCode 0.43.0 `chrys/foundation/platform/files.py`：`atomic_write_owner_only_bytes` → `_create_windows_owner_only_temp` 在目标父目录以 `secure_open_owner_only(temp_path, write=True, create=True)` 创建临时文件；`_windows_secure_open` 在 `GetFinalPathNameByHandleW` 取得 `final_path` 后与 `_strip_windows_extended_prefix(ntpath.abspath(str(temp_path)))` 比较，且不解析输入中的 8.3 短名/联接别名；`normcase` 只忽略大小写，故 `~1`/junction 拼写与最终长路径不同即抛此错。`secure_open_owner_only` 先 `_validate_link_free_parent`，junction 父目录还会更早抛 `Secure file parent is a reparse point`。
+- 既有主测试夹具 `tests/fixture.js` 用 `realpathSync.native(tmpdir())` 构造 `fx.cwd`，托管上得到 canonical 长路径，所以原 workflow 9 项/浏览器夹具写读通过。t28 新回归自身却直接 `mkdtempSync(join(tmpdir(), 'dsh-icode-owner-'))`，没有 canonicalize 根；托管 TMP/TEMP 的最终路径别名 → 原生校验确定性失败。不是 owner SID 问题复现，也不是 iCode 校验放宽理由；t28 owner-only 显式 TokenUser 写入保持不变。
+
+### 8.2 本地可控复现（未改系统 ACL / 未改 iCode）
+
+1. **8.3 短路径，精确复现 t29 错误**：本机 NTFS 对长临时目录 `...\Temp\t35-long-temporary-directory-name-for-8dot3` 提供真实短名 `...\Temp\T35-LO~1`（`GetShortPathNameW`）。将受支持 Node 子进程 `TMP=TEMP=C:\Users\Shawn\AppData\Local\Temp\T35-LO~1` 后运行修复前 `node --test tests/workflow-owner.test.js`：`node os.tmpdir()` 返回短路径；`writeOwnedWorkflow` 收到 `...\T35-LO~1\dsh-icode-owner-vUSZWp\sample\.chrys\workflows\flow-demo.py`；真实 iCode `secure_open_owner_only` 在 `_windows_secure_open` 抛 **`SecureFileError: Secure Windows file resolved outside its validated parents.`**，测试 exit1。与 t29 两轮日志同类同措辞。
+2. **NTFS junction，父目录 reparse 变体**：Node `symlinkSync(real,alias,'junction')` 创建 `...\Temp\t35-tmp-real`←`...\Temp\t35-tmp-alias`；`TMP=TEMP=alias` 时修复前 owner 回归 exit1，实际 iCode `SecureFileError: Secure file parent is a reparse point: ...\t35-tmp-alias`。同样证明原始别名不能直接作为 native owner-only 写入输入；本机未改任何 ACL。
+
+### 8.3 修复边界
+
+- `tests/workflow-fixture.js::writeOwnedWorkflow`：在调用真实 iCode 写入脚本前，只把**父目录** canonical 化：`join(realpathSync.native(dirname(resolve(path))), basename(path))`。不解析叶节点，故目标若是符号链接仍由 iCode no-follow 拒绝；只解析父级的 8.3/联接别名，使传给 `workflow-owner.py` / native writer 的路径与 `GetFinalPathNameByHandleW` 最终拼写一致（与 `tests/fixture.js` 的 `realpathSync.native(tmpdir())` 同一原则）。返回 canonical target，出错信息也显式 canonical path。iCode 安装包/`workflow-owner.py` 的 `atomic_write_owner_only_bytes` 调用原样，未 monkeypatch/绕过/吞错。
+- `tests/workflow-owner.test.js`：第一项根目录改为 `mkdtempSync(join(realpathSync.native(tmpdir()), 'dsh-icode-owner-'))`，断言 helper 返回 canonical `path`；后续 Node 读回、probe 与全部“外部 SID 拒绝/discovery skipped/后端错误”负面断言保持不变。
+- 第二项为新增 **Windows 路径变体回归**（`skip` 非 Windows）：在 canonical 临时根下构造 (A) 真实长目录并调用 `GetShortPathNameW` 得到 8.3 短名工作目录，(B) 真实 junction 父目录。每个变体先把别名路径**直接**交给真实 `workflow-owner.py`，断言原生 writer 仍拒绝（8.3：`Secure Windows file resolved outside its validated parents`；junction：`Secure file parent is a reparse point|resolved outside…`）；再经 `writeOwnedWorkflow(aliasPath,…)` 断言返回 canonical 长路径且真实 `workflow-owner-probe.py` 的未修改 owner opener 接受并读回原文。负面安全断言与正向夹具兼容同时覆盖，不把“拒绝”删掉。
+- 测试计数：`tests/workflow-owner.test.js` 1→2 项；`tests/workflow.test.js` 仍 9 项、断言未改。未改 `tests/workflow-owner.py`/`workflow-owner-probe.py` 的校验模拟逻辑。
+
+### 8.4 验证期间共享工作树并发修改说明（重要）
+
+当前共享工作树含其他成员未提交的 `tests/fixture-model.js`、`tests/web.js`、`tests/web-navigation.js` 及新 `docs/compat/HOSTED-WEB-NAVIGATION-FIX.md`，不属于 t35 commit、未纳入本任务改动。验证中发现：在 t31 之后当前主线共享代码上，`tests/workflow.test.js` 的 nested native sub-agent 项因 `fixture-model.js` 对 user-role 子 Agent 提醒（`Reminder: subagents still running` / `Subagent reports.`）重复触发父动作导致 387 次模型调用死循环（本任务只观测，未提交该文件修改）；其他成员随后在同一共享工作树的 `tests/fixture-model.js` 加入 “只匹配 last assistant 之后当前 turn 的用户消息”修复。本报告下面 workflow 9/9 实测通过依赖该并发修复在场；captain 推送/t37 必须确保该 subsection 的共享修复一并进入最终 SHA，否则仅含 t35 三文件的 commit 上当前主线 fixture-model 仍会使 nested 项回归。此点不冒充 t35 自身修复，也不改其他 owner 文档。
+
+### 8.5 开发机实测（t35 修改后，iCode 不改）
+
+环境：真实 `DSH_ICODE_PYTHON` 指向 t26 干净 PyPI `iCode-TUI==0.43.0` venv（Python3.14.9）；默认系统 Node **v24.12.0**（仅诊断）与官方受支持临时 Node **v24.22.3**；未设 unsupported override；共享工作树含 §8.4 并发 fixture-model 修复。
+
+| 命令/环境 | 退出 | 实际结果摘要 |
+| --- | ---: | --- |
+| 默认 Node v24.12.0 + clean py3.14 iCode venv：`node --test --test-reporter=spec tests/workflow-owner.test.js` | **0** | tests2/pass2/fail0/skipped0：①owner-correct+foreign owner 拒绝 2.85s；②8.3/junction 原始别名被原生拒绝+canonical helper accepted 8.16s |
+| 默认 Node v24.12.0 + clean venv：`node --test --test-reporter=spec tests/workflow.test.js` | **0** | tests9/pass9/fail0/skipped0；各约 7.5–14.8s，nested native sub-agent 13.64s；全部原断言通过 |
+| 受支持 Node v24.22.3 + clean venv：`node --test --test-reporter=spec tests/workflow-owner.test.js` | **0** | tests2/pass2/fail0/skipped0 |
+| 受支持 Node v24.22.3 + clean venv：`node --test --test-reporter=spec tests/workflow.test.js` | **0** | tests9/pass9/fail0/skipped0；nested 12.5s 专项/normal suite 均过 |
+| 受支持 Node + clean venv，**模拟 8.3 短 TMP/TEMP** `...\T35-LO~1`：owner test | **0** | 修复前同命令 exit1/精确 resolved outside；修复后 tests2/pass2/fail0，raw alias 拒绝断言仍过、canonical helper 与 probe 接受 |
+| 同短路环境：`tests/workflow.test.js` | **0** | 9/9 pass；既有 `fx.cwd` canonical 夹具在新 helper 下亦正常 |
+| 受支持 Node + clean venv，**模拟 junction TMP/TEMP** `t35-tmp-alias`：owner test | **0** | 修复前 exit1 parent reparse；修复后 tests2/pass2/fail0，raw junction 拒绝断言仍过、canonical helper/probe 接受 |
+
+离线/静态：新增仅测试 JS 与既有报告追加；`node --check tests/workflow-fixture.js tests/workflow-owner.test.js` 通过。共享工作树（含 §8.4 其他成员改动/文档）运行 `node scripts/ci/verify.mjs --suite offline`：**exit0，passed 8 / failed 0 / warnings 1（node-policy 默认 Node24.12 诊断）/ skipped 0**；`static-js` 88、`static-python` 35、package-build **244 ZIP entries**、package-artifacts **243 tgz members**、reproducible sha 一致、`tests-core` 13、`tests-ci` 9。该计数含并发文件，不写成 t37 托管结果。**托管真实结果仍待 captain 推送最终 SHA 后 t37 重新 `workflow_dispatch native=true native_runner=hosted`；只有 t37 日志显示 npm 全过（预计当前总数 81、workflow-owner 2/2、workflow 9/9）、浏览器 23/23、TUI/Desktop PASS、offline 全过，才可关闭 native full/BASE-03/04。本报告不宣称 hosted native full 已通过。**
+
+### 8.6 残余风险
+
+1. 托管 TMP/TEMP 实际拼写仍未知是否 8.3、junction 或其他别名；canonical 父目录对这三种本机可模拟机制均有效，真实宿主验证仍靠 t37。若托管路径还含卷 GUID/重定向等其它最终路径差异，native 错误会保留原措辞，helper 以 `realpathSync.native` 取真实最终父路径应消除输出差异，但仍以日志为准。
+2. 路径变体第二项只 Windows/NTFS 8.3 卷启用时运行；本机已确认 `T35-LO~1` 存在并测试；若未来 runner 关闭 8.3，GetShortPathName 返回同长路径会使该变体显式断言失败，提示改用 junction 变体或构造其他别名，不会静默跳过（Windows 上）。
+3. `tests/fixture-model.js` 的并发修复不在 t35 commit；见 §8.4，最终推送需合并。

@@ -1,5 +1,5 @@
-import {join} from 'node:path'
-import {mkdirSync} from 'node:fs'
+import {basename, dirname, join, resolve} from 'node:path'
+import {mkdirSync, realpathSync} from 'node:fs'
 import {spawnSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
 import {pythonPath} from '../src/worker.js'
@@ -11,16 +11,22 @@ const ownerWriter = fileURLToPath(new URL('./workflow-owner.py', import.meta.url
 // native secure_open_owner_verified_binary unchanged. Product code never calls
 // this helper; ordinary Node/editor writes keep their normal ownership.
 export function writeOwnedWorkflow(path, data, python = process.env.DSH_ICODE_PYTHON || pythonPath()) {
-  const result = spawnSync(python, ['-E', '-u', ownerWriter, path], {
+  // Native writer/verifier compares GetFinalPathNameByHandleW with
+  // ntpath.abspath(input). A TMP/TEMP spelling through an 8.3 short name or
+  // junction is not the final path, so pass a canonical parent exactly like
+  // tests/fixture.js does with realpathSync.native(tmpdir()). Only the parent
+  // is canonicalized: a leaf symlink stays visible to the native no-follow check.
+  const target = join(realpathSync.native(dirname(resolve(path))), basename(path))
+  const result = spawnSync(python, ['-E', '-u', ownerWriter, target], {
     input: Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8'),
     windowsHide: true,
   })
   if (result.error) throw result.error
   if (result.status !== 0) {
-    throw new Error('workflow fixture owner-correct write failed for ' + path + ': ' +
+    throw new Error('workflow fixture owner-correct write failed for ' + target + ': ' +
       (result.stderr?.toString().trim() || 'exit ' + result.status) + (result.stdout?.toString().trim() ? ' | ' + result.stdout.toString().trim() : ''))
   }
-  return path
+  return target
 }
 
 export const demo=`from chrys.workflows import WorkflowBuilder
