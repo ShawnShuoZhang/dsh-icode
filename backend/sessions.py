@@ -84,7 +84,16 @@ def as_diff(store, native_id, cwd, req, mutations=None):
     # service.  Resolve new-first and keep the old location as a fallback.
     load_diff_entries_by_period = compat.get_helper("diff.load_diff_entries_by_period")
     data = load_diff_entries_by_period(store, native_id, cwd, mutations_data=mutations)
-    period = int(req.get("period") or 0)
+    raw_period = req.get("period") or 0
+    try:
+        period = int(raw_period)
+    except (TypeError, ValueError):
+        raise ValueError("文件差异轮次参数无效，请选择 0（全部）或 1 到当前轮数之间的整数") from None
+    if period < 0 or (period and period > int(getattr(data, "total_periods", 0) or 0)):
+        # Out-of-range periods used to fall through to an empty list and look
+        # like a successful "no changes" answer. Reject them explicitly.
+        total = int(getattr(data, "total_periods", 0) or 0)
+        raise ValueError(f"文件差异轮次 {period} 超出范围（当前有效：0 为全部，1–{total} 为轮次）")
     entries = data.per_period_entries.get(period, []) if period else data.all_entries
     rows = []
     requested = req.get("quote")

@@ -1,5 +1,13 @@
 // DSH Web Client plugin. The existing New Session button is the HOC child.
-window.__ModuleLoader__.load({
+;(function bootstrapClient(){
+  const loader=window.__ModuleLoader__
+  if(!loader||typeof loader.load!=='function'){
+    const message='DSH 客户端模块加载器不可用或形状不兼容；iCode 界面未注册，DSH 原标签仍可用。'
+    console.warn('[dsh-icode] moduleLoader: '+message)
+    window.dshIcode?.reportCapability?.('moduleLoader',message)
+    return
+  }
+  loader.load({
   id: 'dsh-icode',
   factory(require) {
     if (!window.dshIcode) return {apply() {}}
@@ -332,6 +340,19 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots','remote'],
       apply(ctx) {
+        // Optional/internal DSH services can be missing or changed shape.
+        // Guard each use: one incompatible optional feature degrades with a
+        // diagnostic instead of aborting activation or the DSH original tabs.
+        const remote=ctx.remote
+        const remoteReady=typeof remote?.$on==='function'
+        const onRemote=(event,handler)=>{
+          if(!remoteReady) return ()=>{}
+          try{return remote.$on(event,handler)}catch(error){
+            report('remote.event','DSH 远程事件订阅失败：'+(error?.message||error)+'；相关实时更新已关闭')
+            return ()=>{}
+          }
+        }
+        if(!remoteReady) report('remote','DSH 远程事件接口不可用/形状不兼容；iCode 运行状态、通知与实时刷新关注已关闭，其余功能与 DSH 原标签可用')
         if(typeof ctx.get==='function'){
           const labels={shortcuts:'Desktop/iframe 快捷键转发',configForms:'主题/语言/用量偏好同步',sessionPanelActivities:'会话面板待办活动',
             contextMenus:'会话右键菜单',sidebarRightTabs:'右栏标签类型',sidebarRight:'右侧栏控制器',commandUi:'斜杠命令装饰',
@@ -355,9 +376,9 @@ window.__ModuleLoader__.load({
           window.dshIcode.activity(active.size > 0)
           if (isIcode) api.panel.status(id, running?'运行中':'')
         }
-        ctx.remote.$on('api-session/status', status)
-        ctx.remote.$on('api-session/added', s => status(s.sessionId,s.running))
-        ctx.remote.$on('api-session/removed', id => {
+        onRemote('api-session/status', status)
+        onRemote('api-session/added', s => status(s.sessionId,s.running))
+        onRemote('api-session/removed', id => {
           status(id,false)
           api.panel?.clearReviews?.(id)
           api.panel?.clearAsideDraft?.(id)
@@ -371,14 +392,14 @@ window.__ModuleLoader__.load({
           api.running=active
           api.flows=new Map()
           api.pending=new Map()
-          ctx.remote.$on('icode/buddy',data=>window.dispatchEvent(new CustomEvent('icode:buddy',{detail:data})))
-          ctx.remote.$on('icode/notification',info=>api.panel.alert(info))
-          ctx.remote.$on('icode/pending',(id,count)=>{
+          onRemote('icode/buddy',data=>window.dispatchEvent(new CustomEvent('icode:buddy',{detail:data})))
+          onRemote('icode/notification',info=>api.panel.alert(info))
+          onRemote('icode/pending',(id,count)=>{
             if(count)api.pending.set(id,count)
             else api.pending.delete(id)
             window.dispatchEvent(new Event('icode:pending'))
           })
-          ctx.remote.$on('icode/workflow',item=>{
+          onRemote('icode/workflow',item=>{
             const last=api.flows.get(item.key)
             if(item.active)api.flows.set(item.key,item)
             else api.flows.delete(item.key)
@@ -398,9 +419,16 @@ window.__ModuleLoader__.load({
             name:'conversation.input.overlay',id:'dsh-icode-buddy',order:-100,
           },Buddy))
           ctx.inject(['sessionPanelActivities'],scope=>{
-            scope.effect(()=>scope.sessionPanelActivities.register({
-              id:'icode-todos',order:250,title:()=>'待办',observe:api.sidebar.observe,
-            }),'dsh-icode: session todos')
+            const activities=scope.sessionPanelActivities
+            if(typeof activities?.register!=='function'){
+              report('sessionPanelActivities','DSH 会话待办活动接口不可用/形状不兼容；待办活动已关闭，其余功能与 DSH 原标签可用')
+              return
+            }
+            try{
+              scope.effect(()=>activities.register({
+                id:'icode-todos',order:250,title:()=>'待办',observe:api.sidebar.observe,
+              }),'dsh-icode: session todos')
+            }catch(error){report('sessionPanelActivities','DSH 待办活动注册失败：'+(error?.message||error)+'；待办面板保持可用')}
           })
           ctx.slots.inject('conversation.session.panel.activity.icon',()=>ctx.slots.register({
             name:'conversation.session.panel.activity.icon',key:'icode-todos',
@@ -420,24 +448,39 @@ window.__ModuleLoader__.load({
             },Component))
           }
           ctx.inject(['contextMenus'],scope=>{
-            const actions=(target,entries)=>scope.effect(()=>scope.contextMenus.register({
-              id:'dsh-icode.'+target,target,order:250,
-              resolve:({sessionId})=>api.selected()?entries(sessionId).map(([id,label],index)=>({
-                id,label,icon:{key:'dsh-icode.'+id},separatorBefore:index===0,run:()=>api.panel.open(id,{sessionId}),
-              })):[],
-            }),'dsh-icode: '+target+' actions')
+            const menus=scope.contextMenus
+            if(typeof menus?.register!=='function'){
+              report('contextMenus','DSH 会话右键菜单接口不可用/形状不兼容；iCode 右键菜单已关闭，斜杠命令与面板入口保持可用')
+              return
+            }
+            const actions=(target,entries)=>{
+              try{
+                return scope.effect(()=>menus.register({
+                  id:'dsh-icode.'+target,target,order:250,
+                  resolve:({sessionId})=>api.selected()?entries(sessionId).map(([id,label],index)=>({
+                    id,label,icon:{key:'dsh-icode.'+id},separatorBefore:index===0,run:()=>api.panel.open(id,{sessionId}),
+                  })):[],
+                }),'dsh-icode: '+target+' actions')
+              }catch(error){report('contextMenus.'+target,'DSH 右键菜单注册失败：'+(error?.message||error)+'；对应入口已降级为斜杠命令/面板')}
+            }
             actions('session',()=>[['rename','会话信息'],['access','终端交接']])
             actions('sessionHeader',()=>[['sessions','iCode 会话记录'],...api.panel.missingReports()])
           })
           ctx.effect(api.panel.linkStats,'dsh-icode: expand native composer statistics')
           ctx.inject(['sidebarRightTabs','sidebarRight'],scope=>{
+            const rightTabs=scope.sidebarRightTabs
+            if(typeof rightTabs?.register!=='function'){
+              report('sidebarRightTabs','DSH 右栏标签接口不可用/形状不兼容；右栏「顺便问/文件变更」标签与引导入口已关闭，聊天、斜杠命令与其余面板保持可用')
+              return
+            }
             for(const [page,entry] of Object.entries(sideGuide)){
               const kind='icode-'+page,controller=scope.sidebarRight,title=()=>api.panel.titles[page]
-              // DSH's Start page opens or reveals this tab in the chosen pane.
-              scope.effect(()=>scope.sidebarRightTabs.register({
-                id:kind,kind,title,
-                guide:[{id:page,title,...entry}],
-              }),'dsh-icode: '+kind)
+              try{
+                scope.effect(()=>rightTabs.register({
+                  id:kind,kind,title,
+                  guide:[{id:page,title,...entry}],
+                }),'dsh-icode: '+kind)
+              }catch(error){report('sidebarRightTabs.'+kind,'DSH 右栏标签注册失败：'+(error?.message||error)+'；该侧栏入口已关闭')}
               ctx.slots.inject('sidebar.right.pane.tab',()=>ctx.slots.register({
                 name:'sidebar.right.pane.tab',key:kind,inject:()=>({page,controller}),
               },SideView))
@@ -486,7 +529,7 @@ window.__ModuleLoader__.load({
               }
               return selection.subscribe(api.panel.selectionChanged)
             },'dsh-icode: close a narrow drawer when its session changes')
-            ctx.remote.$on('icode/history-reset', id=>{
+            onRemote('icode/history-reset', id=>{
               window.dispatchEvent(new CustomEvent('icode:history-reset',{detail:{id}}))
               // Native retry, rollback and CLI edits can replace a suffix or
               // shorten the log. A DSH follow stream accepts only ONE snapshot.
@@ -511,10 +554,27 @@ window.__ModuleLoader__.load({
             })
             api.panel.bind({
               layout:scope.layout,
-              active:()=>scope.uiWorkspace.selection?.getSnapshot?.()?.sessionId || api.current,
+              active:()=>scope.uiWorkspace?.selection?.getSnapshot?.()?.sessionId || api.current,
               async select(id) {
-                await scope.sessions.refresh()
-                scope.uiWorkspace.openSession(id)
+                let refreshed=true
+                if(typeof scope.sessions?.refresh==='function'){
+                  try{await scope.sessions.refresh()}catch(error){
+                    refreshed=false
+                    report('sessions.refresh','DSH 会话列表刷新失败：'+(error?.message||error)+'；仍尝试打开所选会话')
+                  }
+                }else{
+                  refreshed=false
+                  report('sessions.refresh','DSH 会话列表刷新接口不可用/形状不兼容；跳过刷新，仍尝试打开所选会话')
+                }
+                if(typeof scope.uiWorkspace?.openSession==='function'){
+                  try{scope.uiWorkspace.openSession(id)}catch(error){
+                    report('uiWorkspace.openSession','DSH 打开会话失败：'+(error?.message||error)+'；请从 DSH 原生会话列表打开')
+                    return {opened:false,refreshed,id}
+                  }
+                  return {opened:true,refreshed,id}
+                }
+                report('uiWorkspace.openSession','DSH 打开会话接口不可用/形状不兼容；已保留 DSH 原生会话列表入口')
+                return {opened:false,refreshed,id}
               },
               service:key=>scope.get(key),
             })
@@ -523,22 +583,31 @@ window.__ModuleLoader__.load({
           // A menu selection or a bare Enter should also work for optional
           // arguments. Keep typed arguments on DSH's normal submit path.
           ctx.inject(['commandUi'], scope=>{
+            const commandUi=scope.commandUi
+            if(typeof commandUi?.decorate!=='function'){
+              report('commandUi','DSH 斜杠命令装饰接口不可用/形状不兼容；未带参数的可选命令入口已关闭，带参数直接输入、面板与 /man 仍可用')
+              return
+            }
             const optional=['resume','btw','rename','sessions','theme','language','workspace','chdir',
               'copy','fold','rollback','approval','models','buddy','agents','settings','plugins',
               'workflow','man','retry','inject','steer','guide','history',
               'cd','agent','config']
-            for(const name of optional)scope.effect(()=>scope.commandUi.decorate({
-              name,available:api.selected,ui:{kind:'action',run:({sessionId})=>{
-                void api.panel.run('/'+name,sessionId).catch(api.panel.error)
-              }},
-            }),'dsh-icode: /'+name)
+            for(const name of optional){
+              try{
+                scope.effect(()=>commandUi.decorate({
+                  name,available:api.selected,ui:{kind:'action',run:({sessionId})=>{
+                    void api.panel.run('/'+name,sessionId).catch(api.panel.error)
+                  }},
+                }),'dsh-icode: /'+name)
+              }catch(error){report('commandUi.'+name,'DSH 命令装饰注册失败：'+(error?.message||error)+'；该命令仍可带参数直接输入或经面板执行')}
+            }
           })
           ctx.on('command/executed', (sessionId,name,result)=>{
             // The DSH log-export client already handles a successful /export.
             if(name==='permission'||(name==='export'&&result?.kind==='success'))return
             return api.panel.handle(result)
           })
-          ctx.remote.$on('icode/activity',(id,row)=>api.panel.activity(id,row))
+          onRemote('icode/activity',(id,row)=>api.panel.activity(id,row))
           ctx.slots.inject('sidebar.footer.action',()=>ctx.slots.register({
             name:'sidebar.footer.action',id:'dsh-icode-footer',order:100,
           }, Footer))
@@ -583,3 +652,4 @@ window.__ModuleLoader__.load({
     }
   },
 })
+})()

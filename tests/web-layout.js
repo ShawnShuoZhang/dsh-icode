@@ -148,7 +148,8 @@ export async function layout({page,ic,fx,submit,tab,by,panel,close,view,nav,snap
     const api=window.dshIcode
     return (await api.request('config/settings',{sessionId:api.panel.current()})).fields.map(f=>f.key)
   })
-  assert.ok(fields.length>=83)
+  assert.equal(fields.length,85)
+  assert.equal(raw.length,85)
   assert.deepEqual(fields.sort(),raw.sort())
   const search=dialog.getByLabel('查找设置项')
   for(const query of ['Enable notifications','notifications.enabled','启用通知']){

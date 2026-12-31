@@ -167,7 +167,7 @@
     const errorBar=view.errorBar=e('div',{class:'di-error',role:'alert',hidden:true})
     const closeButton=action('close','返回对话',dismiss,{cls:'di-close',help:'返回对话 (Esc)'})
     const refresh=action('refresh','刷新',()=>slot?view.remount(view.options):open(name,{...view.options,args:'',approved:false}),{cls:'di-refresh'})
-    const toggle=action('panel-left','展开侧栏',()=>services.layout.toggleSidebar(),{cls:'di-sidebar-toggle'})
+    const toggle=action('panel-left','展开侧栏',()=>services.layout?.toggleSidebar?.(),{cls:'di-sidebar-toggle'})
     toggle.setAttribute('data-sidebar-opener','')
     const root=view.frame=e(main||slot?'section':side?'aside':'dialog',{
       class:'di-panel '+(tab?'di-conversation':side?slot?'di-dock':'di-drawer':main?'di-page':'di-action'),
@@ -187,7 +187,10 @@
       closeButton.focus({preventScroll:true})
     }else if(main){
       if(host)host.replaceChildren(root)
-      services.layout.selectPanel(key)
+      const layout=services.layout
+      if(typeof layout?.selectPanel==='function'){
+        try{layout.selectPanel(key)}catch(error){api.panel?.error?.('DSH 面板切换失败：'+(error?.message||error))}
+      }
     }else{
       root.onclick=ev=>{
         if(ev.target!==root)return
@@ -231,8 +234,15 @@
     if(view?.isDirty?.()&&!confirm('有尚未保存的设置，确定放弃修改？'))return false
     const main=view?.main
     dispose(view)
-    if(main&&services.layout.panelInfo.getSnapshot().activePanelId===key){
-      services.layout.selectPanel(null)
+    if(!main)return
+    const layout=services.layout
+    let activePanelId=null
+    try{
+      const info=layout?.panelInfo
+      if(typeof info?.getSnapshot==='function')activePanelId=info.getSnapshot()?.activePanelId??null
+    }catch(error){api.panel?.error?.('读取 DSH 面板状态失败：'+(error?.message||error))}
+    if(activePanelId===key&&typeof layout?.selectPanel==='function'){
+      try{layout.selectPanel(null)}catch(error){api.panel?.error?.('DSH 面板关闭失败：'+(error?.message||error))}
       requestAnimationFrame(()=>{
         if(api.selected()&&!activeView)document.querySelector('[data-composer-input]')?.focus({preventScroll:true})
       })
@@ -551,7 +561,7 @@
        !ev.target?.closest('.xterm')&&!document.querySelector('dialog[open],[role="dialog"][aria-modal="true"]')){
       ev.preventDefault()
       ev.stopImmediatePropagation()
-      services.layout?.toggleSidebar()
+      services.layout?.toggleSidebar?.()
       return
     }
     if((activeView?.main||overlayView?.frame?.matches('.di-drawer'))&&ev.key==='Escape'&&!document.querySelector('dialog[open],[role="menu"]')){

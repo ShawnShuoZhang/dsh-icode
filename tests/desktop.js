@@ -36,7 +36,18 @@ const read=file=>JSON.parse(readFileSync(file,'utf8'))
 const installed=()=>existsSync(manifest)&&read(manifest).dsh.profile.bundles.includes('dsh-icode')
 const receipts=()=>existsSync(env.DSH_ICODE_RECEIPTS)?readFileSync(env.DSH_ICODE_RECEIPTS,'utf8').trim().split('\n'):[]
 const tab=(view,key)=>view.locator('[data-backend="'+key+'"]').first()
-const button=(view,name)=>view.getByRole('button',{name,exact:true}).first()
+// DSH chrome labels follow the accepted app locale (a fresh isolated profile
+// defaults to English); the iCode plugin keeps its own zh-Hans UI. Accept the
+// real localized accessible names for DSH-owned buttons instead of assuming
+// one language in a throwaway profile.
+const localizedButtons={
+  '打开右侧边栏':/^(?:打开右侧边栏|Open right sidebar)$/,
+  '收起右侧边栏':/^(?:收起右侧边栏|Collapse right sidebar)$/,
+  '新标签页':/^(?:新标签页|New tab)$/,
+}
+const button=(view,name)=>localizedButtons[name]
+  ? view.getByRole('button',{name:localizedButtons[name]}).first()
+  : view.getByRole('button',{name,exact:true}).first()
 const visible=(view,text)=>view.getByText(text,{exact:true}).first().waitFor()
 const editor=view=>view.locator('[data-composer-input][contenteditable=true]').first()
 const submit=async(view,line)=>{
@@ -220,6 +231,21 @@ async function chat(){
   assert.equal(await tab(page,'dsh').getAttribute('aria-pressed'),'true')
   await submit(page,'DSH-side-only')
   await visible(page,'DSH OK')
+  if(process.env.DSH_ICODE_DEBUG_DESKTOP){
+    const dom=await page.locator('body').evaluate(()=>({
+      title:document.title,
+      buttons:[...document.querySelectorAll('button,[role=button]')].map(node=>({tag:node.tagName,role:node.getAttribute('role'),
+        aria:node.getAttribute('aria-label'),title:node.getAttribute('title'),text:(node.innerText||'').replace(/\s+/g,' ').slice(0,70),
+        hidden:!!node.hidden,display:getComputedStyle(node).display,rect:(()=>{const r=node.getBoundingClientRect();return [Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height)]})()})),
+      opener:!!document.querySelector('[data-sidebar-opener]'),
+      htmlClass:document.documentElement.className,dataset:{...document.documentElement.dataset},
+      bodyText:document.body.innerText.replace(/\s+/g,' ').slice(0,700),
+    }))
+    console.log('DESKTOP_DEBUG_BUTTONS',JSON.stringify(dom.buttons))
+    console.log('DESKTOP_DEBUG_DOM',JSON.stringify({title:dom.title,opener:dom.opener,htmlClass:dom.htmlClass,dataset:dom.dataset,bodyText:dom.bodyText}))
+    console.log('DESKTOP_DEBUG_ERRORS',JSON.stringify(errors))
+    await page.screenshot({path:join(output,'debug-dsh.png')})
+  }
   await button(page,'打开右侧边栏').click()
   await page.locator('[data-sidebar-right-guide-entry=files]').first().waitFor()
   assert.equal(await page.locator('[data-sidebar-right-guide-entry^=icode-]').count(),0)

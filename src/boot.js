@@ -112,15 +112,30 @@
         doc.style.setProperty('--dsh-windows-titlebar-height',
           getComputedStyle(shell).getPropertyValue('--dsh-windows-titlebar-height'))
       }
+      const originalCaptionStart = shell.style.getPropertyValue('--di-caption-start')
+      const outerCollapsed = () => !!parent.document.querySelector('#root [data-sidebar-collapsed="true"]') ||
+        !!parent.document.querySelector('[data-sidebar-collapsed="true"]')
       const syncCaption = () => {
         doc.toggleAttribute('data-fullscreen',shell.hasAttribute('data-fullscreen'))
-        if (selected()) shell.style.setProperty('--di-caption-start',
-          doc.querySelector('[data-sidebar-collapsed="true"]') ? '84px' : '48px')
+        if (selected()) {
+          const collapsed = !!doc.querySelector('[data-sidebar-collapsed="true"]')
+          shell.style.setProperty('--di-caption-start', collapsed ? '84px' : '48px')
+          // DSH Desktop's own caption menu host reads this attribute from the
+          // outer root (`--dsh-windows-menu-start: 84px`). Mirror the iCode
+          // shell's collapsed sidebar so the native menu clears New Session.
+          shell.toggleAttribute('data-windows-sidebar-collapsed', collapsed)
+        } else {
+          // Returning to DSH restores the outer root's own sidebar state.
+          if (originalCaptionStart) shell.style.setProperty('--di-caption-start', originalCaptionStart)
+          else shell.style.removeProperty('--di-caption-start')
+          shell.toggleAttribute('data-windows-sidebar-collapsed', outerCollapsed())
+        }
       }
       const caption = new MutationObserver(syncCaption)
       caption.observe(shell,{attributeFilter:['data-fullscreen']})
       caption.observe(doc,{subtree:true,attributeFilter:['data-sidebar-collapsed']})
       window.addEventListener('icode:show',syncCaption)
+      window.addEventListener('icode:hide',syncCaption)
       window.addEventListener('pagehide',()=>caption.disconnect(),{once:true})
       syncCaption()
     }

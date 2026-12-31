@@ -1,8 +1,10 @@
 // DSH's terminal panel protocol, backed by a user-owned local PTY. No agent
 // is involved in user input. iCode's own shell tool still runs inside iCode.
 import {createRequire} from 'node:module'
-import {existsSync} from 'node:fs'
-import {join, delimiter, basename} from 'node:path'
+import {createHash} from 'node:crypto'
+import {closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {dirname, join, delimiter, basename} from 'node:path'
 import {findCliInfo} from '../scripts/dsh.js'
 
 // Resolve the PTY stack from anchors the running Host actually owns. Desktop
@@ -16,21 +18,104 @@ export function terminalAnchors() {
   try {
     const info=findCliInfo()
     if (info.kind==='npm') anchors.push(info.path)
-    else if (process.platform==='win32') anchors.push(join(info.path.replace(/[\\/]runtime[\\/]cli[\\/]bin[\\/][^\\/]+$/, ''), 'app.asar', 'dsh', 'node_modules'))
+    else if (info.kind==='bundled') anchors.push(join(dirname(dirname(dirname(dirname(info.path)))), 'app.asar', 'dsh', 'node_modules'))
   } catch {}
   if (process.argv[1]) anchors.push(process.argv[1])
   return [...new Set(anchors)]
 }
+
+const TERMINAL_PACKAGES=/^dsh\/node_modules\/(?:@xterm\/(?:headless|addon-serialize)|node-pty)\//
+const TERMINAL_NAMES=['node-pty','@xterm/headless','@xterm/addon-serialize']
+
+// Plain Node cannot traverse an Electron app.asar directory. The bundled DSH
+// ships node-pty/xterm inside app.asar with native binaries mirrored under
+// app.asar.unpacked. Reconstruct only these whitelisted packages into a
+// per-asar/per-ABI cache; Electron-as-Node still resolves directly.
+function extractBundledTerminalModules(resources) {
+  const asar=join(resources,'app.asar')
+  const unpacked=join(resources,'app.asar.unpacked')
+  if(!existsSync(asar)) throw new Error('未找到随附 app.asar：'+asar)
+  const stat=statSync(asar)
+  const key=createHash('sha256').update([asar,stat.size,stat.mtimeMs,process.versions.modules||process.versions.node,process.platform,process.arch].join('|')).digest('hex').slice(0,24)
+  const cache=join(tmpdir(),'dsh-icode-terminal-deps',key)
+  const anchor=join(cache,'dsh','noop.js')
+  const marker=join(cache,'.complete')
+  if(existsSync(marker)) return anchor
+  mkdirSync(dirname(cache),{recursive:true})
+  const temp=cache+'.tmp-'+process.pid+'-'+Date.now()
+  const fd=openSync(asar,'r')
+  try{
+    const head=Buffer.alloc(8); readSync(fd,head,0,8,0)
+    const headerSize=head.readUInt32LE(4)
+    if(!headerSize||headerSize>stat.size-8) throw new Error('app.asar 头部无效')
+    const hb=Buffer.alloc(headerSize); readSync(fd,hb,0,headerSize,8)
+    const jsonLen=hb.readUInt32LE(4)
+    if(jsonLen>headerSize-8) throw new Error('app.asar 头部长度无效')
+    const header=JSON.parse(hb.toString('utf8',8,8+jsonLen))
+    const base=8+headerSize
+    const selected=[]
+    const walk=(node,prefix)=>{
+      for(const [name,entry] of Object.entries(node.files||{})){
+        const rel=prefix?prefix+'/'+name:name
+        if(entry.files) walk(entry,rel)
+        else if(TERMINAL_PACKAGES.test(rel+'/')) selected.push({...entry,rel})
+      }
+    }
+    walk(header,'')
+    if(!selected.some(entry=>entry.rel==='dsh/node_modules/node-pty/package.json')||
+       !selected.some(entry=>entry.rel==='dsh/node_modules/@xterm/headless/package.json')||
+       !selected.some(entry=>entry.rel==='dsh/node_modules/@xterm/addon-serialize/package.json'))
+      throw new Error('app.asar 未包含完整的终端依赖包')
+    mkdirSync(temp,{recursive:true})
+    for(const entry of selected){
+      const dest=join(temp,...entry.rel.split('/'))
+      mkdirSync(dirname(dest),{recursive:true})
+      let data
+      if(entry.unpacked){
+        const source=join(unpacked,...entry.rel.split('/'))
+        if(!existsSync(source)) throw new Error('app.asar.unpacked 缺少原生终端文件：'+entry.rel)
+        data=readFileSync(source)
+      }else{
+        const offset=Number(entry.offset), size=Number(entry.size)
+        if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(size)||offset<0||size<0||base+offset+size>stat.size)
+          throw new Error('app.asar 条目越界：'+entry.rel)
+        data=Buffer.alloc(size); readSync(fd,data,0,size,base+offset)
+      }
+      writeFileSync(dest,data)
+    }
+    writeFileSync(join(temp,'.complete'),key)
+    try{renameSync(temp,cache)}catch(error){
+      // Another process (or an earlier Node with the same ABI) may have
+      // published the cache between our check and rename.
+      if(existsSync(join(cache,'.complete')))rmSync(temp,{recursive:true,force:true});else throw error
+    }
+    return anchor
+  }finally{
+    closeSync(fd)
+    try{if(existsSync(temp))rmSync(temp,{recursive:true,force:true})}catch{}
+  }
+}
+
+function loadTerminalModules(anchor) {
+  const req=createRequire(anchor)
+  const modules={}
+  for(const name of TERMINAL_NAMES) modules[name]=req(name)
+  return {anchor,modules,names:TERMINAL_NAMES}
+}
+
 export function resolveTerminalModules(anchors=terminalAnchors()) {
-  const names=['node-pty','@xterm/headless','@xterm/addon-serialize']
   const missing=[]
   for (const anchor of anchors) {
-    try {
-      const req=createRequire(anchor)
-      const modules={}
-      for (const name of names) modules[name]=req(name)
-      return {anchor,modules,names}
-    } catch (error) { missing.push(`${anchor}: ${error?.code||error?.message||error}`) }
+    try { return loadTerminalModules(anchor) }
+    catch (error) { missing.push(`${anchor}: ${error?.code||error?.message||error}`) }
+  }
+  for (const anchor of anchors) {
+    const normalized=anchor.split(String.fromCharCode(92)).join('/')
+    const suffix='/app.asar/dsh/node_modules'
+    if(!normalized.endsWith(suffix)) continue
+    const resources=normalized.slice(0,-suffix.length)
+    try { return {...loadTerminalModules(extractBundledTerminalModules(resources)),bundled:true} }
+    catch (error) { missing.push(`${anchor} (bundled 解包): ${error?.message||error}`) }
   }
   throw new Error('DSH 终端依赖不可用（node-pty / @xterm）；iCode 自有终端入口已禁用，请在 DSH 标签使用终端或升级/切换 DSH。尝试的解析位置：'+missing.join('；'))
 }

@@ -86,3 +86,43 @@ npm test   # 预计 77/78 pass，唯一 terminal.test.js 为环境阻塞
 
 - 最终 `npm test` 已在 §2.1 给出（tests 78 / pass 77 / fail 1 terminal 环境 / 210777.59ms / EXIT=1）。
 - 最终 `npm ci --ignore-scripts --no-audit --no-fund && node scripts/ci/verify.mjs --suite offline` 在本报告写定后再次执行：**退出 0，passed 8、failed 0、warnings 1**（node-policy Node 24.12 显式 WARN，不声称受支持）、skipped/blocked 0；`tests-core` 11/11、`tests-ci` 9/9；`static-js` 71 文件、`static-python` 33 文件；`package-build` **209 ZIP entries**、`package-artifacts` **208 tgz members**、两次构建 sha256 清单一致。真实浏览器 23/23 全量最终结果见 §1 RM-W1 与 §2 第 3 点。真实 Desktop Electron 与受支持 Node full 仍未执行，保留 §3。
+
+---
+
+## 6. t18 repair-round-2（关闭 t8 独立验证 findings；2026-12-31）
+
+本轮仅修复 t8 `docs/compat/VERIFICATION-WAVE1.md` 暴露的实现/测试缺口，不改合同/矩阵/审计/路线/README/CHANGELOG/.github。受支持 Node 验证使用仓库外官方 `node-v24.22.3-win-x64`（v24.22.3 / npm 11.19.1），`PLAYWRIGHT_MODULE` 指向安装目录 `playwright-core@1.66.1`，`CHROME_PATH` 指向本机 Chrome；真实 DSH CLI/Desktop 0.4.0-rc.2 与 iCode 0.43.0。
+
+### 6.1 本轮改动文件（全部 in-scope）
+
+- **`src/client.js`**：顶层用 IIFE 探测 `window.__ModuleLoader__.load`，缺失/非函数时 `console.warn` + `window.dshIcode.reportCapability('moduleLoader',…)`，不抛错；`apply(ctx)` 预检 `ctx.remote.$on` 的形状并统一经 `onRemote()` 订阅（9 处调用），畸形 remote 仅诊断降级；`sessionPanelActivities.register`、`contextMenus.register`（含单 target 注册异常捕获）、`sidebarRightTabs.register`、`commandUi.decorate` 均先判函数并在注册/调用异常时报告可定位 feature 与降级说明；`bind.select` 对 `sessions.refresh()`、`uiWorkspace.openSession()` 形状缺失/抛错均诊断降级且不再 reject 选择 Promise；保留完整形状行为零诊断基线。
+- **`src/panel.js`**：`mount` 主面板切换、`close` 恢复 DSH 面板、`toggle`/`Ctrl+G` 全部经形状检查的局部 `layout` 可选调用（不再静态直接解引用 `services.layout.panelInfo.getSnapshot()` / `services.layout.selectPanel(...)`）；读取/调用异常转为 `api.panel.error` 可读诊断；`close` 先 `dispose` 后安全返回。
+- **`backend/sessions.py`**：`as_diff` 校验 `/diff` 的 `period`：非整数/负数/超过 `data.total_periods` 明确 `ValueError`（含有效范围），不再以空列表假成功；`period=0` 仍为全部、合法轮次不变。
+- **`src/boot.js`**：Desktop 外壳 `syncCaption` 除保留 `--di-caption-start` 外，将 iCode 文档侧栏的 `[data-sidebar-collapsed=true]` 镜像为外层 `shell[data-windows-sidebar-collapsed]`（DSH 0.4 preload 原生 caption 菜单 host 实际读取该属性设置 `--dsh-windows-menu-start: 84px`）；切回 DSH（`icode:hide`）恢复外层侧栏原始状态与原有 `--di-caption-start` 值。
+- **`src/terminal.js`**：`terminalAnchors()` 的 bundled 形态锚点改为由 CLI 路径向上 4 级定位 `resources/app.asar/dsh/node_modules`（跨平台不再仅 Windows）；新增 `extractBundledTerminalModules(resources)`：纯 Node 无法穿越 Electron asar 目录时，按 asar header 白名单重建 `dsh/node_modules/{node-pty,@xterm/headless,@xterm/addon-serialize}`（native `.node`/conpty 文件取 `app.asar.unpacked`，其余按 offset/size 取 asar 并校验越界）到 `os.tmpdir()/dsh-icode-terminal-deps/<sha256(asar path+size+mtime+ABI+platform+arch)>`，`.complete` 标记幂等合并并发发布；`resolveTerminalModules` 先直接锚点，失败再接受 bundled 解包缓存锚点，仍失败给出原可读诊断。不降低 PTY 验收、不把降级当通过。
+- **`tests/configuration.test.js`**：`settings persistence…` 内嵌 `EXACT_043_SETTING_KEYS`（85 个精确点分键），断言 `before.fields.length===85` 且键排序集合完全相等，不再使用 `>=83`。
+- **`tests/web-layout.js`**：浏览器设置面板字段数改为精确 85 且 DOM 字段集合与 `config/settings` 返回逐项相等。
+- **`tests/desktop.js`**：DSH-owned 按钮（打开右侧边栏/收起右侧边栏/新标签页）按真实 locale 接受中英可访问名（fresh isolated profile 的 DSH chrome 默认英文；插件自有中文 UI 不动）；增加仅 `DSH_ICODE_DEBUG_DESKTOP=1` 生效的按钮/DOM/错误/screenshot 诊断输出；其余断言未降低。**未修改 `tests/compat/wave1-*.test.js`**。
+- **`docs/compat/WAVE1-ICODE.md`**：仅追加本节。
+
+### 6.2 t8 findings → 修复/证据
+
+| Finding | 状态 | 修复与真实证据 |
+| --- | --- | --- |
+| **F-01 / F-02（P0-04、P1-01、DSH-INT-05/10/26/28..33）** | **已关闭（代码+独立测试）** | 上列 client/panel 守卫；`node --test --test-reporter=spec tests/compat/wave1-client-guards.test.js`：**10/10 pass**（基线 1 + P0-03 1 + 守卫正例 1 + missing commandUi/contextMenus/sidebarRightTabs、malformed remote、select missing sessions.refresh/openSession、malformed loader 7 个原失败全绿）；`wave1-platform.test.js` **8/8 pass**（panel 静态审计 + 85字段锁）。真实 Web 23/23、真实 Desktop 全场景继续通过。 |
+| **F-03（P0 IC-CMD-15 / diff period）** | **已关闭（真实 iCode）** | `as_diff` 显式范围校验；`wave1-icode-native.test.js` **5/5 pass**（原 `QA IC-CMD-15` `Missing expected rejection` 转为拒绝；其余 diff/quote、rollback、saveCopies、fork atSeq、审批模式/自动审核、backend/info 探针全过）。 |
+| **F-04（P0 真实 Desktop E2E）** | **已关闭（受支持 Node 真实 Desktop）** | 隔离真机 DOM debug 显示 fresh profile 的 DSH chrome 为英文（按钮 aria "Open right sidebar"/"Collapse right sidebar"/"New tab"），并确认原生 caption menu host `[data-windows-menu]` 仅在根 `data-windows-sidebar-collapsed` 时移至 84px。修复 boot 镜像/恢复外层属性 + Desktop 测试 DSH-owned 按钮中英可访问名；受支持 Node v24.22.3 单独 `tests/desktop.js` exit0，并在完整 `verify --suite full --require-supported-node` 中 `entry-desktop PASS`（84,918ms）：first-run/重复安装、DSH+iCode 独立模型/工具/流/工作区、native buddy XP/回应、全屏、Ctrl+O 草稿、caption 收放 Native menu clearance/恢复、并发审批、刷新拒绝、Start 页 iCode-only 引导、文件预览、内嵌浏览器 loopback、Desktop-bundled PTY、本地文件选择/ZIP 导出、重启恢复/Ctrl+N/Ctrl+O、缺 Python 回退、卸载/原 Desktop 恢复、errors [] 全通过。 |
+| **F-05（P0 真实 PTY/terminal.test.js）** | **已关闭（纯 Node 与受支持 Node 真 PTY）** | terminal.js asar 解包缓存锚点；系统 Node v24.12.0 与受支持 Node v24.22.3 下 `tests/terminal.test.js` 均真实通过（提示符/缩放/命令 11173/回显/ack/重连 screen 保留/rename/close/watch 清空）。完整受支持 Node `npm run test` 结果 **78/78 pass, 0 fail**。 |
+| **F-06（P1 IC-CAP-20/IC-CMD-24）** | **已关闭（精确锁）** | configuration.test.js 锁 85 精确键集合并通过真实运行（3.2s targeted）；`wave1-platform` 静态断言通过；web-layout 浏览器组在完整 full 中 PASS。 |
+| **F-07（P0-05 证据链/文档旧口径）** | **未关闭（非本轮可改范围）** | 远端 GitHub Actions 四 offline job/自托管 native runner 及 README/COVERAGE/ACCEPTANCE/ENTRY-AUDIT 旧计数属 t15/发布与 t8 证据链；本轮仅如实提供本地受支持 Node full 日志，不冒充远端。 |
+| **F-08（P1-02 真实工具元数据/审批 guard/hook）** | **仍为证据缺口（未新增完整实测）** | 真实 Web `tools` 组与真实 Desktop `dsh_test_echo` 审批/拒绝/嵌套通过，但尚未用真实 `Tool.listTools` 87 工具元数据对照默认暴露面或 real each-ask/guard/hook 日志逐项验证；留 t19/t10，不以夹具/单元替代声明完成。 |
+| **F-09（P1-03 私有传输白名单/7 stub 逐字段）** | **仍为证据缺口** | 真实 Web 23/23 与 Desktop 全场景通过；未新增逐个外壳 RPC method/7 stub 帧的穷尽遍历日志；留 t19/t10。 |
+| **F-10（旧/未来版本真实加载及残余 Desktop-dependent）** | **部分关闭；残余如实保留** | 真实 Desktop 0.4.0-rc.2 全场景通过，关闭本轮 F-04 导致的 Desktop-dependent 阻断；真实 0.42.0/未来版整进程加载与逐导出删除真实 iframe 仍属未来兼容边界/t19。 |
+
+### 6.3 本轮最终验证（真实命令/版本/退出码）
+
+- **`node scripts/ci/verify.mjs --suite wave1`（系统 Node v24.12.0 诊断）**：**exit 0**；`passed 11, failed 0, warnings 1 (node-policy Node 24.12 显式 WARN), skipped/blocked 0`；offline 8/8 PASS（static-js 74、static-python 33、package 213 ZIP/212 tgz、tests-core 11、tests-ci 9）；`wave1-client-guards` 10/10、`wave1-platform-contracts` 8/8、`wave1-icode-native` 5/5。
+- **受支持 Node v24.22.3 / npm 11.19.1：`node scripts/ci/verify.mjs --suite full --require-supported-node`**（`PLAYWRIGHT_MODULE=C:/Users/Shawn/.dsh/profiles/desktop/node_modules/playwright-core`、`CHROME_PATH=C:/Program Files/Google/Chrome/Application/chrome.exe`、无诊断 override）：**exit 0**；`passed 13, failed 0, warnings 0, skipped/blocked 0`，Result PASS。明细：offline 9项（node-policy PASS 受支持；static-js 74/static-python33/package 213 ZIP 212 tgz 两构建摘要一致/tests-core11/tests-ci9）→ **npm-test PASS 206,852ms：`tests 78, pass 78, fail 0, skipped 0`**（即 `npm run test` 相同 package script；78=原71+t6/t7新增及夹具子项；terminal 真 PTY 转绿）→ **entry-tui PASS 10,651ms** → **entry-browser PASS 536,293ms：Browser suites passed 23/23** → **entry-desktop PASS 84,918ms：真实 Windows Desktop 0.4.0-rc.2 acceptance exited 0**。无 SKIP。
+- **npm 11.19.1 `npm test` 简写**：t8 首次 full 失败原因是临时官方 npm 11.19.1 内置缺少 `./commands/test` 模块（外部 npm 命令解析问题，不是 package script）；`scripts/ci/verify.mjs` 已由 t8 改为调用等价 `npm run test`（同一 `"test": "node --test --test-concurrency=3 tests/*.test.js"` script）。本轮受支持 Node full 第一次/本次运行均通过 `npm-test`，无简写错误；不修改临时 npm 安装。
+- **必需离线（默认系统 Node v24.12.0，最终工作树+本报告写定后）**：`npm ci --ignore-scripts --no-audit --no-fund && node scripts/ci/verify.mjs --suite offline` → 退出 0，passed 8/failed 0/warnings 1（node-policy 显式 WARN，不声明支持），skipped 0；`tests-core` 11/11、`tests-ci` 9/9、`static-js` 74、`static-python` 33、`package-build` 213 ZIP entries、`package-artifacts` 212 tgz members、两次构建 sha256 清单一致（文档追加不新增文件）。离线通过不外推为原生通过，原生证据以上面受支持 Node full 为准。
+- **本轮未修改且未冒充**：`contract.md`、`matrix.json`、`roadmap.md`、`docs/compat/icode-gap-analysis.md`、`dsh-ecosystem-gap-analysis.md`、`README.md`、`CHANGELOG.md`、`.github/`、`dist/`。工作区仅保留本修复轮 `backend/sessions.py`、`src/{boot,client,panel,terminal}.js`、`tests/{configuration,desktop,web-layout}.js`、`docs/compat/WAVE1-ICODE.md` 改动；未提交/未推送，未发布。
