@@ -50,6 +50,17 @@ async function submit(view, text) {
   await input.press('Enter')
 }
 const visible = (view,text) => view.getByText(text,{exact:true}).first().waitFor({state:'visible'})
+// The rendered final assistant/tool text can arrive before the native turn
+// clears its running flag. Operations such as rollbackPlan/fork/clear call the
+// backend require_idle() guard, so support must wait for real turn completion
+// rather than racing the UI label on loaded hosted runners.
+async function waitTurnIdle(ic,label,timeout=25000){
+  return until(async()=>{
+    const state=await ic.locator('body').evaluate(()=>window.dshIcode.request(
+      'session/monitor',{sessionId:window.dshIcode.panel.current()}))
+    return state&&state.running===false?state:null
+  },label,timeout)
+}
 const tab = (view,name) => view.locator('[data-backend=' + name + ']').first()
 const receipts = () => existsSync(fx.env.DSH_ICODE_RECEIPTS)
   ? readFileSync(fx.env.DSH_ICODE_RECEIPTS,'utf8').trim().split('\n') : []
@@ -153,7 +164,19 @@ async function exercise() {
   assert.equal(await tab(ic,'icode').getAttribute('aria-pressed'),'true')
   if(process.argv.includes('--extended')){
     const {extended}=await import('./web-extended.js')
-    await extended({page,ic,fx,visible,submit,tab,root,errors})
+    // Support's diff/rollback sequence only waits for visible text before
+    // opening rollback (backend rollbackPlan requires an idle chat). In that
+    // group, also await real idle after final iCode responses. Other groups keep
+    // their existing waiting semantics unchanged.
+    const extendedVisible=process.argv.includes('--support')
+      ? async(view,text)=>{
+          const seen=await visible(view,text)
+          if(view===ic&&(text==='TOOL-FINISHED'||text==='iCode OK'))
+            await waitTurnIdle(ic,'support turn idle after '+text)
+          return seen
+        }
+      : visible
+    await extended({page,ic,fx,visible:extendedVisible,submit,tab,root,errors})
     assert.deepEqual(errors,[])
     return
   }

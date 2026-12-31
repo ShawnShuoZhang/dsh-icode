@@ -34,11 +34,16 @@ export async function fixtureModel() {
     // Native iCode inserts user-role system reminders around the prompt.
     // iCode puts the prompt in the last non-reminder user message. DSH's outer
     // agent can append environment reminders after the prompt, so match a
-    // trigger in any user message of the current turn while the newest message
-    // itself is still a user turn (never retrigger from tool-result history).
+    // trigger in a user message of the CURRENT turn: only messages after the
+    // last assistant output count. Older prompts in conversation history and
+    // user-role async sub-agent/tool reminders must not retrigger an action
+    // (that would loop delegation or hit iCode's sub-agent concurrency limit).
+    const lastAssistant = request.messages.findLastIndex(m => m.role === 'assistant')
+    const currentTurnMessages = lastAssistant < 0 ? request.messages : request.messages.slice(lastAssistant + 1)
     const action = server.actions?.find(a =>
       (input.role==='user' && last.includes(a.trigger)) ||
-      (request.messages.at(-1)?.role==='user' && request.messages.some(m => m.role==='user' && JSON.stringify(m.content).includes(a.trigger))))
+      (request.messages.at(-1)?.role==='user' && currentTurnMessages.some(m =>
+        m.role==='user' && JSON.stringify(m.content).includes(a.trigger))))
     if(last.includes('You have just been petted.')&&String(request.messages[0]?.content).includes('petted')){
       if(server.buddyDelay)await new Promise(resolve=>setTimeout(resolve,server.buddyDelay))
       send({content:'伙伴测试回应'})
