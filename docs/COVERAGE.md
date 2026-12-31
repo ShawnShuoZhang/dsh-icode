@@ -1,6 +1,6 @@
 # iCode 功能核对表
 
-当前适用基线为 dsh-icode 0.3.0、DSH Desktop 0.4.0-rc.2、DSH Web 0.4.0-rc.2（bundled CLI，真实 Chrome 实测）、iCode（iCode-TUI）0.43.0，受支持 Node 为 `^24.22.3 || >=26.13.1`（官方 Node 24.22.3 原生 `full` 已实测；Node 26.13.1 仅历史严格 offline 已证、原生 `full` 待 t23）。以下逐项对照 iCode 0.43.0 的 `MainSlashCommandRegistry`。在 iCode 标签可以直接输入命令。需要选择、填写参数、检查影响范围或确认的操作会打开放在 DSH 界面中的面板。旧文档中的 iCode 0.42.0、DSH Web 0.4.0-rc.1、Node 26.13.1 原生验收、69 项/83 字段为历史口径，不作为当前支持或已验证证据。
+当前适用基线为 dsh-icode 0.3.0、DSH Desktop 0.4.0-rc.2、DSH Web 0.4.0-rc.2（bundled CLI，真实 Chrome 实测）、iCode（iCode-TUI）0.43.0，受支持 Node 为 `^24.22.3 || >=26.13.1`。**Round 5 已在产品/测试代码 `0c3c8cc` 上以官方 Node 24.22.3 与 26.13.1 双版本完成 `full` 13/13（npm test 82/82、TUI、Web 23/23、Desktop PASS），Wave 1 门禁 PASS（适用 P0 25/25、必达 P1 56/56），托管 native run 53028922738 success**；当前 HEAD `4876fbd`（t39 修 W1-R-01..13 并新增回归）尚未重跑完整 full/Desktop/Node26/托管 CI，最终 HEAD 以 t40/t12 为准；`BASE-09` 最终发布门禁未到、Wave 2 剩余项待后续，不等于全矩阵已验证或可发布。以下逐项对照 iCode 0.43.0 的 `MainSlashCommandRegistry`。在 iCode 标签可以直接输入命令。需要选择、填写参数、检查影响范围或确认的操作会打开放在 DSH 界面中的面板。旧文档中的 iCode 0.42.0、DSH Web 0.4.0-rc.1 及更早的旧测试/字段计数为历史口径，不作为当前支持或已验证证据。
 
 新增操作、入口和终端交互差异见[入口核对表](ENTRY-AUDIT.md)。下表的覆盖范围以命令和主要路径为准。
 
@@ -65,7 +65,7 @@
 | --- | --- |
 | `/retry`、`/inject`、`/steer` | 重试中断或失败任务，补充重试说明，插入、撤回和立即调整指令。后端测试覆盖队列、重试等待、跳过等待和停止。「运行状态」可跳过正在执行的休眠，`activity` 核对 iCode 回执。 |
 | `/tasks` | 查看进度、待办、工具参数和结果、子 Agent 调用树、暂停时的重试和中止、运行中命令转后台、输出和停止。可复制日志路径，分别隐藏或恢复已结束的命令和钩子。 |
-| `/tools` | DSH 工具按会话授权，主会话、子 Agent 和工作流可分别控制。默认为 `host:'independent'` 且排除已知共享/会话状态族（含 `team_task_*`、`agent_teams_*`、`session_*`、`terminal_*`、`schedule_*`、MCP/Skill 等），仅显式 `allow` 可授权共享工具。Round 3 真机默认探针确认 `/tools`、runtime、模型默认零 `dsh_*`，显式 allow 真机回归通过；真实 each-ask/guard/hook、附件/ToolFailure 仍待补证，不写成全部已验证。 |
+| `/tools` | DSH 工具按会话授权，主会话、子 Agent 和工作流可分别控制。**当前默认 `default-closed`**：无显式 `allow` 时不暴露任何 DSH 工具（Round 5 真机默认探针在 `0c3c8cc` 上确认 `/tools`、runtime、模型零 `dsh_*`；t39 `4876fbd` 进一步取消对自报 `host:'independent'` 的未知/第三方工具默认信任，仅显式 `allow` 可授权），`deny` 优先。iCode agentless 桥遇 DSH each-ask 返回 `APPROVAL_UNAVAILABLE` fail closed、不执行 body，可见诊断在 `/tools`/trace/Host 日志；allowed-once 仅 DSH 自有 Agent 路径正向证据；真实审批/guard/hook、真实附件/offload 回传已有 Round 5 探针证据；超时以受控短超时（fixture 250ms / iCode 1s）与取消验证，生产 300s 未端到端等满。未知第三方显式 allow 风险仍属合同边界，不写成全部已验证。 |
 | `/permission` | 兼容 DSH 底部权限选择器，选择自动或跳过审批时保留确认。 |
 | `/trajectory`、`/export`、`/logs` | 响应和计算关键路径、等待和耗时定位、只读浏览原始 `session.json`，导出 JSON、Perfetto、CSV 等，下载 iCode 会话 ZIP、复制 Markdown。 |
 | `/history`、`/editor` | 查找提示历史，用标准、Emacs 或 Vim 键位编辑草稿、导入任务文本、查找文字、移动和预览文件、图片及会话等引用。支持关闭提示历史。 |
@@ -84,7 +84,7 @@
 
 在解压后的插件目录运行以下测试。准备环境参见 [README](../README.md)。
 
-- `npm test` 运行 **79 项**测试（Round 3 在官方 Node 24.22.3 实测 **79/79**；历史口径 71 项与旧文档 69 项均不适用于当前基线），覆盖前端脚本、后端、工具与兼容证据。
+- `npm test`：**Round 5 在 `0c3c8cc` 上用官方 Node 24.22.3 与 26.13.1 实测 82/82**；当前 HEAD `4876fbd`（t39）新增回归后静态计数为 **85 项**（`tests/refinements.test.js` +1、`tests/review-fixes.test.js` +2），t39 未重跑全量 npm test，最终计数与通过以 t40/t12 为准。更早的测试计数口径为历史，不适用当前。覆盖前端脚本、后端、工具与兼容证据。
 - `npm run test:tui` 使用本机 iCode 的 Textual 无窗口模式，核对聊天和工作流切换、侧栏各页、快捷键、斜杠菜单、设置分组和回复中的操作。
 - `npm run test:browser` 逐组启动真实 DSH Web、Chrome 和 iCode。`missing-icode` 单独模拟 iCode 不可用。可用 `npm run test:browser -- tabs layout entries activity` 复测主界面。
 - `npm run test:desktop` 在 Windows 正式应用内验证独立插件配置、双后端、原生按键、窗口操作、会话恢复、审批和侧栏。表中的其他测试组针对共享后端及 Web 客户端。平台差异见[桌面操作](DETAIL.md)。
@@ -112,4 +112,4 @@
 - 本机 Windows 上 iCode 0.43.0 缺少可用的原生文件沙箱后端。已测试强制启用时拒绝启动和允许降级时给出提示。未验证其他系统的内核隔离。
 - 尚未逐个连接外部模型、远程 MCP 或真实第三方插件服务，也未执行付费 RSI 优化。测试重现的是本机可控场景，不承诺第三方网络或版本组合的可用性。
 
-**当前验证状态（Round 3，2027-01-01，产品 `0ff57d5`）**：官方 Node 24.22.3 上受支持 Node `full --require-supported-node` 13/13 PASS（`npm test` 79/79、TUI、Web 23/23、真实 Windows Desktop PASS）；Node 26.13.1 仅历史严格 offline 已证、原生 `full` 待 t23；远端托管 offline 四 job 已绿，自托管 native job skipped。**Wave 1 总门禁仍 FAIL**：8 项 P0（`BASE-02/03/04/09`、`DSH-INT-07/25/32/33`）与 15 项 Wave 1 必达 P1 仍是证据缺口，见 [Round 3 报告](compat/VERIFICATION-WAVE1-ROUND3.md)。本表只列功能覆盖与验收位置，不表示每个可选参数、主题组合或旧版均已验证；“未来前向兼容原则”不是当前支持。
+**当前验证状态（Round 5，产品/测试代码 `0c3c8cc`，HEAD `24f8e41`；t39 后待最终复验）**：官方 Node 24.22.3 与 26.13.1 上受支持 Node `full --require-supported-node` 均 13/13 PASS、0 FAIL、0 SKIP（`npm test` 82/82、TUI、真实 Web 23/23、真实 Windows Desktop 全场景、PTY）；托管 windows-latest native run 53028922738（head `0c3c8cc`）success，托管 offline 四 job 与最终 push run 亦 success。**Wave 1 门禁 PASS**：Wave 1 适用 P0 25/25（不含最终发布门禁 `BASE-09`）、Wave 1 必达 P1 56/56；全部 P0 为 25 pass / 0 fail / 1 blocked（仅 `BASE-09` final gate，未到），Wave 2 的 8 个 P1 与剩余 P2/中低项待后续，**尚未最终发布/未完成最终独立审查**。t9 审查（`d2d4791`）为 needs_revision；t39 `4876fbd` 已补 W1-R-01..13（W1-R-03 由本轮用户文档更新关闭）并新增回归；当前 HEAD 的 `npm test` 测试定义静态计数为 **85 项**（Round 5 在 `0c3c8cc` 为 82/82），t39 未重跑完整 full/Desktop/Node26/托管 CI，最终 HEAD 以 t40/t12 为准。本表只列功能覆盖与验收位置，不表示每个可选参数、主题组合或旧版均已验证；“未来前向兼容原则”不是当前支持；Round 3/Round 4 的 FAIL/blocked 旧口径仅见各自历史报告，不再代表当前状态。
