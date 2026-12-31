@@ -45,6 +45,16 @@
     "P1": "重要能力、架构韧性或验证边界缺陷；阻断“完美兼容”声明，按 roadmap 在 Wave 1（关键架构）或 Wave 2 关闭。",
     "P2": "细节打磨、文档一致性、低风险健壮性或体验问题；Wave 2 关闭。"
   },
+  "forwardCompatibility": {
+    "status": "future-principle-not-current-scope",
+    "currentScope": "仅当前 154 行 LATEST 合同：Windows x64 + DSH Desktop 0.4.0-rc.2 + iCode 0.43.0 + 受支持 Node ^24.22.3 || >=26.13.1；未新增旧版矩阵条目、未将旧版列入当前 P0/P1 或验收门禁。",
+    "principle": "保留版本/能力探测与适配层边界，不把实现写死为“仅最新版可用”，不把版本号判断当作唯一加载开关；未来迭代如要把往前若干代旧版纳入支持，须另立任务、新增独立矩阵条目（新 ID，不改名/不降级现有 154 行）并具备审计证据、隔离环境/接口夹具与真实旧版安装（如可得）验证、独立审查后如实发布；正式纳入前旧版一律未验证，不得冒充支持或计入当前完美兼容/发布声明；纳入旧版不得降低 LATEST 行为、安全/审批门槛与门禁。",
+    "evidence": [
+      "docs/compat/contract.md §2 未来向前兼容原则（非当前承诺，不纳入当前验收）",
+      "docs/compat/contract.md §4 范围限定、§5 原则⑥、§7 裁决 #21、§9 第 8 条",
+      "docs/compat/roadmap.md §1 第 7 条、§2 范围说明、§11 第 8 条"
+    ]
+  },
   "counts": {
     "total": 154,
     "byStatus": {
