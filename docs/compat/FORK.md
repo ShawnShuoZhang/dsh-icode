@@ -112,3 +112,10 @@ curl -sS https://api.github.com/repos/ShawnShuoZhang/dsh-icode/branches/main
 ```
 
 期望：工作区干净；`origin/main` 与本地 `main` 相同；上游 `main` 保持 `c1e56ad9e8a425064f017028a08cf1bb07862b06`；GitHub API 返回 `full_name: ShawnShuoZhang/dsh-icode`、`default_branch: main`、`fork: false`、`parent: null`、`source: null`，以及上述简介、主页与主题。
+
+## 9. 原作者协作者权限
+
+- 上游作者 DawningW 在本仓库对应的 GitHub 账户为 `DawningW`（GitHub user id `17512870`；通过 `/users/DawningW` 查询确认）。原项目属于该账户。
+- 2026-12-31 由仓库所有者 `ShawnShuoZhang` 通过 GitHub REST API 向该账户发出协作者邀请（invitation id `355499643`），授予该个人仓库可授予的最高协作者角色 `write`（即 `push` 权限，可推送代码、管理拉取请求与议题等），邀请当前为待接受状态。邀请由系统用户名解析到 user id，未泄露或写入任何凭据。
+- GitHub 对个人账户拥有的仓库只允许协作者角色 `read` / `write`；尝试授予 `admin` 或 `maintain` 均被服务端返回 422 `Cannot assign ... permission`。因此“全部仓库管理权”无法以 `ShawnShuoZhang/dsh-icode` 的协作者角色实现；若要给原作者 admin，需要把仓库转入原作者账户或具备管理角色的组织后再授予。当前未擅自转移仓库所有权，fork 地址与团队计划的 `origin` 保持不变。
+- 验收方式：原作者接受邀请后，仓库所有者可在 GitHub 的 Collaborators 页面或 `GET /repos/ShawnShuoZhang/dsh-icode/collaborators/DawningW/permission` 确认权限为 `write`；若将来转移所有权或转入组织，应同步更新本文件与所有协作者说明。
