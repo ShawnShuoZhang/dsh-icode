@@ -1,5 +1,7 @@
 # Wave 1 独立兼容性矩阵验证（t8）
 
+> **Round 2 更新（t19）**：本文件保留 t8 首轮历史证据与当轮 FAIL 结论。t18 修复后的独立复验、逐行状态更新与残余证据缺口见 [VERIFICATION-WAVE1-ROUND2.md](VERIFICATION-WAVE1-ROUND2.md)。
+
 日期：2026-12-31（Asia/Shanghai）。验证对象：Wave 1A（t6）与 Wave 1B（t7）落地后的最新工作区，产品代码基线提交 `a5b5e84`（`feat: 完成 Wave 1 iCode 0.43 全能力兼容修复`，包含 t6 的 `a79d31e`）。本任务只新增 `tests/compat/`、扩展 `scripts/ci/verify.mjs` 的分类与本报告；未修任何业务代码、既有测试断言、合同/矩阵/路线、依赖或配置。独立测试与脚本改动由本任务提交，提交 SHA 见最终报告交付消息。
 
 ## 0. 结论（先读）

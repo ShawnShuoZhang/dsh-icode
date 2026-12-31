@@ -35,7 +35,9 @@ function loadClient({primitives = null, loader = {load(def) { this.definition = 
     __ModuleLoader__: loader,
     addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
   }
-  runInNewContext(source, {window, console: {warn() {}, log() {}, error() {}}, navigator: {}})
+  class CustomEvent { constructor(type, init = {}) { this.type = type; this.detail = init.detail } }
+  class Event { constructor(type) { this.type = type } }
+  runInNewContext(source, {window, console: {warn() {}, log() {}, error() {}}, navigator: {}, CustomEvent, Event})
   const module = loader.definition.factory(name => {
     if (name === 'react') return react
     if (name === '@deepseek-ai/dsh-client-ui-primitives/client') return realPrimitives
@@ -48,7 +50,7 @@ function loadClient({primitives = null, loader = {load(def) { this.definition = 
 function optionalServices() {
   const cleanup = () => {}
   return {
-    remote: {$on() {}},
+    remote: {handlers: {}, $on(event, handler) { this.handlers[event] = handler }},
     slots: {
       inject(name, callback) { callback() },
       register() { return cleanup },
@@ -84,13 +86,15 @@ function contextFor(services, {remoteOverride} = {}) {
   const remote = remoteOverride ?? services.remote
   const all = {...services, remote}
   const slots = services.slots
+  const cleanups = []
+  const remember = dispose => { if (typeof dispose === 'function') cleanups.push(dispose); return dispose }
   const ctx = {
     get(name) { return Object.hasOwn(all, name) ? all[name] : undefined },
     on() {},
     remote,
     effect(callback, label) {
       if (typeof callback !== 'function') throw new TypeError('ctx.effect callback is not a function: ' + label)
-      return callback()
+      return remember(callback())
     },
     inject(names, callback) {
       if (!names.every(name => Object.hasOwn(all, name))) return
@@ -98,7 +102,7 @@ function contextFor(services, {remoteOverride} = {}) {
         ...Object.fromEntries(names.map(name => [name, all[name]])),
         effect(callback) {
           if (typeof callback !== 'function') throw new TypeError('scope.effect callback is not a function')
-          return callback()
+          return remember(callback())
         },
         on() {},
       }
@@ -106,16 +110,16 @@ function contextFor(services, {remoteOverride} = {}) {
     },
     slots,
   }
-  return ctx
+  return {ctx, cleanups}
 }
 
 function applyWith(mutate = () => {}, options = {}) {
   const harness = loadClient(options)
   const services = optionalServices()
   mutate(services)
-  const ctx = contextFor(services, options)
+  const {ctx, cleanups} = contextFor(services, options)
   const error = (() => { try { harness.module.apply(ctx); return null } catch (caught) { return caught } })()
-  return {...harness, error, input: services}
+  return {...harness, error, input: services, cleanups}
 }
 
 // --- Regression guards that already behave correctly -----------------------
@@ -148,6 +152,50 @@ test('QA P0-04 guarded shapes: frozen uiWorkspace, missing selection.subscribe a
   const emptyPanelInfo = applyWith(services => { services.layout.panelInfo = {} })
   assert.equal(emptyPanelInfo.error, null)
   assert.ok(emptyPanelInfo.issues.some(issue => issue.feature === 'layout.panelInfo'))
+})
+
+test('QA P0-03 round2: one missing used primitives export falls back and names the missing count', () => {
+  const allButButton = new Proxy({}, {get: (_, name) => name === 'then' ? undefined : name === 'Button' ? undefined : () => ({})})
+  const result = applyWith(() => {}, {primitives: allButButton})
+  assert.equal(result.error, null)
+  assert.equal(result.issues.length, 1)
+  assert.equal(result.issues[0].feature, 'ui.primitives')
+  assert.match(result.issues[0].message, /缺失导出 1\/\d+/)
+})
+
+test('QA P0-04 round2: missing/throwing/frozen internal slot entries and projections degrade without throwing', () => {
+  for (const mutate of [
+    services => { services.slots.entriesOfSlot = () => { throw new Error('header shape changed') } },
+    services => { services.slots.entries = () => { throw new Error('view shape changed') } },
+    services => { services.slots.entries = () => [{options: Object.freeze({id: 'trajectory', label: '轨迹'})}] },
+  ]) {
+    const result = applyWith(mutate)
+    assert.equal(result.error, null, 'apply threw: ' + result.error?.message)
+    assert.ok(result.issues.some(issue => issue.feature.startsWith('slots.entries')), 'diagnostic missing')
+  }
+  for (const mutate of [
+    services => { delete services.sessions.retainAgentScope },
+    services => { delete services.sessions.binding },
+    services => { services.sessions.binding = () => { throw new Error('binding shape changed') } },
+    services => { services.sessions.binding = () => ({session: {projections: {}, resync: async () => {}}}) },
+  ]) {
+    const result = applyWith(mutate)
+    assert.equal(result.error, null)
+    const reset = result.input.remote.handlers['icode/history-reset']
+    assert.equal(typeof reset, 'function')
+    assert.doesNotThrow(() => reset('qa-session'))
+    assert.ok(result.issues.some(issue => issue.feature === 'sessions.projection'), 'projection diagnostic missing')
+  }
+})
+
+test('QA P0-04 round2: disposing plugin effects restores the wrapped uiWorkspace.forkSession reference', () => {
+  let original
+  const result = applyWith(services => { original = services.uiWorkspace.forkSession })
+  assert.equal(result.error, null)
+  assert.equal(typeof original, 'function')
+  assert.notEqual(result.input.uiWorkspace.forkSession, original)
+  for (const cleanup of [...result.cleanups].reverse()) cleanup()
+  assert.equal(result.input.uiWorkspace.forkSession, original)
 })
 
 // --- Contract violations reproduced independently --------------------------
