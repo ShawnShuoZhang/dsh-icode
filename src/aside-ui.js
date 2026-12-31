@@ -1,0 +1,160 @@
+// The DSH dock and the narrow drawer share a single React view per open tab.
+// Only UI state lives here. Session/side is still served by native iCode.
+(() => {
+  const api=window.dshIcode
+  if(!api?.isIcode)return
+  const {pages,e,copy,error}=api.panel
+  const drafts=new Map()
+  api.panel.clearAsideDraft=id=>drafts.delete(id)
+  const pending=r=>r.state==='running'||r.state==='queued'
+  const states={running:'正在回答…',queued:'等待中',cancelled:'已取消',failed:'请求失败'}
+
+  api.panel.installAside=({createElement:h,useState,useRef,useLayoutEffect,useEffect},{createRoot},ui)=>{
+    function Action({label,tip=label,icon,send=false,...props}){
+      return h(ui.Tooltip,{label:tip,side:send?'top':'bottom',portal:true,disabled:!!props.disabled},
+        h(send?'button':ui.Button,{...(send?{type:'button'}:{variant:'ghost',size:'sm'}),
+          className:send?'di-icon di-send':'di-icon','aria-label':label,...props},h(icon,{size:16})))
+    }
+    function CopyAnswer({answer}){
+      const [copied,setCopied]=useState(false)
+      const timer=useRef()
+      useEffect(()=>()=>clearTimeout(timer.current),[])
+      return h(Action,{label:copied?'已复制':'复制',icon:copied?ui.IconCheckOutlineRegular:ui.IconCopyOutlineRegular,
+        async onClick(){
+          if(copied||!await copy(answer,true))return
+          setCopied(true)
+          timer.current=setTimeout(()=>setCopied(false),1000)
+        }})
+    }
+    function Answer({item,follow}){
+      const content=useRef(null)
+      const quote=()=>{
+        const sel=getSelection(),answer=content.current
+        const body=sel&&answer.contains(sel.anchorNode)&&answer.contains(sel.focusNode)&&sel.toString().trim()||item.answer
+        follow(item.thread,body.split('\n').map(line=>'> '+line).join('\n')+'\n\n')
+      }
+      const date=new Date(item.time)
+      const clock=date.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',hour12:false})
+      return h('article',null,h(ui.UserMessageBubble,{className:'di-side-prompt'},item.question),
+        h('p',{ref:content},item.answer),
+        h('div',{className:'di-answer-actions'},
+          h(CopyAnswer,{answer:item.answer}),
+          h(Action,{label:'引用',tip:'引用所选文字或整条回答',icon:ui.IconQuoteOutlineRegular,
+            onMouseDown:ev=>ev.preventDefault(),onClick:quote}),
+          h(Action,{label:'追问',tip:'追问这个话题',icon:ui.IconQueueOutlineRegular,
+            onClick:()=>follow(item.thread)}),
+          h('time',{title:date.toLocaleString()},date.toDateString()===new Date().toDateString()?clock:
+            date.toLocaleDateString()+' '+clock)))
+    }
+    function Aside({data,sessionId,update,live,report}){
+      const list=useRef(null),text=useRef(null),threads=useRef(null)
+      const saved=useRef(drafts.get(sessionId))
+      const atBottom=useRef(true)
+      const [ready,setReady]=useState(()=>!!saved.current?.text.trim())
+      const [sending,setSending]=useState(()=>!!saved.current?.pending)
+      const choices=new Map([['','新话题']])
+      for(const r of data.history)if(!choices.has(r.thread))choices.set(r.thread,'追问 · '+r.question.slice(0,36))
+      useLayoutEffect(()=>{
+        if(atBottom.current)list.current.scrollTop=list.current.scrollHeight
+      },[data])
+      const save=()=>{
+        const value=text.current.value
+        if(value)drafts.set(sessionId,{text:value,thread:threads.current.value})
+        else drafts.delete(sessionId)
+        setReady(!!value.trim())
+      }
+      const follow=(thread,quote)=>{
+        threads.current.value=thread
+        const box=text.current
+        if(quote)box.setRangeText(quote,box.selectionStart,box.selectionEnd,'end')
+        save()
+        box.focus()
+      }
+      // DSH can unmount the tab before iCode acknowledges the question.
+      // The receipt belongs to this revision of the draft, not the view.
+      async function post(draft){
+        try{
+          await update({question:draft.text,thread:draft.thread})
+          if(drafts.get(sessionId)!==draft)return false
+          drafts.delete(sessionId)
+          return true
+        }finally{delete draft.pending}
+      }
+      async function receipt(pending){
+        try{
+          if(await pending&&live()&&!drafts.has(sessionId)){
+            text.current.value=''
+            setReady(false)
+          }
+        }catch(err){report(err)}finally{if(live())setSending(false)}
+      }
+      useLayoutEffect(()=>{
+        if(saved.current?.pending)void receipt(saved.current.pending)
+      },[])
+      const send=()=>{
+        if(sending||!text.current.value.trim()||drafts.get(sessionId)?.pending)return
+        save()
+        const draft=drafts.get(sessionId)
+        setSending(true)
+        atBottom.current=true
+        text.current.focus()
+        draft.pending=post(draft)
+        void receipt(draft.pending)
+      }
+      return h('div',{className:'di-btw'},
+        h('div',{className:'di-topic'},
+          h('div',{className:'di-topic-select'},
+            h('select',{ref:threads,'aria-label':'提问话题',defaultValue:saved.current?.thread||'',onChange:save},
+              ...Array.from(choices,([id,label])=>h('option',{key:id,value:id},label))),
+            h(ui.IconChevronDownOutlineRegular,{size:14})),
+          h('small',null,'独立保存，不写入主聊天')),
+        h('div',{ref:list,className:'di-asides',role:'log','aria-label':'独立问答',
+          onScroll:ev=>{const el=ev.currentTarget;atBottom.current=el.scrollHeight-el.scrollTop-el.clientHeight<36}},
+          data.history.map(r=>h(Answer,{key:r.thread+'-'+r.time,item:r,follow})),
+          data.pending.map(r=>h('article',{key:r.id},h(ui.UserMessageBubble,{className:'di-side-prompt'},r.question),
+            h('div',{className:'di-pending-answer'},h('p',null,r.error||r.answer||states[r.state]),
+              pending(r)&&h(Action,{label:'取消提问',icon:ui.IconStopFillRegular,
+                onClick:()=>update({cancel:r.id}).catch(report)})))),
+          !data.history.length&&!data.pending.length&&h('div',{className:'di-empty'},'可以边等主任务，边在这里提问。')),
+        h('div',{className:'di-aside-input'},
+          h('textarea',{ref:text,placeholder:'顺便问点什么…','aria-label':'顺便问点什么…',spellCheck:false,
+            defaultValue:saved.current?.text||'',rows:1,onInput:save,onKeyDown:ev=>{
+              if(ev.key==='Enter'&&!ev.nativeEvent.isComposing&&!ev.shiftKey){
+                ev.preventDefault()
+                if(!ev.repeat)void send()
+              }
+            }}),
+          h('div',{className:'di-row'},h('small',null,'Shift + Enter 换行'),h('span',{className:'di-fill'}),
+            h(Action,{send:true,label:'提问',tip:'提问 (Enter)',icon:ui.IconSendOutlineMedium,
+              disabled:!ready||sending,'aria-busy':sending,onMouseDown:ev=>ev.preventDefault(),onClick:send}))))
+    }
+    pages.btw=async({session,sessionId,show,args,tick,live,signal,frame,errorBar})=>{
+      let stamp='',sequence=0,refreshAt=0,activeUntil=Date.now()+3000,root
+      const report=err=>{if(live())error(err,{frame,errorBar})}
+      async function update(params){
+        if(params)errorBar.hidden=true
+        const n=++sequence
+        const data=await session('side',params)
+        if(!live()||n!==sequence)return
+        if(data.pending.some(pending))activeUntil=Date.now()+3000
+        refreshAt=Date.now()+(Date.now()<activeUntil?750:15000)
+        const key=JSON.stringify(data)
+        if(key===stamp)return
+        stamp=key
+        if(!root){
+          const host=e('div',{class:'di-aside-host'})
+          show(host)
+          root=createRoot(host)
+          // A DSH tab change can abort the view inside a React layout effect.
+          signal.addEventListener('abort',()=>queueMicrotask(()=>root.unmount()),{once:true})
+        }
+        root.render(h(Aside,{data,sessionId,update,live,report}))
+      }
+      window.addEventListener('icode:aside',ev=>{
+        if(ev.detail.sessionId===sessionId)void update().catch(report)
+      },{signal})
+      await update(args?{question:args}:undefined)
+      if(live())tick(()=>Date.now()>=refreshAt&&update(),900)
+    }
+  }
+})()

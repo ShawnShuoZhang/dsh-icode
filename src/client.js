@@ -1,0 +1,502 @@
+// DSH Web Client plugin. The existing New Session button is the HOC child.
+window.__ModuleLoader__.load({
+  id: 'dsh-icode',
+  factory(require) {
+    if (!window.dshIcode) return {apply() {}}
+    const {createElement:h, useState, useRef, useEffect, useLayoutEffect} = require('react')
+    const api = window.dshIcode
+    const {isIcode, activate} = api
+    const ui=isIcode?require('@deepseek-ai/dsh-client-ui-primitives/client'):{}
+    const pageIcons={
+      rename:ui.IconInfoOutlineRegular,access:ui.IconTerminalOutlineRegular,
+      sessions:ui.IconClockOutlineRegular,btw:ui.IconQuestionOutlineRegular,
+      diff:ui.IconFilesDiffOutlineRegular,usage:ui.IconDatabaseOutlineRegular,
+      fold:ui.IconGaugeOutlineRegular,runtime:ui.IconSettingsOutlineRegular,
+    }
+    const sideGuide={
+      btw:{order:30,description:()=>'单独提问，不打断主对话',icon:ui.IconQuestionOutlineMedium},
+      diff:{order:40,description:()=>'按轮次查看文件差异',icon:ui.IconFilesDiffOutlineMedium},
+    }
+
+    // General settings belong to DSH. The iCode transport has its own event
+    // stream, so read the accepted display settings when returning to iCode.
+    // An optimistic DSH edit can also finish *after* the backend switch.
+    function followDisplay(forms){
+      if(isIcode){
+        const sync=()=>forms.describe().ensure({refresh:true}).catch(api.panel.error)
+        window.addEventListener('icode:show',sync)
+        window.addEventListener('icode:display',sync)
+        return ()=>{
+          window.removeEventListener('icode:show',sync)
+          window.removeEventListener('icode:display',sync)
+        }
+      }
+      const code=forms.developerTools.enabled,chat=forms.get('ui-chat')
+      const value=()=>[code.getSnapshot(),chat.getSnapshot().value?.performanceUsage].join('/')
+      let previous=value()
+      const notify=()=>{
+        const next=value()
+        if(previous===next)return
+        previous=next
+        const view=document.getElementById('dsh-icode-view')
+        if(view&&!view.hidden)view.contentWindow?.dispatchEvent(new Event('icode:display'))
+      }
+      const stop=[code.subscribe(notify),chat.subscribe(notify)]
+      return ()=>stop.forEach(unsubscribe=>unsubscribe())
+    }
+
+    // DSH owns the centre column, sidebar selection, drawer and active chat.
+    // Mount a single destination in its keyed main slot, leaving the real
+    // conversation selection (and any work in progress) owned by DSH.
+    function MainView(){
+      const host=useRef(null)
+      useLayoutEffect(()=>api.panel.attach(host.current),[])
+      return h('div',{className:'di-main-host',ref:host})
+    }
+    // Only the content belongs to iCode. DSH keeps its own header, tab
+    // selection, pin menu, scrollport, composer and per-session draft.
+    function ConversationView({sessionId,page}){
+      const host=useRef(null)
+      useLayoutEffect(()=>api.panel.conversation(host.current,page,sessionId),[sessionId,page])
+      return h('div',{className:'di-conversation-host',ref:host})
+    }
+    function SideView({sessionId,useTabInfo,page,controller}){
+      const host=useRef(null)
+      const {tab}=useTabInfo()
+      useLayoutEffect(()=>api.panel.dock(host.current,page,sessionId,()=>controller.close(tab.id)),
+        [sessionId,page,tab.id,controller])
+      return h('div',{className:'di-main-host',ref:host})
+    }
+    function SideTitle({useTabInfo,page}){
+      const {tab}=useTabInfo()
+      const title=useRef(null)
+      useLayoutEffect(()=>{
+        // DockKit reveals the active tab on selection. A resize or a font
+        // change can also move its label under the strip's overflow mask.
+        const chip=title.current.closest('[data-dockkit-tab]')
+        const strip=chip?.closest('[data-dockkit-strip-tabs]')
+        if(!strip)return
+        const resize=new ResizeObserver(()=>{
+          if(chip.ariaSelected==='true'&&strip.scrollWidth>strip.clientWidth)
+            chip.scrollIntoView({behavior:'instant',inline:'nearest',block:'nearest',container:'nearest'})
+        })
+        resize.observe(strip)
+        resize.observe(chip)
+        return ()=>resize.disconnect()
+      },[])
+      return h('span',{ref:title,className:'di-tab-title'},h(pageIcons[page],{size:15}),h('span',null,tab.title))
+    }
+    function usePage(){
+      const [page,setPage]=useState(()=>api.panel?.active())
+      useEffect(()=>{
+        if(!isIcode)return
+        const changed=()=>setPage(api.panel.active())
+        window.addEventListener('icode:view',changed)
+        changed()
+        return ()=>window.removeEventListener('icode:view',changed)
+      },[])
+      return page
+    }
+    function Icon({path}){
+      return h('svg',{viewBox:'0 0 24 24',width:17,height:17,fill:'none',stroke:'currentColor',
+        strokeWidth:1.65,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':'true'},h('path',{d:path}))
+    }
+    function Activity({sessionId,navigation}) {
+      useLayoutEffect(()=>api.panel.connectSession(sessionId,navigation),[sessionId,navigation])
+      const [status, setStatus] = useState('')
+      const [waiting, setWaiting] = useState(null)
+      const [pending, setPending] = useState(0)
+      const [branch,setBranch]=useState('')
+      const [tools,setTools]=useState(null)
+      const [hooks,setHooks]=useState(0)
+      const [sandbox,setSandbox]=useState(null)
+      useEffect(()=>{
+        let dead=false
+        setBranch('')
+        setTools(null)
+        setHooks(0)
+        setSandbox(null)
+        setStatus(api.running.has(sessionId)?'运行中':'')
+        if(!sessionId)return
+        const read=async()=>{
+          if(document.hidden||window.frameElement?.hidden)return
+          try{
+            const data=await api.request('session/header',{sessionId})
+            if(!dead&&!data.missing){
+              setBranch(data.branch)
+              setTools(data.toolCount)
+              setHooks(data.hookCount)
+              setSandbox({active:data.sandbox==='active',warning:data.sandboxRequested&&data.sandbox!=='active'})
+            }
+          }catch{ /* the selected draft may already have been closed */ }
+        }
+        void read()
+        const timer=setInterval(read,8000)
+        return ()=>{dead=true;clearInterval(timer)}
+      },[sessionId])
+      useEffect(() => {
+        if (!sessionId) return
+        api.current = sessionId
+        const update = e => {
+          if(e.detail.id!==sessionId)return
+          if(e.detail.toolCount!=null)setTools(e.detail.toolCount)
+          else if(e.detail.hookCount!=null)setHooks(e.detail.hookCount)
+          else setStatus(e.detail.text||'')
+        }
+        window.addEventListener('icode:status', update)
+        const notice=()=>setWaiting([...api.flows.values()].find(f=>f.pending)||null)
+        window.addEventListener('icode:workflow',notice)
+        const requests=()=>setPending(api.pending.get(sessionId)||0)
+        window.addEventListener('icode:pending',requests)
+        requests()
+        notice()
+        return () => {
+          window.removeEventListener('icode:status', update)
+          window.removeEventListener('icode:workflow',notice)
+          window.removeEventListener('icode:pending',requests)
+          if (api.current===sessionId) api.current=undefined
+        }
+      }, [sessionId])
+      const shield=sandbox?.active?'文件沙箱已启用':sandbox?.warning?'文件沙箱未完全生效':'文件沙箱未启用'
+      return h('div',{className:'di-row di-state'},
+        branch&&h('span',{className:'di-branch',title:'Git · '+branch},h(ui.IconGitBranchOutlineRegular,{size:14}),branch),
+        sandbox&&h('button',{type:'button',className:'di-shield',title:shield,'aria-label':shield,
+          'data-state':sandbox.active?'active':sandbox.warning?'warning':'off',
+          onClick:()=>api.panel.open('sandbox',{sessionId})},
+          h(ui.IconShieldOutlineRegular,{size:16}),
+          sandbox.warning&&h('span',{},'沙箱受限')),
+        hooks>0&&h('button',{type:'button',className:'di-hook-live',title:'打开钩子记录',
+          onClick:()=>api.panel.open('hookLog',{sessionId})},'钩子 '+hooks),
+        h('button',{type:'button',className:'di-status','data-runtime':!pending&&!waiting&&!status?'':undefined,
+        title:pending?'待处理请求':waiting?'工作流等待处理':status?'iCode 运行状态':'查看当前工具、技能和记忆',
+        onClick:()=>pending?api.panel.open('requests',{sessionId}):
+          waiting?api.panel.open('workflow',{sessionId,key:waiting.key}):api.panel.open(status?'tasks':'runtime',{sessionId})},
+        pending?'待处理 · '+pending:waiting?'工作流等待处理':status || (tools==null?'运行环境':tools+' 个原生工具')))
+    }
+    function PanelButton({page,label,icon,wide,addon}){
+      const active=usePage()===page
+      return h('button',{type:'button',className:'di-side-button',
+        title:label+'  /'+page+({settings:'  (Ctrl+Alt+,)',guide:'  (F8)',diagnostics:'  (F6)'}[page]||''),'aria-label':label,'data-page':page,
+        'aria-haspopup':page==='settings'?'dialog':undefined,
+        'aria-current':active?'page':undefined,
+        onClick:()=>active?api.panel.close():api.panel.open(page)},
+        h(icon,{size:17}),wide&&label,wide&&addon)
+    }
+    function Navigation({wide}){
+      const [count,setCount]=useState(0)
+      useEffect(()=>{
+        const update=()=>setCount(api.flows?.size||0)
+        window.addEventListener('icode:workflow',update)
+        update()
+        return ()=>window.removeEventListener('icode:workflow',update)
+      },[])
+      return h('nav',{className:'di-side-nav','aria-label':'iCode 面板'},
+        h(PanelButton,{page:'workflow',label:'工作流',wide,addon:count?h('span',{},count+' 运行中'):null,
+          icon:ui.IconHubOutlineRegular}),
+        h(PanelButton,{page:'plugins',label:'iCode 插件',wide,icon:ui.IconPluginPinwheelOutlineRegular}))
+    }
+    function Buddy(){
+      const {createPortal}=require('react-dom')
+      const anchor=useRef(null),pet=useRef(null)
+      const [buddy,setBuddy]=useState(null)
+      useLayoutEffect(()=>api.buddyFloat.mount(pet.current,anchor.current),[])
+      useLayoutEffect(()=>api.buddyFloat.animate(pet.current.querySelector('img'),buddy),[buddy])
+      useEffect(()=>{
+        // The terminal and Web share one native save. Read it on return,
+        // without replacing a newer hatch, pat or turn event in flight.
+        const events=new AbortController(),opts={signal:events.signal}
+        let version=0,timer
+        const sync=()=>{
+          clearTimeout(timer)
+          if(document.hidden||!api.selected())return
+          const token=++version
+          timer=setTimeout(async()=>{
+            try{
+              const detail=await api.request('icode/buddy')
+              if(token===version)window.dispatchEvent(new CustomEvent('icode:buddy',{detail}))
+            }catch{ /* optional companion */ }
+          },40)
+        }
+        window.addEventListener('icode:buddy',e=>{version++;clearTimeout(timer);setBuddy(e.detail)},opts)
+        window.addEventListener('icode:show',sync,opts)
+        window.addEventListener('focus',sync,opts)
+        document.addEventListener('visibilitychange',sync,opts)
+        sync()
+        return ()=>{version++;clearTimeout(timer);events.abort()}
+      },[])
+      const active=!!buddy?.name
+      const title=active?buddy.name+' · Lv. '+buddy.level+(buddy.muted?' · 已静音':'')+' · 打开伙伴':'孵化伙伴 · /buddy'
+      const button=h('button',{type:'button',ref:pet,className:'di-pet'+(active?' di-buddy':''),title:title+' · 按住拖动',
+          'aria-label':active?title:'伙伴','aria-haspopup':'dialog',
+          onClick:()=>api.panel.open('buddy')},
+        active&&buddy.icon?h('img',{src:buddy.icon,alt:'',draggable:false,className:'di-portrait'}):
+          h(Icon,{path:'M5 9 4 3l5 3a10 10 0 0 1 6 0l5-3-1 6a9 9 0 1 1-14 0Zm4 2v1m6-1v1m-4 3h2'}))
+      return h('span',{hidden:true,ref:anchor,'data-di-anchor':'buddy'},createPortal(button,document.body))
+    }
+    function Footer({wide}){
+      const [open,setOpen]=useState(false)
+      const trigger=useRef(null)
+      useEffect(()=>{
+        const hide=()=>setOpen(false)
+        window.addEventListener('icode:hide',hide)
+        window.addEventListener('icode:view',hide)
+        return ()=>{
+          window.removeEventListener('icode:hide',hide)
+          window.removeEventListener('icode:view',hide)
+        }
+      },[])
+      const select=id=>{
+        setOpen(false)
+        trigger.current?.focus()
+        if(api.panel.active()===id)api.panel.close()
+        else void api.panel.open(id)
+      }
+      const items=[
+        {id:'settings',label:'iCode 设置',icon:h(ui.IconSettingsOutlineRegular,{size:14}),
+          shortcut:{keys:['Ctrl','Alt',','],aria:'Control+Alt+,'}},
+        {id:'tools',label:'DSH 工具',icon:h(ui.IconCordisPluginOutlineRegular,{size:14})},
+        {type:'separator',id:'inspect'},
+        {id:'hookLog',label:'钩子记录',icon:h(ui.IconLinkOutlineRegular,{size:14})},
+        {id:'debug',label:'调试事件',icon:h(ui.IconInspectOutlineRegular,{size:14})},
+        {id:'diagnostics',label:'日志',icon:h(ui.IconTerminalOutlineRegular,{size:14}),shortcut:{keys:['F6']}},
+        {id:'guide',label:'指南',icon:h(ui.IconBrowseOutlineRegular,{size:14}),shortcut:{keys:['F8']}},
+      ]
+      return h('div',{className:'di-footer'+(wide?'':' di-narrow')},
+        h(ui.Menu,{open,side:'top',portal:true,autoFocus:true,className:'di-more-anchor',listClassName:'di-more-list',
+          anchor:h('button',{ref:trigger,type:'button',className:'di-side-button di-more',title:'更多',
+            'aria-label':'更多','aria-haspopup':'menu','aria-expanded':open,onClick:()=>setOpen(v=>!v)},
+            h(ui.IconEllipsisOutlineMedium,{size:14}),wide&&'更多'),
+          items,onClose:()=>setOpen(false),onSelect:select}))
+    }
+    function Tabs({wide, children}){
+      const choices = [['dsh', 'DSH'], ['icode', 'iCode']]
+      const selected = isIcode ? 'icode' : 'dsh'
+      return h('div', {className:'di-stack' + (wide ? '' : ' di-narrow')},
+        h('div', {role:'group','aria-label':'Agent backend',className:'di-tabs'},
+          ...choices.map(([id,label])=>h('button',{
+            key:id,type:'button','data-backend':id,'aria-pressed':selected===id,
+            title:id==='dsh'?'DeepSeek Harness':'iCode',
+            onClick:()=>activate(id),
+          },label))),
+        children,isIcode&&h(Navigation,{wide}))
+    }
+    function ModelActions({dismiss,sessionId}){
+      const manage=(page,label,key,icon)=>h('button',{type:'button',className:'di-model-action',role:'menuitem',
+        onClick:()=>{dismiss();void api.panel.open(page,{sessionId})}},h(icon,{size:16}),label,h('kbd',null,key))
+      return h('div',{className:'di-model-actions'},
+        manage('models','管理模型','F4',ui.IconSlidersTwoOutlineRegular),
+        manage('agents','编辑 Agent 预设','F2',ui.IconAgentPresetOutlineRegular))
+    }
+    function UndoTurn({sessionId,messageId}){
+      if(!messageId)return null
+      return h(ui.Tooltip,{label:'撤回本轮及之后的对话',side:'bottom'},
+        h('button',{type:'button',className:'di-revert','aria-label':'撤回本轮及之后',
+          onClick:()=>api.panel.open('rollback',{sessionId,messageId})},
+          h(Icon,{path:'M4 10h10a6 6 0 0 1 0 12h-4M9 5l-5 5 5 5'})))
+    }
+    return {
+      inject: ['slots','remote'],
+      apply(ctx) {
+        ctx.inject(['configForms'],scope=>scope.effect(()=>followDisplay(scope.configForms),
+          'dsh-icode: follow DSH display preferences'))
+        const active = new Set()
+        const status = (id, running) => {
+          if (running) active.add(id)
+          else active.delete(id)
+          window.dshIcode.activity(active.size > 0)
+          if (isIcode) api.panel.status(id, running?'运行中':'')
+        }
+        ctx.remote.$on('api-session/status', status)
+        ctx.remote.$on('api-session/added', s => status(s.sessionId,s.running))
+        ctx.remote.$on('api-session/removed', id => {
+          status(id,false)
+          api.panel?.clearReviews?.(id)
+          api.panel?.clearAsideDraft?.(id)
+        })
+        if (isIcode) {
+          api.panel.writeClipboard=ui.writeClipboard
+          api.panel.installAside(require('react'),require('react-dom/client'),ui)
+          api.panel.installTraceMenus(require('react'),require('react-dom/client'),ui)
+          api.running=active
+          api.flows=new Map()
+          api.pending=new Map()
+          ctx.remote.$on('icode/buddy',data=>window.dispatchEvent(new CustomEvent('icode:buddy',{detail:data})))
+          ctx.remote.$on('icode/notification',info=>api.panel.alert(info))
+          ctx.remote.$on('icode/pending',(id,count)=>{
+            if(count)api.pending.set(id,count)
+            else api.pending.delete(id)
+            window.dispatchEvent(new Event('icode:pending'))
+          })
+          ctx.remote.$on('icode/workflow',item=>{
+            const last=api.flows.get(item.key)
+            if(item.active)api.flows.set(item.key,item)
+            else api.flows.delete(item.key)
+            if(last?.pending!==item.pending||last?.active!==item.active){
+              status('workflow-'+item.key,item.active)
+              window.dispatchEvent(new Event('icode:workflow'))
+            }
+          })
+          ctx.inject(['remote','remote:workspaceFiles'], scope=>{
+            api.workspaceFiles=scope.remote.workspaceFiles
+            scope.on('dispose',()=>{delete api.workspaceFiles})
+          })
+          ctx.slots.inject('conversation.chat.user-actions',()=>ctx.slots.register({
+            name:'conversation.chat.user-actions',id:'dsh-icode-rollback',order:30,
+          },UndoTurn))
+          ctx.slots.inject('conversation.input.overlay',()=>ctx.slots.register({
+            name:'conversation.input.overlay',id:'dsh-icode-buddy',order:-100,
+          },Buddy))
+          ctx.inject(['sessionPanelActivities'],scope=>{
+            scope.effect(()=>scope.sessionPanelActivities.register({
+              id:'icode-todos',order:250,title:()=>'待办',observe:api.sidebar.observe,
+            }),'dsh-icode: session todos')
+          })
+          ctx.slots.inject('conversation.session.panel.activity.icon',()=>ctx.slots.register({
+            name:'conversation.session.panel.activity.icon',key:'icode-todos',
+          },ui.IconChecklistOutlineRegular))
+          ctx.slots.inject('conversation.input.placeholder',()=>ctx.slots.register({
+            name:'conversation.input.placeholder',id:'dsh-icode-input',order:90,
+            select:({sessionId})=>sessionId||null,
+          },()=>h('span',{className:'di-placeholder'},
+            '输入消息，/ 命令，@ 引用，# 智能体，$ 模型，! 终端',
+            h('span',null,'　Ctrl+O 编辑草稿'))))
+          ctx.slots.inject('conversation.input.model.options',()=>ctx.slots.register({
+            name:'conversation.input.model.options',id:'dsh-icode-profiles',order:60,
+          },ModelActions))
+          for(const [id,Component] of Object.entries(pageIcons)){
+            ctx.slots.inject('contextMenu.icon',()=>ctx.slots.register({
+              name:'contextMenu.icon',key:'dsh-icode.'+id,
+            },Component))
+          }
+          ctx.inject(['contextMenus'],scope=>{
+            const actions=(target,entries)=>scope.effect(()=>scope.contextMenus.register({
+              id:'dsh-icode.'+target,target,order:250,
+              resolve:({sessionId})=>api.selected()?entries(sessionId).map(([id,label],index)=>({
+                id,label,icon:{key:'dsh-icode.'+id},separatorBefore:index===0,run:()=>api.panel.open(id,{sessionId}),
+              })):[],
+            }),'dsh-icode: '+target+' actions')
+            actions('session',()=>[['rename','会话信息'],['access','终端交接']])
+            actions('sessionHeader',()=>[['sessions','iCode 会话记录'],...api.panel.missingReports()])
+          })
+          ctx.effect(api.panel.linkStats,'dsh-icode: expand native composer statistics')
+          ctx.inject(['sidebarRightTabs','sidebarRight'],scope=>{
+            for(const [page,entry] of Object.entries(sideGuide)){
+              const kind='icode-'+page,controller=scope.sidebarRight,title=()=>api.panel.titles[page]
+              // DSH's Start page opens or reveals this tab in the chosen pane.
+              scope.effect(()=>scope.sidebarRightTabs.register({
+                id:kind,kind,title,
+                guide:[{id:page,title,...entry}],
+              }),'dsh-icode: '+kind)
+              ctx.slots.inject('sidebar.right.pane.tab',()=>ctx.slots.register({
+                name:'sidebar.right.pane.tab',key:kind,inject:()=>({page,controller}),
+              },SideView))
+              ctx.slots.inject('sidebar.right.pane.tab.title',()=>ctx.slots.register({
+                name:'sidebar.right.pane.tab.title',key:kind,inject:()=>({page}),
+              },SideTitle))
+            }
+          })
+          ctx.slots.inject('main',()=>ctx.slots.register({
+            name:'main',key:api.panel.key,
+          },MainView))
+          ctx.inject(['sessions','uiWorkspace','layout'], scope=>{
+            // The native message, shortcut and context-menu actions all use
+            // this navigator, then open the id it returns. Keep DSH's title
+            // and placement logic, offering the choice only after success.
+            scope.effect(()=>{
+              const workspace=scope.uiWorkspace,original=workspace.forkSession
+              const fork=async(...args)=>{
+                const before=api.panel.current()||args[0]
+                const id=await original.apply(workspace,args)
+                return api.selected()?api.panel.chooseFork(id,before):id
+              }
+              workspace.forkSession=fork
+              return ()=>{if(workspace.forkSession===fork)workspace.forkSession=original}
+            },'dsh-icode: choose fork destination')
+            scope.effect(()=>scope.layout.panelInfo.subscribe(()=>{
+              if(scope.layout.panelInfo.getSnapshot().activePanelId!==api.panel.key)api.panel.leftMain()
+            }),'dsh-icode: follow panel navigation')
+            scope.effect(()=>scope.uiWorkspace.selection.subscribe(api.panel.selectionChanged),
+              'dsh-icode: close a narrow drawer when its session changes')
+            scope.remote.$on('icode/history-reset', id=>{
+              window.dispatchEvent(new CustomEvent('icode:history-reset',{detail:{id}}))
+              // Native retry, rollback and CLI edits can replace a suffix or
+              // shorten the log. A DSH follow stream accepts only ONE snapshot.
+              // Reset only this session's projection cursors and let DSH open
+              // a fresh subscription. The composer and its draft stay alive.
+              const ref=scope.sessions.retainAgentScope(id)
+              try{
+                const {session}=scope.sessions.binding(id)
+                session.projections.clear()
+                session.resync().catch(api.panel.error)
+              }finally{ref.release()}
+            })
+            api.panel.bind({
+              layout:scope.layout,
+              active:()=>scope.uiWorkspace.selection?.getSnapshot?.()?.sessionId || api.current,
+              async select(id) {
+                await scope.sessions.refresh()
+                scope.uiWorkspace.openSession(id)
+              },
+              service:key=>scope.get(key),
+            })
+          })
+          // With a leading-input claim DSH normally waits for arguments.
+          // A menu selection or a bare Enter should also work for optional
+          // arguments. Keep typed arguments on DSH's normal submit path.
+          ctx.inject(['commandUi'], scope=>{
+            const optional=['resume','btw','rename','sessions','theme','language','workspace','chdir',
+              'copy','fold','rollback','approval','models','buddy','agents','settings','plugins',
+              'workflow','man','retry','inject','steer','guide','history',
+              'cd','agent','config']
+            for(const name of optional)scope.effect(()=>scope.commandUi.decorate({
+              name,available:api.selected,ui:{kind:'action',run:({sessionId})=>{
+                void api.panel.run('/'+name,sessionId).catch(api.panel.error)
+              }},
+            }),'dsh-icode: /'+name)
+          })
+          ctx.on('command/executed', (sessionId,name,result)=>{
+            // The DSH log-export client already handles a successful /export.
+            if(name==='permission'||(name==='export'&&result?.kind==='success'))return
+            return api.panel.handle(result)
+          })
+          ctx.remote.$on('icode/activity',(id,row)=>api.panel.activity(id,row))
+          ctx.slots.inject('sidebar.footer.action',()=>ctx.slots.register({
+            name:'sidebar.footer.action',id:'dsh-icode-footer',order:100,
+          }, Footer))
+          ctx.slots.inject('conversation.session.header.actions',()=>{
+            // Reuse the session-scoped store and selector DSH binds to its
+            // own tab clicks. This also opens views folded into More.
+            const header=ctx.slots.entriesOfSlot('conversation.session.header')[0]
+            return ctx.slots.register({
+              name:'conversation.session.header.actions',id:'dsh-icode-activity',order:-9,
+              store:header?.store,
+              inject:(sessionId,actions)=>({navigation:header?.inject?.(sessionId,actions)}),
+            },Activity)
+          })
+          // DSH's optional developer tab owns this child slot. Its registration
+          // can arrive after ours. Change only the label in the iCode document,
+          // keeping its renderer, saved id and deep links to requests intact.
+          ctx.slots.inject('conversation.trajectory.images',()=>{
+            const raw=ctx.slots.entries('conversation.view').find(e=>e.options.id==='trajectory')?.options
+            if(!raw||Object.isFrozen(raw))return
+            const label=raw.label
+            const detail=()=>{
+              const value=typeof label==='function'?label():label
+              return 'DSH '+(value||'轨迹')
+            }
+            raw.label=detail
+            return ()=>{if(raw.label===detail)raw.label=label}
+          })
+          for(const [i,[page,label]] of Object.entries(api.panel.sessionViews).entries()){
+            ctx.slots.inject('conversation.view',()=>ctx.slots.register({
+              name:'conversation.view',id:'icode-'+page,order:i+1,label,inject:()=>({page}),
+            },ConversationView))
+          }
+        }
+        ctx.slots.inject('sidebar.session.action', () => ctx.slots.register({
+          name: 'sidebar.session.action', id: 'dsh-icode-switch', order: -100,
+        }, Tabs))
+      },
+    }
+  },
+})

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.local/
+__pycache__/
+*.pyc
+*.tgz
+.env
+.env.*
+!.env.example
+*.log

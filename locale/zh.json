@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "iCode 后端切换",
+    "detail": "docs/DETAIL.md",
+    "description": "在同一侧栏切换 DSH 和 iCode。工作区、会话和模型各自独立，iCode 可调用兼容的 DSH 插件工具。"
+  }
+}

@@ -1,0 +1,173 @@
+"""Additional native iCode controls alongside DSH's standard one-time prompt."""
+import asyncio
+from dataclasses import asdict
+from difflib import unified_diff
+
+from chrys.foundation.events import types as ev
+from chrys.foundation.tool_kinds import KIND_FILESYSTEM_WRITE, KIND_SUB_AGENT
+from chrys.foundation.models.ask_user import AskUserAnswer, validate_ask_user_answers
+
+
+class ApprovalInbox:
+    """Arbitrate automatic review and user input on the native event bus.
+
+    The backend starts its judge after publishing ApprovalRequest. Subscribe
+    here, before the turn iterator, so even immediate verdicts and withdrawals
+    precede subsequent tool events. Hooks have their own native deadline.
+    """
+    def __init__(self, host, show, hide):
+        self.host = host
+        self.show = show
+        self.hide = hide
+        self.active = {}
+        self.visible = set()
+        self.deciding = set()
+        self.reviews = {}
+        self.timers = {}
+
+    async def subscribe(self):
+        for kind in (ev.ApprovalRequest, ev.ApprovalReviewed, ev.ApprovalCancelled):
+            await self.host.event_bus.subscribe(kind, self.receive)
+
+    def details(self, event):
+        result = prompt_details(event)
+        if isinstance(event, ev.ApprovalRequest):
+            verdict = self.reviews.get(event.request_id)
+            result.update(judging=event.judging and verdict is None, review=verdict, humanOnly=event.human_only)
+        return result
+
+    def drop(self, uid):
+        self.active.pop(uid, None)
+        self.reviews.pop(uid, None)
+        handle = self.timers.pop(uid, None)
+        if handle:
+            handle.cancel()
+        if uid in self.visible:
+            self.visible.remove(uid)
+            self.hide(uid)
+
+    def reset(self):
+        for uid in list(self.active):
+            self.drop(uid)
+
+    async def receive(self, event):
+        uid = event.request_id
+        if isinstance(event, ev.ApprovalCancelled):
+            self.drop(uid)
+            return
+        settings = self.host.engine.settings_handle.settings
+        if isinstance(event, ev.ApprovalRequest):
+            self.active[uid] = event
+            if event.judging and settings.approval_defer_while_judging:
+                return
+        else:
+            if uid in self.deciding and event.approved:
+                await self.host.event_bus.publish(ev.ApprovalAutoFulfillBlocked(
+                    session_id=event.session_id, request_id=uid))
+            if uid not in self.active:
+                return
+            if event.approved:
+                self.drop(uid)
+                return
+            self.reviews[uid] = {"reason": event.reason, "triggered": event.triggered,
+                                 "failure": event.failure_reason}
+        request = self.active[uid]
+        self.visible.add(uid)
+        self.show(request)
+        seconds = settings.approval_timeout_seconds
+        if seconds and uid not in self.timers and (not request.judging or uid in self.reviews):
+            self.timers[uid] = asyncio.get_running_loop().call_later(
+                seconds, lambda: asyncio.create_task(self.expire(request)))
+
+    async def expire(self, event):
+        if self.active.get(event.request_id) is event:
+            await self.reply(ev.ApprovalResponse(session_id=event.session_id, request_id=event.request_id,
+                             outcome="timeout", approved=False, reason="Human approval request timed out."))
+
+    async def reply(self, answer):
+        uid = answer.request_id
+        if uid not in self.active:
+            raise ValueError("审批已结束。")
+        self.deciding.add(uid)
+        self.drop(uid)
+        try:
+            await self.host.event_bus.publish(answer, raise_handler_errors=True)
+        finally:
+            self.deciding.discard(uid)
+
+
+def reuse_choices(offer):
+    if not offer:
+        return []
+    if offer.kind in ("read_folder", "write_folder"):
+        return ["EXACT_TURN", "EXACT_SESSION"] + (["EXACT_WORKDIR"] if offer.kind == "read_folder" else [])
+    return ["EXACT_SESSION", "EXACT_WORKSPACE"] + (["PREFIX_SESSION", "PREFIX_WORKSPACE"] if offer.prefix else [])
+
+
+def prompt_details(event):
+    if isinstance(event, ev.HookConfirmationRequest):
+        return {"tool": "Hook · " + event.hook_id, "reason": event.reason, "input": event.input_text,
+                "args": event.arguments, "source": event.hook_source, "caller": event.caller_name,
+                "changes": [asdict(i) for i in event.changed_arguments], "hook": True}
+    if isinstance(event, ev.ApprovalRequest):
+        return {"tool": event.tool_name, "args": event.args, "reason": event.intent_summary,
+                "caller": event.caller_name, "cwd": event.workspace_cwd, "message": event.user_message,
+                "offer": asdict(event.reuse_offer) if event.reuse_offer else None,
+                "reuse": reuse_choices(event.reuse_offer), "editable": event.tool_kind == KIND_SUB_AGENT,
+                "preview": event.tool_kind == KIND_FILESYSTEM_WRITE and event.tool_name in ("write_file", "edit_file")}
+    return {"questions": [asdict(q) for q in event.questions]}
+
+
+async def file_preview(event):
+    """Only preview the exact pending iCode write with iCode's own planner."""
+    from chrys.app.tui.screens.dialogs.approval.bodies.file_edit import _plan
+    from chrys.service.tools.builtins.filesystem import FileToolPreviewError, plan_edit_file, plan_write_file
+    if not isinstance(event, ev.ApprovalRequest) or not prompt_details(event)["preview"]:
+        raise ValueError("未找到待审批的文件操作")
+    args = event.args
+    if event.tool_name == "write_file":
+        values = (plan_write_file, args["path"], args["content"], args.get("overwrite", False))
+    else:
+        values = (plan_edit_file, args["path"], args["old_string"], args["new_string"], args.get("replace_all", False))
+    plan = await _plan(*values, workspace_cwd=event.workspace_cwd, file_referent=event.file_referent)
+    if isinstance(plan, FileToolPreviewError):
+        return {"error": plan.kind}
+    if event.tool_name == "write_file":
+        if plan.content_only_reason:
+            return {"path": str(plan.resolved_path), "content": plan.display_content}
+        before, after = plan.before_display_content, plan.display_content
+    else:
+        before, after = plan.before_text, plan.after_text
+    path = str(plan.resolved_path)
+
+    def diff():
+        return "\n".join(unified_diff(before.splitlines(), after.splitlines(), path, path, lineterm=""))
+    return {"path": path, "patch": await asyncio.to_thread(diff)}
+
+
+def approval_reply(event, req):
+    approved = req.get("approve") is True
+    ids = dict(session_id=event.session_id, request_id=event.request_id)
+    if isinstance(event, ev.HookConfirmationRequest):
+        return ev.HookConfirmationResponse(**ids, answer="approved" if approved else "declined")
+    if not isinstance(event, ev.ApprovalRequest):
+        raise ValueError("此请求不属于工具审批")
+    choice = req.get("remember", "") if approved else ""
+    if choice and choice not in reuse_choices(event.reuse_offer):
+        raise ValueError("iCode 没有为此操作提供该授权范围")
+    modified = None
+    if approved and "prompt" in req and event.tool_kind == KIND_SUB_AGENT and req["prompt"] != event.args.get("prompt"):
+        if not isinstance(req["prompt"], str) or not req["prompt"].strip():
+            raise ValueError("子 Agent 指令不能为空")
+        modified = {"prompt": req["prompt"]}
+    return ev.ApprovalResponse(**ids, approved=approved, reason=str(req.get("reason", "")),
+                               modified_args=modified, remember_choice=choice)
+
+
+def question_answers(event, req):
+    raw = tuple(AskUserAnswer(values=tuple(a.get("values", [])), note=a.get("note", ""))
+                for a in req.get("answers", []))
+    answers = validate_ask_user_answers(raw, questions=event.questions)
+    if not answers or not all(a.answered for a in answers):
+        raise ValueError("请回答每个问题，单选题只能选择一项。")
+    return answers

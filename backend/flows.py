@@ -1,0 +1,597 @@
+"""Native workflow sessions are independent of chat. A preview is a single-use capability."""
+import asyncio
+from contextlib import asynccontextmanager
+from dataclasses import asdict, replace
+from pathlib import Path
+import json
+from time import monotonic
+from uuid import uuid4
+
+from chrys.foundation.config.settings_store import load_settings
+from chrys.foundation.config.spec import Source
+from chrys.foundation.events import types as ev
+from chrys.foundation.models.session_surface import SessionSurface
+from chrys.foundation.models.workflow_session import WorkflowModelSelection
+from chrys.foundation.models.workspace import Workspace
+from chrys.orchestration.session_host import ChrysSessionHost
+from chrys.orchestration.workflows.preview import PreparedWorkflow, WorkflowInspection, bind_preview
+from chrys.service.approval.policy import ApprovalMode
+from chrys.service.profiles.models.resolver import loaded_with_active_model_profile
+from chrys.service.workflows.artifacts import read_node_output, read_node_records, read_run_source, session_runs
+from chrys.service.workflows.discovery import SOURCE_KIND_BUILTIN, read_entry_bytes, read_source
+from chrys.service.workflows.store import read_run_output
+
+from journal import now
+import reports
+from sessions import as_diff, publish, require_confirm
+from interactions import ApprovalInbox, approval_reply, file_preview, question_answers
+from tools_bridge import child_tools, register_child_provider, register_workflow_provider, workflow_tools
+from workspaces import record_directories
+
+
+def uid():
+    return uuid4().hex
+
+
+def flow_row(m):
+    return {"id": m.session_id, "workflow": m.workflow_id, "title": m.display_title or m.workflow_id,
+            "count": m.run_count, "run": m.latest_run_id, "cwd": m.primary_cwd,
+            "status": m.latest_run.status if m.latest_run else "", "updated": int(m.updated_at.timestamp()*1000)}
+
+
+def plain(value):
+    return json.loads(json.dumps(value, ensure_ascii=False, default=str))
+
+
+def source_row(source, catalog, ledger):
+    return {"workflow": source.workflow_id, "origin": source.source_kind, "layout": source.layout,
+            "path": source.canonical_path, "digest": source.source_digest,
+            "builtin": source.source_kind == SOURCE_KIND_BUILTIN, "title": catalog.title(source, ledger=ledger) or ""}
+
+
+def listing(catalog):
+    found = catalog.discover()
+    ledger = catalog.ledger()
+    return {"items": [source_row(s, catalog, ledger) for s in found.sources],
+            "skipped": [asdict(e) for e in found.skipped],
+            "shadowed": [{"path": s.source.canonical_path, "by": s.shadowed_by.canonical_path}
+                         for s in found.shadowed]}
+
+
+def get_source(catalog, req):
+    source = catalog.discover().find(req["workflow"])
+    if not source or (req.get("digest") and source.source_digest != req["digest"]):
+        raise ValueError("工作流已移动或更新，请重新读取源码。")
+    return source
+
+
+def can_change_directory(source, origin):
+    return source.source_kind == SOURCE_KIND_BUILTIN or (
+        source.source_kind != "workdir" and not Path(source.canonical_path).is_relative_to(Path(origin).resolve()))
+
+
+def inspect(catalog, req):
+    source = get_source(catalog, req)
+    inspection = WorkflowInspection.read(source)
+    return {**source_row(source, catalog, catalog.ledger()), "environment": asdict(inspection.environment),
+            "canChangeDirectory": not req.get("id") and can_change_directory(source, catalog.workdir),
+            "source": source.source.decode("utf-8-sig", "replace"),
+            "files": [f[0] for f in source.package.signature] if source.package else [],
+            "readable": list(members(source))}
+
+
+def members(source):
+    if source.package and not source.plugin:
+        for name, _, size in source.package.signature:
+            if (size <= 1024 * 1024 and Path(name).suffix.lower() in (".py", ".pyw", ".md", ".txt")
+                    and name != Path(source.canonical_path).name):
+                yield name
+
+
+def inspect_member(catalog, req):
+    """Read one bounded file from the same native package the user is inspecting."""
+    from configuration import SECRET_TEXT
+    source = get_source(catalog, req)
+    if (req.get("path") != source.canonical_path or req.get("digest") != source.source_digest
+            or req.get("file") not in members(source)):
+        raise ValueError("请从当前工作流来源清单选择可查看的文件。")
+    directory = Path(source.package.directory)
+    path = directory.joinpath(*req["file"].split("/"))
+    if (not path.resolve(strict=True).is_relative_to(directory) or
+            any(p.is_symlink() or p.is_junction() for p in (path, *path.parents) if p.is_relative_to(directory))):
+        raise ValueError("请检查工作流文件路径。")
+    data = read_entry_bytes(path, source.source_kind)
+    if len(data) > 1024 * 1024 or b"\x00" in data:
+        raise ValueError("仅支持不超过 1 MiB 的文本文件。")
+    fresh = read_source(Path(source.canonical_path), source.source_kind, layout=source.layout)
+    if fresh.source_digest != source.source_digest:
+        raise ValueError("文件已变化，请重新检查工作流来源。")
+    text, count = SECRET_TEXT.subn("[已隐藏]", data.decode("utf-8-sig", "replace"))
+    return {"source": text, "masked": bool(count)}
+
+
+async def reviewed(catalog, req):
+    source = await asyncio.to_thread(get_source, catalog, req)
+    if req.get("digest") != source.source_digest or req.get("path") != source.canonical_path:
+        raise ValueError("请先检查工作流来源和运行环境。")
+    if source.source_kind != SOURCE_KIND_BUILTIN:
+        require_confirm(req)
+    return source
+
+
+async def validate(catalog, req):
+    """Use the same staged validator and report schema as icode workflow validate."""
+    from chrys.app.cli.workflow import _report_json
+    from chrys.foundation.platform import get_platform
+    from chrys.orchestration.workflows.validation import validate_workflow_path
+    from configuration import redact
+    source = await reviewed(catalog, req)
+    if source.plugin or source.source_kind == SOURCE_KIND_BUILTIN:
+        raise ValueError("路径检查适用于项目和全局工作流。")
+    settings = load_settings(workdir=catalog.workdir).settings
+    report = await validate_workflow_path(str(source.canonical_path), config_dir=get_platform().config_dir,
+                                          workspace=catalog.workdir, settings=settings)
+    if await asyncio.to_thread(get_source, catalog, req) != source:
+        raise ValueError("检查期间文件发生变化，请重新打开。")
+    return redact(_report_json(report))
+
+
+async def prepare(host, target, req):
+    """Authorize exactly the inspected project entry before iCode executes its Python module."""
+    catalog = host.workflow_catalog
+    source = await reviewed(catalog, req)
+
+    async def authorize(inspection):
+        return inspection.source == source and req.get("confirm") is True
+
+    preview = await catalog.preview(target.workflow_id, timeout=60, authorize=authorize,
+                                    expected_identity=getattr(target, "identity", None))
+    if preview.source != source:
+        raise ValueError("工作流来源发生变化，请重新预览。")
+    return PreparedWorkflow(target, await resolve_nodes(host, target, preview))
+
+
+async def resolve_nodes(host, target, preview):
+    # Even a standalone workflow can refer to an agent by id or display
+    # name, or refer to a sub-agent. Use the same resolver as a real run.
+    from chrys.orchestration.workflows.settings import preview_bindings
+    host._load_registries_if_needed()
+    admitted = await preview_bindings(
+        preview.manifest, workspace=target.workspace, selected=target.model,
+        agent_registry=host._agent_registry, model_registry=host._model_registry,
+        settings_handle=host.engine.settings_handle, startup=host.engine.loaded_settings,
+        workflow=preview.source.route)
+    resolved = bind_preview(preview, admitted)
+    if any(n.get("acp") for n in resolved.resolved_nodes):
+        raise ValueError("此定义包含 ACP 节点。请选择 iCode 原生 Agent。")
+    return resolved
+
+
+def read_history(directory, req):
+    from chrys.app.tui.widgets.workflow.records import read_observed_run
+    records = session_runs(directory)
+    if not req.get("run"):
+        return [{"run": r.directory.name, "date": r.header.get("started_at"),
+                 "outcome": getattr(r.terminal, "outcome", ""), "title": r.header.get("title", "")} for r in records]
+    record = next((r for r in records if r.directory.name == req["run"]), None)
+    if not record:
+        raise ValueError("此工作流会话中没有该次运行。")
+    observed = read_observed_run(record)
+    if req.get("activation"):
+        key = (req["activation"], int(req["attempt"]))
+        if key not in observed.attempts:
+            raise ValueError("找不到指定节点或尝试次数。")
+        node = observed.attempts[key]
+        kind = next((r["kind"] for r in observed.started.manifest["nodes"] if r["id"] == node.node_id), "")
+        return plain(asdict(read_node_records(record.directory, *key, node_kind=kind)))
+    if req.get("source"):
+        return {"source": read_run_source(record.directory).decode("utf-8-sig", "replace")}
+    end = asdict(observed.finished) if observed.finished else None
+    if end:
+        kinds = {n["id"]: n["kind"] for n in observed.started.manifest["nodes"]}
+        for item in end["outputs"]:
+            try:
+                data = read_node_output(record.directory, item["activation_id"], item["attempt"],
+                                        node_kind=kinds.get(item["node_id"], ""))
+                if data and isinstance(data.get("value"), dict):
+                    item["summary_text"] = data["value"].get("text") or item["summary_text"]
+            except (OSError, ValueError) as exc:
+                item["summary_text"] = item["summary_text"] or str(exc)
+    return plain({"start": asdict(observed.started), "end": end,
+                  "attempts": [asdict(v) for v in observed.attempts.values()],
+                  "events": [{"kind": type(f).__name__, **asdict(f)} for f in observed.facts],
+                  "outputs": read_run_output(record.directory),
+                  "usage": {k: asdict(v) for k, v in observed.usage.items()}})
+
+
+class Live:
+    def __init__(self, app, host, prepared):
+        self.app = app
+        self.host = host
+        self.cwd = prepared.target.workspace.primary_cwd
+        self.workspace = prepared.target.workspace
+        self.id = getattr(prepared.target, "session_id", "")
+        self.workflow = prepared.target.workflow_id
+        self.manifest = plain(prepared.preview.manifest)
+        self.run = ""
+        self.key = uid()
+        self.rows = []
+        self.nodes = {}
+        self.pending = {}
+        self.approvals = ApprovalInbox(host, self.show_approval, self.hide_approval)
+        self.end = None
+        self.error = ""
+        self.started = now()
+        self.active = True
+        self.entered = False
+        self.stop_requested = False
+        self.revision = 0
+
+    def brief(self):
+        return {"key": self.key, "id": self.id, "workflow": self.workflow, "run": self.run, "time": self.started,
+                "pending": len(self.pending), "active": self.active, "revision": self.revision,
+                "outcome": self.end["outcome"] if self.end else (
+                    "cancelled" if self.stop_requested and not self.active else "failed" if self.error else "running")}
+
+    def changed(self):
+        self.revision += 1
+        self.app.publish("$events", {"type": "emit", "event": "icode/workflow", "args": [self.brief()]})
+
+    def snapshot(self):
+        questions = []
+        for key, event in self.pending.items():
+            item = {"key": key, "node": getattr(event, "node_id", ""), "kind": type(event).__name__}
+            item.update(self.approvals.details(event))
+            questions.append(item)
+        return {**self.brief(), "manifest": self.manifest, "events": self.rows, "requests": questions, "end": self.end,
+                "error": self.error, "nodes": list(self.nodes.values())}
+
+    def show_approval(self, event):
+        self.pending[event.request_id] = event
+        if not self.approvals.details(event)["judging"]:
+            self.app.alert(self.host, "approval_required", flow=self.key)
+        self.changed()
+
+    def hide_approval(self, uid):
+        self.pending.pop(uid, None)
+        self.changed()
+
+    async def interact(self, event):
+        if isinstance(event, ev.HookConfirmationRequest) and not event.claim.try_claim():
+            return
+        if isinstance(event, ev.AskUserTimedOut | ev.HookConfirmationWithdrawn |
+                      ev.WorkflowNodeAnswered):
+            self.pending.pop(event.request_id, None)
+        else:
+            self.pending[event.request_id] = event
+            self.app.alert(self.host, "approval_required" if isinstance(event, ev.HookConfirmationRequest)
+                           else "ask_user", flow=self.key)
+        self.changed()
+
+    async def answer(self, req):
+        event = self.pending.get(req.get("requestId"))
+        if event is None:
+            raise ValueError("请求已结束。")
+        ids = dict(session_id=event.session_id, request_id=event.request_id)
+        if isinstance(event, ev.HookConfirmationRequest | ev.ApprovalRequest):
+            reply = approval_reply(event, req)
+        else:
+            answers = question_answers(event, req)
+            if isinstance(event, ev.WorkflowNodeAskUser):
+                reply = ev.WorkflowNodeAnswer(run_id=event.run_id, activation_id=event.activation_id,
+                    node_id=event.node_id, request_id=event.request_id, answers=answers)
+            else:
+                reply = ev.AskUserResponse(**ids, answers=answers)
+        if isinstance(reply, ev.ApprovalResponse):
+            await self.approvals.reply(reply)
+            return
+        self.pending.pop(event.request_id, None)
+        await self.host.event_bus.publish(reply, raise_handler_errors=True)
+        self.changed()
+
+    async def retry(self, req):
+        node = self.nodes.get(req.get("activation"))
+        if not node or node["state"] != "awaiting_retry" or node["attempt"] != req["attempt"]:
+            raise ValueError("没有等待重试的对应节点。")
+        await self.host.event_bus.publish(ev.WorkflowNodeRetryRequest(
+            run_id=self.run, node_id=node["node_id"], activation_id=node["activation_id"],
+            request_id=uid(), expected_failed_attempt=node["attempt"]), raise_handler_errors=True)
+
+    def observe(self, event):
+        label = type(event).__name__
+        row = {"kind": label, "time": now()}
+        if isinstance(event, ev.WorkflowRunAccepted):
+            self.run, self.id = event.run_id, event.session_id
+            record_directories(self.app, self.workspace, self.id)
+        elif isinstance(event, ev.WorkflowRunFinished):
+            self.end = plain(asdict(event))
+            if event.outcome != "cancelled":
+                self.app.alert(self.host, "turn_complete" if event.outcome == "completed" else "turn_error",
+                               flow=self.key)
+        elif isinstance(event, ev.WorkflowNodeStateChanged):
+            self.nodes[event.activation_id] = plain(asdict(event))
+        elif isinstance(event, ev.InvocationContentDelta):
+            if event.channel != "answer":
+                return
+            inv = event.origin.invocation_id
+            if self.rows and self.rows[-1].get("inv") == inv and len(self.rows[-1].get("text", "")) < 20000:
+                self.rows[-1]["text"] += event.text
+                self.revision += 1
+                return
+            row.update(inv=inv, text=event.text)
+        elif isinstance(event, ev.InvocationToolCallStart):
+            row.update(tool=event.tool_name, args=event.args)
+        elif isinstance(event, ev.InvocationToolCallResult):
+            row.update(result=str(event.result)[:16000])
+        elif isinstance(event, ev.Warning | ev.Error):
+            row.update(text=event.message)
+        elif not label.startswith("Workflow"):
+            return
+        for key in ("node_id", "attempt", "iteration", "state", "reason", "error", "message",
+                    "summary_text", "verdict", "answer", "outcome"):
+            if (value := getattr(event, key, None)):
+                row[key] = value
+        self.rows.append(row)
+        del self.rows[:-500]
+        self.changed()
+
+    async def execute(self, prepared, text, timeout, tools, children):
+        self.entered = True
+        token = workflow_tools.set((self.app.tools, tools) if tools else None)
+        sub = child_tools.set(workflow_tools.get() if children else None)
+        try:
+            if self.stop_requested:
+                raise asyncio.CancelledError
+            if tools:
+                register_workflow_provider()
+                if children:
+                    register_child_provider()
+            await self.approvals.subscribe()
+            for kind in (ev.WorkflowNodeAskUser, ev.WorkflowNodeAnswered, ev.QuestionToUser,
+                         ev.HookConfirmationRequest, ev.HookConfirmationWithdrawn, ev.AskUserTimedOut):
+                await self.host.event_bus.subscribe(kind, self.interact)
+            async for event in self.host.iter_workflow_events(prepared, input_text=text, timeout=timeout,
+                                                               include_node_activity=True):
+                self.observe(event)
+        except asyncio.CancelledError:
+            self.stop_requested = True
+        except Exception as exc:
+            self.error = str(exc)[:2000] or type(exc).__name__
+        finally:
+            child_tools.reset(sub)
+            workflow_tools.reset(token)
+            self.approvals.reset()
+            self.approvals = None
+            self.pending.clear()
+            try:
+                await self.context.__aexit__(None, None, None)
+            except Exception as exc:
+                self.error = self.error or str(exc)[:2000]
+            finally:
+                self.host = self.context = None
+                self.active = False
+                self.changed()
+
+    async def cancel(self):
+        if self.active and not self.stop_requested and self.end is None:
+            self.stop_requested = True
+            if self.run:
+                await self.host.cancel_workflow()
+            elif self.entered:
+                # Cancelling an unscheduled task skips its finally block.
+                # execute owns the already entered session context.
+                self.task.cancel()
+
+
+class Flows:
+    def __init__(self, app):
+        self.app = app
+        self.previews = {}
+        self.live = {}
+        self.generation = 0
+
+    def invalidate(self):
+        self.generation += 1
+        self.previews.clear()
+
+    def scope(self, chat):
+        spaces = self.app.spaces
+        workspace = spaces.native.get(spaces.mapping.get(chat.id))
+        return (self.generation, chat.id, chat.mode, chat.cwd, chat.preset, chat.model,
+                spaces.tool_filters.get(chat.id),
+                asdict(workspace) if workspace else None)
+
+    @asynccontextmanager
+    async def host(self, chat, sid="", directory=""):
+        cwd = directory or chat.cwd
+        settings = load_settings(workdir=Path(cwd))
+        if model := self.app.models.get(chat.model):
+            settings = loaded_with_active_model_profile(settings, model, Source.CLI)
+        native = self.app.spaces.native.get(self.app.spaces.mapping.get(chat.id))
+        workspace = native if native and native.primary_cwd == cwd else Workspace.from_cwd(cwd)
+        host = ChrysSessionHost(profile_name=chat.preset or self.app.default_agent,
+                                loaded_settings=settings, state_store=self.app.store,
+                                approval_mode=ApprovalMode(chat.mode), allow_user_interaction=True,
+                                workspace=workspace, surface=SessionSurface.CLI)
+        try:
+            if sid:
+                await host.load_workflow_session(sid)
+            yield host
+        finally:
+            await host.shutdown()
+
+    async def shutdown(self):
+        await asyncio.gather(*(f.cancel() for f in self.live.values()), return_exceptions=True)
+        await asyncio.gather(*(f.task for f in self.live.values()), return_exceptions=True)
+
+    def remember(self, chat, prepared, scope):
+        if self.scope(chat) != scope:
+            raise ValueError("预览期间配置发生变化，请重新检查。")
+        token = uid()
+        self.previews = {k: v for k, v in self.previews.items() if v[0] > monotonic()}
+        while len(self.previews) >= 12:
+            self.previews.pop(next(iter(self.previews)))
+        self.previews[token] = (monotonic()+900, scope, prepared)
+        preview = prepared.preview
+        return plain({"token": token, "manifest": preview.manifest,
+                      "environment": asdict(preview.environment), "model": getattr(prepared.target.model, "name", ""),
+                      "approval": chat.mode, "workspace": asdict(prepared.target.workspace),
+                      "warnings": [asdict(w) for w in preview.warnings], "bindings": preview.plugin_bindings,
+                      "nodes": preview.resolved_nodes, "digest": preview.spec_digest})
+
+    async def start(self, chat, req, tools):
+        require_confirm(req)
+        saved = self.previews.pop(req.get("token"), None)
+        if not saved or saved[0] <= monotonic() or saved[1] != self.scope(chat):
+            raise ValueError("工作流预览已失效，请重新检查。")
+        prepared = saved[-1]
+        sid = getattr(prepared.target, "session_id", "")
+        duration = float(req.get("timeout", 0) or 0)
+        if not 0 <= duration <= 86400*30:
+            raise ValueError("超时时间必须在 0 到 2592000 秒之间。")
+        directory = prepared.target.workspace.primary_cwd
+        if not Path(directory).is_dir():
+            raise ValueError("工作流运行目录已失效，请重新选择。")
+        ctx = self.host(chat, sid, directory)
+        host = await ctx.__aenter__()
+        try:
+            if not await asyncio.to_thread(host.workflow_catalog.is_current, prepared.preview):
+                raise ValueError("预览后工作流定义有变，请重新检查。")
+            if sid and host.workflow_target(prepared.target.workflow_id) != prepared.target:
+                raise ValueError("预览后会话模型或工作区发生变化。")
+            current = await resolve_nodes(host, prepared.target, prepared.preview)
+            if (current.resolved_nodes != prepared.preview.resolved_nodes
+                    or current.plugin_bindings != prepared.preview.plugin_bindings
+                    or saved[1] != self.scope(chat)):
+                raise ValueError("预览后 Agent、模型、插件或工作区发生变化，请重新检查。")
+            host.confirm_workflow(prepared)
+            while len(self.live) >= 24:
+                oldest = next((k for k, f in self.live.items() if not f.active), None)
+                if not oldest:
+                    break
+                self.live.pop(oldest)
+            flow = Live(self.app, host, prepared)
+            self.live[flow.key] = flow
+            flow.context = ctx
+            allowed = chat.selected_tools(tools) if req.get("dshTools") is True else []
+            flow.task = asyncio.create_task(flow.execute(prepared, req.get("input", ""), duration, allowed,
+                                                         req.get("dshChildren") is True))
+            return flow.brief()
+        except BaseException:
+            await ctx.__aexit__(None, None, None)
+            raise
+
+    async def command(self, action, req, tools):
+        if action in ("status", "cancel", "answer", "retry", "filePreview"):
+            flow = self.live.get(req.get("key"))
+            if not flow:
+                raise ValueError("请从工作流历史中重新打开。")
+            if action != "status":
+                if not flow.active:
+                    raise ValueError("运行已结束。")
+                if action == "filePreview":
+                    return await file_preview(flow.pending.get(req["requestId"]))
+                if action == "cancel":
+                    await flow.cancel()
+                elif action == "answer":
+                    await flow.answer(req)
+                else:
+                    await flow.retry(req)
+            return flow.brief() if req.get("revision") == flow.revision else flow.snapshot()
+        chat = self.app.chat(req["sessionId"])
+        if action == "start":
+            return await self.start(chat, req, tools)
+        sid = req.get("id", "")
+        store = self.app.store
+        if sid:
+            meta = next((m for m in await store.list_sessions(kind="workflow") if m.session_id == sid), None)
+            if not meta:
+                raise ValueError("找不到 iCode 工作流会话。")
+            if action == "trace":
+                if req.get("format") not in ("json", "perfetto"):
+                    raise ValueError("工作流支持 JSON 和 Perfetto 分析导出。")
+                return await reports.trace(store, sid, req)
+            if action == "diff":
+                state = await store.load_workflow_session(sid)
+                result = await asyncio.to_thread(as_diff, store, sid, meta.primary_cwd, req, state.mutations)
+                return {**result, "running": any(f.active and f.id == sid for f in self.live.values())}
+            if action == "history":
+                return await asyncio.to_thread(read_history, store.session_dir(sid), req)
+            if action in ("rename", "delete", "model", "rollback") and any(
+                    f.active and f.id == sid for f in self.live.values()):
+                raise ValueError("请等待工作流完成。")
+            if action == "rename":
+                title = req["title"].strip()
+                if not title or len(title) > 140:
+                    raise ValueError("请输入 1 至 140 个字符的标题")
+                await store.update_session_titles(sid, custom_title=title)
+                return {"title": title}
+            if action == "delete":
+                require_confirm(req)
+                await store.delete_session(sid)
+                return {"deleted": True}
+        scope = self.scope(chat)
+        directory = ""
+        if action in ("preview", "validate") and req.get("directory"):
+            if sid:
+                raise ValueError("已保存的工作流会话绑定了运行目录。")
+            candidate = (Path(chat.cwd) / Path(req["directory"]).expanduser()).resolve()
+            if not candidate.is_dir():
+                raise ValueError("请选择有效的工作流运行目录。")
+            if candidate != Path(chat.cwd).resolve():
+                # A different directory may contain a higher-priority definition.
+                # Check both catalogs against the source that the user reviewed.
+                async with self.host(chat) as origin:
+                    source = await reviewed(origin.workflow_catalog, req)
+                    if not can_change_directory(source, chat.cwd):
+                        raise ValueError("项目工作流绑定了来源目录。")
+                directory = str(candidate)
+        async with self.host(chat, sid, directory) as host:
+            catalog = host.workflow_catalog
+            if action == "list":
+                result = await asyncio.to_thread(listing, catalog)
+                result.update(cwd=str(catalog.workdir), live=[f.brief() for f in self.live.values() if f.active],
+                              sessions=[flow_row(m) for m in await store.list_sessions(kind="workflow") if m.run_count],
+                              models=self.app.model_options(),
+                              model=chat.model)
+                return result
+            if action == "inspect":
+                info = await asyncio.to_thread(inspect, catalog, req)
+                target = host.workflow_target(req["workflow"])
+                info.update(model=target.model.profile_id if target.model else chat.model, cwd=str(catalog.workdir))
+                return info
+            if action == "inspectFile":
+                return await asyncio.to_thread(inspect_member, catalog, req)
+            if action == "validate":
+                return await validate(catalog, req)
+            if action == "removeSource":
+                require_confirm(req)
+                source = await asyncio.to_thread(get_source, catalog, req)
+                if source.source_digest != req.get("digest") or source.canonical_path != req.get("path"):
+                    raise ValueError("请先检查文件。")
+                await asyncio.to_thread(catalog.delete, source.canonical_path)
+                return {"removed": source.canonical_path}
+            if action == "preview":
+                target = host.workflow_target(req["workflow"])
+                if not sid and req.get("model"):
+                    model = self.app.models[req["model"]]
+                    target = replace(target, model=WorkflowModelSelection(model.id, model.name, model.model_id))
+                prepared = await prepare(host, target, req)
+                return self.remember(chat, prepared, scope)
+            if sid and action in ("model", "rollback"):
+                host._load_registries_if_needed()
+                await host.engine.prepare()
+                if action == "model":
+                    model = self.app.models[req["model"]]
+                    result = await publish(host, ev.WorkflowModelChangeRequest(
+                        session_id=sid, profile_id=model.id, request_id=uid()), ev.WorkflowModelChangeResult)
+                else:
+                    if req.get("token"):
+                        require_confirm(req)
+                    result = await publish(host, ev.WorkflowRollbackRequest(
+                        session_id=sid, run_id=req["run"], token=req.get("token", ""), request_id=uid()),
+                        ev.WorkflowRollbackResult)
+                if result.error:
+                    raise ValueError(result.error)
+                return plain(asdict(result))
+            raise ValueError("未知工作流操作。")

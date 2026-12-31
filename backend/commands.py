@@ -1,0 +1,251 @@
+"""iCode commands and per-submission actions for DSH Web."""
+import asyncio
+from functools import lru_cache
+from uuid import uuid4
+
+from chrys.foundation.events import types as ev
+from chrys.service.prompt_shortcuts.loader import load_prompt_shortcuts, prompt_shortcut_folders
+from chrys.service.prompt_shortcuts.template import expand_template
+
+from sessions import publish, require_idle
+from configuration import version
+
+# Argument hints register DSH's leading-input claims.
+BUILTINS = {
+    "new": ("新建 iCode 会话", ""),
+    "clear": ("清除当前会话并新建", ""),
+    "exit": ("离开 iCode，回到 DSH", ""),
+    "resume": ("继续最近的 iCode 聊天", "可选会话 ID 或前缀"),
+    "fork": ("创建独立的会话分支", ""),
+    "btw": ("顺便问，不写入主对话", "问题，可留空以查看历史"),
+    "rename": ("重命名当前会话", "新标题"),
+    "sessions": ("浏览或打开已有会话", "会话 ID，可留空"),
+    "theme": ("调整界面主题", "主题名称"),
+    "language": ("切换界面语言", "语言"),
+    "workspace": ("管理工作区及附加目录", "new / switch / rename / add-folder / remove-folder / delete"),
+    "chdir": ("更改当前会话的工作目录", "目录路径"),
+    "copy": ("复制对话内容", "agent 或 user 和条数，或 all"),
+    "fold": ("折叠或展开工具执行详情，查看压缩历史", "history 查看压缩历史"),
+    "diff": ("查看本次会话的文件变更", ""),
+    "rollback": ("按轮次回退对话，可选文件恢复", "回退几轮，或 to 目标轮次"),
+    "approval": ("切换本会话的审批模式", "manual / auto / bypass"),
+    "models": ("管理模型、服务和参数", "模型 ID"),
+    "buddy": ("查看或照顾 iCode 伙伴", "hatch / info / pet / name / mute"),
+    "agents": ("管理和切换 Agent", "名称、指令、工具、子 Agent、技能、MCP、记忆、压缩"),
+    "reload": ("重新加载 iCode 配置和工具", ""),
+    "runtime": ("查看当前模型、工具、技能和记忆", ""),
+    "usage": ("按天、模型、目录和来源查看用量", ""),
+    "settings": ("编辑 iCode 设置", "general / models / safety / sessions / tools / notifications"),
+    "plugins": ("管理 iCode 插件和扩展", "操作及插件名称"),
+    "workflow": ("浏览、启动或恢复工作流", "工作流名称"),
+    "help": ("iCode 操作指南", ""),
+    "man": ("查看命令手册", "命令名"),
+}
+EXTRA = {
+    "retry": ("重试失败或中断的执行", "给重试的补充说明"),
+    "inject": ("在本轮的下一次模型请求前补充消息", "要插入的内容"),
+    "steer": ("立即调整当前任务的方向", "新的指令"),
+    "tasks": ("后台命令、待办、子 Agent 和进度", ""),
+    "tools": ("选择当前会话和子 Agent 可调用的 DSH 插件工具", ""),
+    "trajectory": ("浏览和导出原生执行轨迹", ""),
+    "export": ("下载当前 iCode 会话的 ZIP 日志", ""),
+    "logs": ("预览会话日志，下载 ZIP 或复制 Markdown", ""),
+    "guide": ("阅读本机 iCode 用户指南", "搜索文字"),
+    "history": ("查找历史提示并放回输入框", "搜索文字"),
+    "diagnostics": ("按模块和级别查看 iCode 后端日志", ""),
+    "migrate": ("预览并复制原生 iCode 会话存储", ""),
+    "editor": ("在大文本框中编辑草稿", ""),
+    "diagram": ("以 iCode 离线图表查看器打开会话里的 Mermaid", ""),
+    "skills": ("管理 iCode 技能", ""),
+    "mcp": ("管理 MCP 服务", ""),
+    "hooks": ("配置 iCode Hooks", ""),
+    "sandbox": ("查看或管理沙箱配置", ""),
+    "shortcuts": ("查看或使用快捷提示", ""),
+    "grants": ("管理授权记录和审批基线", ""),
+    "rsi": ("iCode RSI 评测、优化和候选配置", ""),
+    "permission": ("切换审批预设", "icode-manual / icode-auto / icode-bypass"),
+}
+ALIASES = {"quit": "exit", "cd": "chdir", "config": "agents", "agent": "agents", "details": "runtime"}
+NAMES = {**BUILTINS, **EXTRA}
+RESERVED = {*NAMES, *ALIASES, "file", "model"}
+
+
+def descriptor(name, description, hint="", attachments=False):
+    item = {"name": name, "description": description}
+    if hint:
+        item["input"] = {"hint": hint, "attachments": attachments}
+    return item
+
+
+async def shortcuts(chat):
+    spaces = chat.app.spaces
+    ws = spaces.native.get(spaces.mapping.get(chat.id))
+    folders = ws.roots[1:] if ws else ()
+    extras = chat.host.engine.runtime_details.extensions if chat.host else {}
+    return await asyncio.to_thread(load_prompt_shortcuts, extensions=extras,
+                                   **prompt_shortcut_folders(chat.cwd, folders, include_managed=True))
+
+
+async def catalog(chat):
+    result = [descriptor(k, *v) for k, v in NAMES.items()]
+    result += [descriptor(k, "/" + name + " · " + NAMES[name][0], NAMES[name][1]) for k, name in ALIASES.items()]
+    if chat:
+        result += [descriptor(s.name, s.description or "iCode 快捷提示", "参数", True)
+                   for s in await shortcuts(chat) if s.name not in RESERVED]
+    return result
+
+
+@lru_cache(maxsize=1)
+def manuals():
+    """Read localized manual specifications without invoking any TUI callback."""
+    from chrys.app.tui.screens.main.commands import MainSlashCommandRegistry
+    from chrys.foundation.i18n.formatting import format_message
+
+    class Metadata:
+        def __getattr__(self, name):
+            def unavailable(*args):
+                raise RuntimeError("terminal-only action")
+            return unavailable
+
+    def render(block):
+        if hasattr(block, "rows"):
+            return "\n".join(prefix + format_message(ref) for prefix, ref in block.rows)
+        if hasattr(block, "text"):
+            return block.text
+        return format_message(getattr(block, "message", block))
+
+    actions = Metadata()
+    rows = []
+    for item in MainSlashCommandRegistry(actions=actions, buddy=actions).build():
+        blocks = item.man_page if isinstance(item.man_page, tuple) else (item.man_page,)
+        rows.append({"name": item.name, "description": BUILTINS[item.name][0],
+                     "aliases": item.aliases, "usage": item.synopsis or "/" + item.name,
+                     "body": "\n".join(render(b) for b in blocks if b) + "\n" +
+                             "\n".join(k + format_message(v) for k, v in item.options_help or ())})
+    return rows
+
+
+async def skill_list(chat):
+    if not chat:
+        return {"skills": []}
+    from resources import skills
+    rows, _ = await skills(chat)
+    return {"skills": [{**row, "modelInvocable": True} for row in rows if row["name"] not in RESERVED]}
+
+
+async def run_shortcut(chat, name, args, line, tools, attachments, approved):
+    from chrys.service.prompt_shortcuts.shell import shell_commands
+    if chat.native_id and not chat.host and not chat.running:
+        await chat.app.refresh()
+        chat = chat.app.chat(chat.id)
+    item = next((s for s in await shortcuts(chat) if s.name == name), None)
+    if not item:
+        raise ValueError("这条快捷提示已不可用")
+    expansion = expand_template(item.template, args, default_hint=lambda i: "$" + str(i or "ARGUMENTS"))
+    commands = shell_commands(expansion.text) if not item.plugin_pin else []
+    digest = version([item.path, expansion.text, item.agent, item.model, chat.cwd, commands])
+    if expansion.fields or commands and approved != digest:
+        return {"panel": "shortcuts", "args": name, "parameters": args, "attachments": attachments,
+                "commands": commands, "preview": expansion.text, "fields": bool(expansion.fields),
+                "digest": digest}
+    async with chat.lock:
+        require_idle(chat)
+        await chat.start()
+        if item.agent or item.model:
+            if item.agent and item.agent not in chat.app.agents:
+                raise ValueError("快捷提示指定的 iCode Agent 不可用")
+            change = ev.SessionOnlySwitch(session_id=chat.native_id, agent=item.agent, model_profile=item.model)
+            await publish(chat.host, change)
+            if not change.applied:
+                raise ValueError("快捷提示的模型或 Agent 选择失败")
+            chat.sync_host()
+        origin = ev.PromptShortcutRef(name=item.name, path=item.path, plugin_pin=item.plugin_pin, typed_text=line)
+        await chat.submit({"content": [{"type": "text", "text": expansion.text}, *attachments],
+                           "shortcut": origin, "requestId": str(uuid4())}, tools)
+    return {}
+
+
+async def execute(app, chat, line, tools, attachments=(), approved=False):
+    token, *tail = line.strip().split(maxsplit=1)
+    raw = token.removeprefix("/")
+    name, args = ALIASES.get(raw, raw), tail[0] if tail else ""
+    sid = chat.id
+
+    async def action(key, **extra):
+        return await app.command("session/" + key, {"sessionId": sid, **extra}, tools)
+
+    if name not in NAMES:
+        return await run_shortcut(chat, name, args, line, tools, attachments, approved)
+    if attachments:
+        raise ValueError("内置命令不接收附件")
+    if name == "new":
+        created = await app.create({"workspaceId": app.spaces.mapping[sid], "agentPreset": chat.preset})
+        return {"open": created["sessionId"]}
+    if name == "fork":
+        child = await action("fork")
+        return {"open": child["sessionId"], "forked": True}
+    if name == "resume" or name == "sessions" and args:
+        await app.refresh()
+        rows = [c for c in app.chats.values() if c.native_id and not c.blank]
+        if args:
+            matches = [c for c in rows if c.id == args or c.native_id.startswith(args)
+                       or c.native_id.replace("-", "").startswith(args.replace("-", ""))]
+            if len(matches) != 1:
+                raise ValueError("会话 ID 不存在或匹配多个会话")
+            selected = matches[0]
+        elif rows:
+            selected = max(rows, key=lambda c: c.updated)
+        else:
+            return {"panel": "sessions"}
+        return {"open": selected.id}
+    if name == "copy":
+        return {"copy": (await action("copy", args=args))["text"]}
+    if name == "logs":
+        return {"panel": "export"}
+    if name == "rename" and args:
+        await action("rename", title=args)
+        return {"notice": "会话已重命名"}
+    if name == "permission" and args:
+        mode = {"manual": "manual", "auto": "auto", "bypass": "bypass",
+                "danger-full-access": "bypass"}.get(args.removeprefix("icode-"))
+        if mode in ("auto", "bypass"):
+            return {"panel": "approval", "args": mode}
+        await action("approval", mode=mode)
+        return {"notice": "iCode 审批模式 · " + mode}
+    if name == "reload":
+        await action("reload")
+        return {"notice": "已重新加载 iCode 配置"}
+    if name == "retry":
+        await action("retry", text=args)
+        return {"notice": "正在重试"}
+    if name in ("inject", "steer") and args:
+        await chat.inject(args, name == "steer")
+        return {"notice": "已提交给当前任务"}
+    if name == "models" and args in app.models:
+        await action("selectModel", model=args, provider="icode")
+        return {"notice": "模型 · " + args}
+    if name == "agents" and args in app.agents:
+        await action("agent", agent=args)
+        return {"notice": "Agent · " + args}
+    return {"panel": "approval" if name == "permission" else name, "args": args}
+
+
+async def command_rpc(app, method, args, tools):
+    req = args.get("request", args)
+    sid = args.get("agentId") or req.get("sessionId")
+    chat = app.chats.get(sid)
+    if method == "commands/list":
+        return await catalog(chat)
+    if method == "skills/list":
+        return await skill_list(chat)
+    if method == "icode/manual":
+        return {"commands": await asyncio.to_thread(manuals), "extra": EXTRA}
+    if method == "commands/execute":
+        try:
+            ui = await execute(app, app.chat(sid), req["line"], tools,
+                               req.get("submittedAttachments", req.get("attachments", ())), req.get("approved"))
+            result = {"kind": "success", "ui": {**ui, "sessionId": sid}}
+        except Exception as exc:
+            result = {"kind": "error", "text": str(exc)[:1000]}
+        return {"commandId": str(uuid4()), "result": result}
+    raise ValueError("未知 iCode 命令")

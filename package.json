@@ -1,0 +1,36 @@
+{
+  "name": "dsh-icode",
+  "version": "0.2.6",
+  "private": true,
+  "description": "Switch between DeepSeek Harness and native iCode sessions in the DSH Web UI",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./src/client.js",
+    "./package.json": "./package.json",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-sidebar", "@deepseek-ai/dsh-client-ui-primitives"]
+    }
+  },
+  "scripts": {
+    "start": "node scripts/start.js",
+    "install:web": "node scripts/start.js --install-web",
+    "remove:web": "node scripts/start.js --remove-web",
+    "test:web": "node tests/web.js",
+    "test:tui": "node tests/tui.js",
+    "test:browser": "node tests/run-web.js",
+    "package": "python -I -X utf8 scripts/package.py",
+    "test": "node --test --test-concurrency=3 tests/*.test.js"
+  },
+  "engines": { "node": "^24.22.3 || >=26.13.1" },
+  "files": ["src", "backend/*.py", "scripts", "docs", "locale", "tests", "icon.svg", "cordis.patch.yml", "README.md", "start.cmd"],
+  "dependencies": { "ws": "8.23.4" },
+  "bundleDependencies": ["ws"]
+}

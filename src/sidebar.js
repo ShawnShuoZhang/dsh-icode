@@ -1,0 +1,67 @@
+// Publish iCode's session-scoped activity through DSH's existing panel.
+(() => {
+  const api=window.dshIcode
+  if(!api?.isIcode)return
+  const {open,request}=api.panel
+  // DSH owns the session panel, per-session selection and background jobs.
+  // Only publish native todos and paused children, and only while observed.
+  const listeners=new Set()
+  function observe(sessionId){
+    let rows=[],snapshot='',timer,pending=false,dirty=false
+    const subs=new Set()
+    const action={kind:'goto',onClick:()=>open('tasks',{sessionId})}
+    const sync=async()=>{
+      timer=null
+      if(!subs.size||document.hidden||!api.selected())return
+      if(pending){dirty=true;return}
+      pending=true
+      try{
+        const data=await request('session/sidebar',{sessionId,tab:'tasks'})
+        if(!subs.size||!api.selected())return
+        const {todos=[],paused=[]}=data
+        const next=JSON.stringify([todos,paused])
+        if(next===snapshot)return
+        snapshot=next
+        const states={pending:'waiting',in_progress:'running',completed:'done'}
+        rows=todos.map((t,i)=>({id:'todo-'+i,text:t.content,status:states[t.status]||'waiting',
+          time:null,action,details:{statusText:t.status==='in_progress'?t.active_form:undefined}}))
+        if(paused.length)rows.unshift({id:'paused',text:paused.length+' 个子 Agent 等待处理',status:'attention',time:null,action})
+        for(const fn of subs)fn()
+      }catch{ /* A closing draft or connection may have gone away. */ }
+      finally{
+        pending=false
+        if(dirty){dirty=false;refresh()}
+      }
+    }
+    const refresh=()=>{
+      if(!timer&&subs.size)timer=setTimeout(sync,80)
+    }
+    const changed=id=>{if(id===sessionId)refresh()}
+    const status=event=>{if(event.detail.text==='')changed(event.detail.id)}
+    return {getSnapshot:()=>rows,subscribe:fn=>{
+      subs.add(fn)
+      if(subs.size===1){
+        listeners.add(changed)
+        window.addEventListener('icode:status',status)
+        window.addEventListener('icode:show',refresh)
+        document.addEventListener('visibilitychange',refresh)
+        refresh()
+      }
+      return ()=>{
+        subs.delete(fn)
+        if(subs.size)return
+        listeners.delete(changed)
+        window.removeEventListener('icode:status',status)
+        window.removeEventListener('icode:show',refresh)
+        document.removeEventListener('visibilitychange',refresh)
+        clearTimeout(timer)
+        timer=null
+      }
+    }}
+  }
+  api.sidebar={observe,changed:(id,kind)=>{
+    if(['TodoListUpdated','InvocationPaused','InvocationResumed','InvocationAborted','InvocationCascadeAborted','TurnStarted'].includes(kind)){
+      for(const fn of listeners)fn(id)
+    }
+  }}
+})()
