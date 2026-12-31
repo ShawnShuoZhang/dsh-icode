@@ -1,12 +1,29 @@
 # GitHub Actions 托管原生验收证据（NATIVE-CI-EVIDENCE）
 
-初版记录日期：2027-01-01（Asia/Shanghai）；t29 最近更新：2027-01-01（Asia/Shanghai）。本文件只报告真实 `workflow_dispatch` 的 GitHub 服务端事实与日志结论，不修改产品代码、不改既有测试断言、不降低 `verify.mjs` 的门禁，也不把部分通过或 `SKIP` 写成 native full 通过。
+初版记录日期：2027-01-01（Asia/Shanghai）；t29 阶段更新：2027-01-01；**t37 最终成功更新：2027-01-01（Asia/Shanghai）**。本文件只报告真实 `workflow_dispatch` 的 GitHub 服务端事实与日志结论，不修改产品代码、不改既有测试断言、不降低 `verify.mjs` 的门禁，也不把部分通过或 `SKIP` 写成 native full 通过。
 
-## 0. 现行结论（t29 最新重跑后，优先阅读本节）
+## 0. 现行结论（t37 最终稳定 HEAD 运行成功，优先阅读本节）
 
-> **口径说明**：§0 与 §9 是 t28 修复推送后、在 head `904ae3e2c1a5a6c22f369f6bca1ff61b70c6328a` 上重新派发的最新实测。§1–§8 是 t26 在 `19bb6d6`、`76d78ea` 上的历史记录与当时结论，保留用于追溯，**不得当作最新状态**。本文件没有把任何历史失败删除或改写为通过。
+> **口径**：§0 与 §10 是最终稳定 HEAD 的最新且现行结论。§0B/§9 是 `904ae3e2` 上的 t29 阶段记录（两次 failure），§1–§8 是 t26 在 `19bb6d6`、`76d78ea` 上的历史记录；这些旧章节全部保留用于追溯，**不得当作最新状态**。旧失败没有被删除或改写为通过。
 
-**最新结论：t28 的主修复已在真实托管 runner 上生效，但 native full 仍未全绿；HEAD `904ae3e2` 不能关闭 BASE-03/BASE-04。**
+**最终结论：在最终稳定 HEAD `0c3c8ccdad66343a2184d580b570b7ca486050c8` 上，真实 GitHub 托管 native run 全绿；native full 证据缺口关闭，BASE-03/BASE-04 可按本节服务端证据关闭。最终成功不复用任何旧 SHA 的失败 run。**
+
+- **最终 SHA 与清洁前提**：captain 确认最终稳定 SHA 为 `0c3c8ccdad66343a2184d580b570b7ca486050c8`，包含 t28 `904ae3e2`、t30 `34ab697`、t31 `3d79871`、t32 `88ac908`、t35 `d1225c5`、t36 `205b4b6`、t38 `0c3c8cc` 及全部产品/测试修复。t37 先核对本地 `HEAD` 为该 SHA、工作树干净；远端当时为父 `205b4b6e`，release-ops 以 fast-forward `git push origin main` 将 `0c3c8cc` 推送成功（`205b4b6..0c3c8cc main -> main`，exit 0；此前本地已提交、无未提交产品改动）。派发后 `git rev-parse HEAD == git ls-remote origin refs/heads/main == 0c3c8ccdad66343a2184d580b570b7ca486050c8`。
+- **最终 run**：<https://github.com/ShawnShuoZhang/dsh-icode/actions/runs/53028922738>，GitHub REST `workflow_dispatch`（`ref=main`, `native=true`, `native_runner=hosted`，HTTP 204）；API `run.head_sha=0c3c8ccdad66343a2184d580b570b7ca486050c8` 与最终 HEAD 逐字符相同；event `workflow_dispatch`；status **`completed`**，conclusion **`success`**；created 19:54:41Z，updated 20:18:53Z。
+- **最终 native job**：job `164200243139`，名称 `Native acceptance (manual, hosted windows-latest or trusted self-hosted)`，实际 runner **`GitHub Actions 1000000956`**（GitHub-hosted，不是自托管），started 19:54:45Z，completed 20:18:52Z，status **`completed`**，conclusion **`success`**。步骤 #1 Set up job success；#2 Checkout without persisting credentials success；#3 Use supported Node version success；#4 Use Python 3.14.9 … success；#5 Install locked dependencies success；#6 Prepare real native prerequisites … **success 185s**；#7 Full verification against real installed iCode, DSH, Desktop and browser **success 1190s**；post steps 也均 success，Complete job success。
+- **最终 offline 四 job 全部真实 `completed/success`**：`Offline (ubuntu-latest, Node 24.22.3)` job `164200243422` runner `GitHub Actions 1000000957`（19:54:45→19:55:00Z）；`Offline (ubuntu-latest, Node 26.13.1)` job `164200243470` runner `1000000958`（→19:55:01Z）；`Offline (windows-latest, Node 24.22.3)` job `164200243604` runner `1000000960`（→19:55:23Z）；`Offline (windows-latest, Node 26.13.1)` job `164200243564` runner `1000000959`（→19:55:19Z）。同最终 SHA 的 push run `53028910554` 也 `completed/success`。
+- **最终 `verify --suite full` 摘要**：**`passed 13, failed 0, warnings 0, skipped/blocked 0`；`Result: PASS`；step exit 0；native job success**。13 项全 `[PASS]`，没有任何 `[FAIL]`/`[SKIP]`/`[WARN]` check；日志无 `✖ failing tests:`，无 npm skipped。GitHub 平台另有一条 `##[warning] Node.js 20 is deprecated... actions/checkout@v4/setup-node@v4/setup-python@v5` 平台级提示，不是 `verify` 的 warnings，亦不影响 job success；已在 §10 如实披露。
+- **npm-test 最终实测**：`[PASS] npm-test (275269ms): npm test exit 0: tests 82, pass 82, fail 0, skipped 0`；Node 报告 `tests 82 / suites 0 / pass 82 / fail 0 / cancelled 0 / skipped 0 / todo 0 / duration_ms 274893.1547`；日志 82 个 `✔` 与 0 个 `✖`。比 t29 预期的 81 多 1 项是最终 HEAD 实际服务端总数，以日志 82 为准。包括新增路径回归两项：`workflow fixture uses owner-correct writes so native owner verification accepts them, while a foreign owner is still rejected`、`owner-correct fixture writer canonicalizes 8.3 short and junction parents while raw aliases stay rejected by native iCode`；原 `tests/workflow.test.js` 9 项（validation、global directory、package inspection、preview、trust/replay、native agent workflow、DSH tools、nested review、interactive retry）全部 PASS。
+- **entry-tui / entry-browser / entry-desktop 最终实测**：`entry-tui PASS (12629ms)` 输出 `TUI reference complete`；`entry-desktop PASS (90780ms)`，日志多次 `DSH Desktop 0.4.0-rc.2`、`PASS Desktop-bundled PTY` 及首次安装/重启/卸载、双后端、审批、reload、导出、回退等真实场景；`entry-browser PASS (799914ms): all existing browser acceptance suites exited 0`，真实 Chrome + 真实 DSH Web + 真实 iCode 逐组 **`Browser suites passed 23/23`**（含此前波动的 installed/support/navigation 全部 PASS，无 `Failed:`），逐组耗时见 §10。
+- **最终实际安装版本**：托管 runner 日志再次实测 Node `v24.22.3`/npm `11.19.1`、Python `3.14.9`（hostedtoolcache）、`iCode-TUI 0.43.0`（`icode --version => 0.43.0`）、`@deepseek-ai/dsh@0.4.0-rc.2`、pnpm `11.28.5`、node-pty `1.2.0-beta.15`/`@xterm/headless 6.0.0`/`@xterm/addon-serialize 0.14.0` 实际加载、`playwright-core 1.66.1` chromium/_electron 可用、系统 Chrome 文件版本 `159.0.8154.59`；官方 DSH Desktop 安装包 313,306,880 bytes、SHA-512 hex `52b4da23b4df0077a72bcf1ca2f7f6228c55bc58c59e47db7a84ae1508de1a6fb4103853ef959a96660f68f0e3b7bf1a7cc332106f3ba89fcc64717ee736d154` 匹配、Authenticode `Valid`（Hangzhou DeepSeek Artificial Intelligence Co., Ltd.）、`/S` exit 0（27.8s）、安装后 exe FileVersion `0.4.0-rc.2`。即全部真实依赖齐备，非 mock、非部分通过。
+- **对 BASE-03/BASE-04 的处置**：最终 HEAD 的真实 hosted native full 已满足关闭条件（native job success、full exit0、failed0/warnings0/skips0、npm 全通过、browser23/23、TUI/Desktop PASS、offline4/4 绿、run.head_sha=最终HEAD）。因此 t37 以本 run 为最终证据，**关闭 BASE-03/BASE-04 的 native 远端全量证据缺口**；合同/矩阵/路线/README 不在 t37 scope，未改，captain/QA 记账时引用本 run URL/head/job 即可。历史 t26/t29 失败只说明演进过程，不再代表现状。
+- **边界**：t37 仅推 final code commit（由 captain/owner 完成内容）与提交两 in-scope 文档；未改产品/测试/断言/门禁、未注册自托管 runner、未创建 Release/tag、未泄露凭据。详细最终日志事实见 §10。
+
+## 0B. t29 阶段结论（历史，已被 §0 最终成功取代）
+
+> **口径说明**：§0B 与 §9 是 t29 在 head `904ae3e2c1a5a6c22f369f6bca1ff61b70c6328a` 上的阶段实测，两次均 failure；现已被 §0/§10 的最终 HEAD 成功取代，仅保留追溯。§1–§8 是 t26 在 `19bb6d6`、`76d78ea` 上的历史记录。旧章节均不得当作最新状态。
+
+**t29 阶段结论（历史）：t28 的主修复已在真实托管 runner 上生效，但当时 native full 仍未全绿；HEAD `904ae3e2` 当时不能关闭 BASE-03/BASE-04。**
 
 - 触发前提：`904ae3e2c1a5a6c22f369f6bca1ff61b70c6328a`（t28：托管 Windows 工作流夹具按 iCode 原生所有者写入并补来源跳过诊断）已推送到 `origin/main`；派发时本地 `HEAD=origin/main=904ae3e2`。两次实际 run 的 `head_sha` 都是这个精确 SHA，证据不绑定其它提交。
 - 两次独立手动 `workflow_dispatch`（`native=true, native_runner=hosted`，HTTP 204）的 run 结论均为 **`failure`**；native job 均为真实 GitHub 托管 runner 上 `completed/failure`，不是 skipped/queued；每次 prepare `success`，offline 四 job 全部 `success`。
@@ -247,3 +264,77 @@ gh run view <run-id> --log
 4. **Round5 最终证据必须绑定最终 HEAD**：本文件 §9 只证明 `904ae3e2` 的实际结果。最终 HEAD（captain 通知含 t32 的精确 SHA）必须重新 `workflow_dispatch native=true native_runner=hosted`；只有该 run 的 native job `success`、`verify full` exit 0、`failed 0 skipped/blocked 0`、npm 全通过（80 或后续总数）、browser 23/23、TUI/Desktop PASS，且四 offline success/full 日志齐全，才可关闭 BASE-03/BASE-04 并写入新章节作为现行结论。
 
 t29 证据对象：R1 run `53015925353` / native job `164156982460`；R2 run `53019108684` / native job `164167609079`。两 run 均 `completed/failure`，无 native full 成功证据；未将本次部分改善或历史 run 复用为最终成功。
+
+## 10. t37 最终稳定 HEAD 运行详情（`0c3c8ccdad66343a2184d580b570b7ca486050c8`）— 现行成功证据
+
+### 10.1 触发前核对与推送证据
+
+- captain 确认最终稳定 SHA = `0c3c8ccdad66343a2184d580b570b7ca486050c8`，包含 t28 `904ae3e2`、t30 `34ab697`、t31 `3d79871`、t32 `88ac908`、t35 `d1225c5`、t36 `205b4b6`、t38 `0c3c8cc` 以及全部产品/测试修复；t37 开始时本地 `HEAD=0c3c8cc...`、`git status --short --branch` 仅 `## main...origin/main [ahead 1]` 无脏文件，t38 提交文件为 `docs/compat/R5-DSH-ONLY-RPC-FIX.md`、`src/boot.js`、`src/index.js`、`tests/compat/probe-real-interactions.mjs`、`tests/compat/wave1-transport-faults.test.js`（由实现 owner 完成，t37 未修改）。
+- release-ops 执行 `git push origin main`：`205b4b6..0c3c8cc main -> main`，exit 0；随后 `HEAD`、`origin/main` 与 `git ls-remote origin refs/heads/main` 均为 `0c3c8ccdad66343a2184d580b570b7ca486050c8`，工作树干净。远端父提交 `205b4b6e` 已含 t36，推送没有改写历史、没有 force。
+- GitHub REST `POST /repos/ShawnShuoZhang/dsh-icode/actions/workflows/ci.yml/dispatches`，body `{"inputs":{"native_runner":"hosted","native":"true"},"ref":"main"}`，HTTP **204**。返回后按 event=workflow_dispatch 查询，新 run `53028922738` 的 `head_sha` 已是最终 `0c3c8cc...`。没有复用 `53015925353`/`53019108684` 等旧 run。
+
+### 10.2 Run / job / runner 服务端事实
+
+- Run <https://github.com/ShawnShuoZhang/dsh-icode/actions/runs/53028922738>：event `workflow_dispatch`，head `0c3c8ccdad66343a2184d580b570b7ca486050c8`，created 19:54:41Z，updated 20:18:53Z，status **`completed`**，conclusion **`success`**，`jobs total=5` 全部 success。
+- Native job `164200243139`：`Native acceptance (manual, hosted windows-latest or trusted self-hosted)`；runner `GitHub Actions 1000000956`；started 19:54:45Z，completed 20:18:52Z；status `completed`，conclusion **`success`**。实际步骤：
+
+| # | 步骤 | 状态/结论 | 耗时 |
+| ---: | --- | --- | ---: |
+| 1 | Set up job | completed/success | 1s |
+| 2 | Checkout without persisting credentials | completed/success | 7s |
+| 3 | Use supported Node version | completed/success | 9s |
+| 4 | Use Python 3.14.9 on the GitHub-hosted runner for real iCode 0.43.0 | completed/success | 41s |
+| 5 | Install locked dependencies | completed/success | 2s |
+| 6 | Prepare real native prerequisites on the ephemeral GitHub-hosted runner | completed/success | 185s |
+| 7 | Full verification against real installed iCode, DSH, Desktop and browser | **completed/success** | 1190s |
+| 12–15 | Post Python / Post Node / Post Checkout / Complete job | 全部 completed/success | 0s/0s/2s/0s |
+
+- Offline 四 job（均 runner 为 GitHub 托管实例，全部 `completed/success`）：
+  - `Offline (ubuntu-latest, Node 24.22.3)` job `164200243422` runner `GitHub Actions 1000000957`，19:54:45→19:55:00Z。
+  - `Offline (ubuntu-latest, Node 26.13.1)` job `164200243470` runner `GitHub Actions 1000000958`，19:54:45→19:55:01Z。
+  - `Offline (windows-latest, Node 24.22.3)` job `164200243604` runner `GitHub Actions 1000000960`，19:54:45→19:55:23Z。
+  - `Offline (windows-latest, Node 26.13.1)` job `164200243564` runner `GitHub Actions 1000000959`，19:54:45→19:55:19Z。
+- 同最终 SHA 的 push run `53028910554`（created 19:54:35Z）也 `completed/success`；此前 `205b4b6` push run `53026402793`、`88ac908` push run `53022465182`、doc commit `7312374` push run `53021703105` 都 success，默认离线矩阵持续绿。
+- 完整 native job 日志通过 `GET /repos/ShawnShuoZhang/dsh-icode/actions/jobs/164200243139/logs` 下载：原始文本 94,400 bytes；去掉时间戳前缀后 985 行分析。日志仅在临时目录读取，不写入仓库。
+
+### 10.3 实际安装/探测日志（最终 run 重新实测）
+
+- `runtime: node=v24.22.3 npm=11.19.1`；`base python: C:\hostedtoolcache\windows\Python\3.14.9\x64\python.exe (Python 3.14.9)`。
+- `iCode verified: distribution=iCode-TUI version=0.43.0 python=3.14.9 interpreter=D:\a\_temp\dsh-native-hosted\icode-venv\Scripts\python.exe`；`iCode console entrypoint verified: icode --version => 0.43.0 exe=...\icode.exe`。
+- `npm DSH verified: @deepseek-ai/dsh@0.4.0-rc.2 entry=...\dsh-cli\node_modules\@deepseek-ai\dsh\lib\bin.js`；`pnpm verified: version=11.28.5 shim=...\dsh-cli\node_modules\.bin\pnpm.cmd`。
+- `terminal module node-pty resolved=...\node-pty\lib\index.js loaded=object`；`@xterm/headless ... loaded=object`；`@xterm/addon-serialize ... loaded=object`；`playwright-core loaded=function/function module=...\playwright\node_modules\playwright-core`。
+- `browser executable: chrome=C:\Program Files\Google\Chrome\Application\chrome.exe fileVersion=159.0.8154.59`。
+- 官方 Desktop：`download complete bytes=313306880 elapsed=10.4s`；`installer verified: file=deepseek-harness-0.4.0-rc.2-win-x64.exe version=0.4.0-rc.2 bytes=313306880 sha512Hex=52b4da23b4df0077a72bcf1ca2f7f6228c55bc58c59e47db7a84ae1508de1a6fb4103853ef959a96660f68f0e3b7bf1a7cc332106f3ba89fcc64717ee736d154`；`installer Authenticode: status=Valid signer=...Hangzhou DeepSeek Artificial Intelligence Co., Ltd.`；`installer process exit=0 elapsed=27.8s`；`Desktop verified: exe=C:\Users\runneradmin\AppData\Local\Programs\DeepSeek Harness\DeepSeek Harness.exe fileVersion=0.4.0-rc.2 bundledCli=...\resources\runtime\cli\bin\dsh.cmd`；`PATH additions for later steps: ...icode-venv\Scripts; ...dsh-cli\node_modules\.bin`。
+
+### 10.4 `verify --suite full` 最终逐项（全部 PASS）
+
+```
+[PASS] node-policy (1ms): Node v24.22.3 satisfies engines ^24.22.3 || >=26.13.1
+[PASS] static-manifest (2ms): manifest dsh-icode@0.3.0, Node ^24.22.3 || >=26.13.1, lock/exports/locale (2 JSON files)/bundle patch consistent
+[PASS] static-js (5442ms): node --check --input-type=module passed for 88 JS files (src, scripts, scripts/ci, tests, fixtures; no node_modules/dist)
+[PASS] static-python (145ms): ast.parse passed for 35 Python files (backend, scripts, fixtures); interpreter Python 3.14.9
+[PASS] package-build (1936ms): package.py verified 245 ZIP entries and emitted tgz/zip/sha256
+[PASS] package-artifacts (51ms): 244 tgz members safe and required; ZIP header, 2/2 SHA-256 digests and package.py ZIP content verified
+[PASS] package-reproducible (1836ms): second build verified 245 ZIP entries; exact sha256 manifests identical; 244 tgz members safe and required; ZIP header, 2/2 SHA-256 digests and package.py ZIP content verified
+[PASS] tests-core (264ms): 13 tests passed (tests/client.test.js, tests/tools.test.js, tests/compat.test.js); exit 0
+[PASS] tests-ci (821ms): 9 tests passed (tests/ci/verify.test.js); exit 0
+[PASS] npm-test (275269ms): npm test exit 0: tests 82, pass 82, fail 0, skipped 0
+[PASS] entry-tui (12629ms): real iCode TUI reference exited 0 and reported TUI reference complete
+[PASS] entry-browser (799914ms): all existing browser acceptance suites exited 0
+[PASS] entry-desktop (90780ms): real Windows Desktop acceptance exited 0
+```
+
+Summary 原文：`passed 13, failed 0, warnings 0, skipped/blocked 0`，`Result: PASS`，job 结束无 `##[error]`，native job `completed/success`。
+
+### 10.5 npm 82 项、浏览器 23 组、Desktop 场景细节
+
+- `npm test` 输出 `ℹ tests 82 / suites 0 / pass 82 / fail 0 / cancelled 0 / skipped 0 / todo 0 / duration_ms 274893.1547`；日志中 `✔` 82 行、`✖` 0 行、无 `failing tests:`。新增 owner/path 回归两项均通过：`✔ workflow fixture uses owner-correct writes so native owner verification accepts them, while a foreign owner is still rejected (3868.2739ms)`、`✔ owner-correct fixture writer canonicalizes 8.3 short and junction parents while raw aliases stay rejected by native iCode (9382.7372ms)`。t28 引入的 owner 修复、t35 的父路径 canonicalization 修复在 hosted 最终真机日志均验证，不再残留。原 workflow 9 项全部 `✔`（`native workflow validation...`、`global workflow directory selection...`、`package inspection...`、`preview follows...`、`workflow trust...`、`native agent workflow asks for approval...`、`workflow DSH tools...`、`workflow agent review decisions...`、`interactive workflow retry...`）。实际总数 82（日志权威），不是照抄 t29 预测的 81。
+- `tests/run-web.js` 真实浏览器全部 23 组均 PASS（总 `entry-browser` 799914ms；下方为日志组耗时四舍五入）：`standard 43s`、`installed 41s`、`extended 41s`、`admin 64s`、`blank 27s`、`media 25s`、`activity 35s`、`surfaces 36s`、`navigation 38s`、`reports 51s`、`tools 23s`、`support 36s`、`editor 30s`、`review 30s`、`queue 36s`、`commands 42s`、`handoff 33s`、`layout 31s`、`entries 28s`、`side 31s`、`icons 28s`、`tabs 40s`。汇总 `Browser suites passed 23/23`，无 `Failed:`。t29 的 installed/support 偶发与 navigation 波动在 t36/最终 HEAD 修复后也全部真实 PASS，不复现。
+- `entry-tui` 实际运行真实 iCode Textual TUI，verify 记录 `TUI reference complete`，12629ms PASS。
+- `entry-desktop` 实际日志多次输出 `DSH Desktop 0.4.0-rc.2`，并逐项 PASS：`first-run profile and repeatable installation`、`native buddy animation, XP, response and fixed composer`、`fullscreen and native Ctrl+O draft editor`、`separate DSH / native iCode models, tools, streams and workspace`、`Desktop native caption, concurrent chat and approved plugin tool`、`reload while pending, rejection and native chat continuation`、`iCode-only Start tools, side tabs and drafts`、`Desktop workspace file preview`、`sidebar browser on a loopback page`、`Desktop-bundled PTY`、`native local file selection and iCode ZIP export`、`restart, history, Ctrl+N isolation, native picker and DSH Ctrl+O`、`unavailable Python fallback, removal, original Desktop restart and untouched Web profile`。verify 记录 `real Windows Desktop acceptance exited 0`，90780ms PASS。
+
+### 10.6 披露与最终判定
+
+- `verify full` 的 `warnings` 计数是 **0**、没有任何 `[WARN]` check、`skipped/blocked` 是 **0**、无 `[SKIP]`。GitHub runner 另行打印平台级 `##[warning] Node.js 20 is deprecated... actions/checkout@v4, actions/setup-node@v4, actions/setup-python@v5` 及 Node `punycode` DeprecationWarning；它们不是产品测试警告或 verify 计数，未导致失败，最终 job conclusion 仍 `success`。若未来要求消除平台级提示，应升级 action 主版本并重新验收，但当前不掩盖也不将其冒充 verify warnings。
+- 与历史对照：t26 两轮 failure（69/79→70/79 npm、16/23→20/23 browser）；t29 在 `904ae3e2` 两轮 failure（79/80 npm 仅 owner 夹具失败、browser 20/23→22/23 仅 navigation 等）；t37 在最终 `0c3c8cc` **82/82 npm、23/23 browser、TUI PASS、Desktop PASS、full 13/13 PASS exit0**。演进闭环由真实服务端日志支撑，旧章节不删改。
+- **最终判定**：t37 最终 run `53028922738` / native job `164200243139` / head `0c3c8cc...` 满足全部关闭条件；以该最终 run 为现行成功证据关闭 BASE-03/BASE-04 的远端 native 全量证据缺口。t37 未创建 Release/tag、未注册自托管 runner、未改产品/测试/断言、未泄露凭据；仅更新 `docs/compat/NATIVE-CI-EVIDENCE.md` 与 `docs/compat/CI.md`。
