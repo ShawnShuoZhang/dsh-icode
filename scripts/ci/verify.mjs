@@ -19,7 +19,7 @@ import {findDesktop} from '../../scripts/desktop.js'
 import {pythonPath} from '../../src/worker.js'
 
 export const ROOT = resolve(repoRoot)
-export const SUITES = ['offline', 'full']
+export const SUITES = ['offline', 'full', 'wave1']
 export const CORE_TESTS = ['tests/client.test.js', 'tests/tools.test.js', 'tests/compat.test.js']
 export const OFFLINE_CHECK_IDS = [
   'node-policy', 'static-manifest', 'static-js', 'static-python',
@@ -27,12 +27,15 @@ export const OFFLINE_CHECK_IDS = [
   'tests-core', 'tests-ci',
 ]
 export const FULL_CHECK_IDS = [...OFFLINE_CHECK_IDS, 'npm-test', 'entry-tui', 'entry-browser', 'entry-desktop']
+export const WAVE1_CHECK_IDS = [...OFFLINE_CHECK_IDS, 'wave1-client-guards', 'wave1-platform-contracts', 'wave1-icode-native']
+const ALL_CHECK_IDS = [...new Set([...FULL_CHECK_IDS, ...WAVE1_CHECK_IDS])]
 
 const USAGE = `dsh-icode verification
 
 Usage:
   node scripts/ci/verify.mjs --suite offline [options]
   node scripts/ci/verify.mjs --suite full    [options]
+  node scripts/ci/verify.mjs --suite wave1   [options]
 
 Suites:
   offline  No secrets, no external services, no DSH/iCode startup. Runs pure
@@ -41,9 +44,13 @@ Suites:
   full     Runs offline first, then the existing "npm test" unchanged and
            reports environment-blocked native entries. Skips and failures are
            never counted as success.
+  wave1    Runs offline first, then the independent QA contract tests in
+           tests/compat (client guards, platform/static checks, real iCode
+           0.43 native probes). Contract violations are reported as failures;
+           this suite does not replace the DSH Desktop/browser evidence.
 
 Options:
-  --suite <offline|full>     Required. --suite=<value> is also accepted.
+  --suite <offline|full|wave1> Required. --suite=<value> is also accepted.
   --require-supported-node   Make an engines.node mismatch fail. CI uses this;
                              without it the local Node 24.12.0 mismatch is a
                              visible warning, never silently accepted as support.
@@ -73,7 +80,7 @@ export function parseArgs(argv) {
     } else if (arg === '--inject-failure' || arg.startsWith('--inject-failure=')) {
       const value = arg.includes('=') ? arg.slice('--inject-failure='.length) : argv[++i]
       if (!value || value.startsWith('--')) throw new UsageError('--inject-failure requires a check id')
-      if (!FULL_CHECK_IDS.includes(value)) throw new UsageError('unknown check id "' + value + '"')
+      if (!ALL_CHECK_IDS.includes(value)) throw new UsageError('unknown check id "' + value + '"')
       opts.injectFailures.push(value)
     } else {
       throw new UsageError('unknown argument "' + arg + '"')
@@ -82,7 +89,7 @@ export function parseArgs(argv) {
   if (opts.help) return opts
   if (!opts.suite) throw new UsageError('--suite is required (offline or full)')
   for (const id of opts.injectFailures) {
-    const planned = opts.suite === 'offline' ? OFFLINE_CHECK_IDS : FULL_CHECK_IDS
+    const planned = opts.suite === 'offline' ? OFFLINE_CHECK_IDS : opts.suite === 'full' ? FULL_CHECK_IDS : WAVE1_CHECK_IDS
     if (!planned.includes(id)) throw new UsageError('"' + id + '" is not a check in the ' + opts.suite + ' suite')
   }
   return opts
@@ -479,7 +486,11 @@ async function runNodeTests(root, files) {
   const output = tail(result.stdout + '\n' + result.stderr)
   if (!summary) throw new Error(`node --test did not emit a summary (exit ${result.code}) ${output}`)
   if (result.code !== 0 || summary.fail !== 0) {
-    throw new Error(`node --test exited ${result.code}: tests ${summary.tests}, pass ${summary.pass}, fail ${summary.fail}, skipped ${summary.skipped ?? 0}. ${output}`)
+    const failing = [...new Set([...(result.stdout + '\n' + result.stderr).matchAll(/^✖ (.+?) \([^)]*\)\s*$/gm)]
+      .map(match => match[1].trim()).filter(name => name !== 'failing tests'))]
+    const names = failing.slice(0, 12).map(name => name.length > 150 ? name.slice(0, 147) + '…' : name).join('; ')
+    throw new Error(`node --test exited ${result.code}: tests ${summary.tests}, pass ${summary.pass}, fail ${summary.fail}, skipped ${summary.skipped ?? 0}` +
+      (names ? `; failing: ${names}` : ''))
   }
   if (!summary.tests || summary.pass !== summary.tests) throw new Error('unexpected test summary: ' + JSON.stringify(summary))
   return {detail: `${summary.tests} tests passed (${files.join(', ')}); exit 0`, summary}
@@ -597,7 +608,10 @@ async function runFull(ctx) {
 
   await runCheck(ctx, 'npm-test', 'Existing complete npm test (native iCode / DSH tests are reported, never skipped)', async () => {
     process.stdout.write('--- npm test output (live) ---\n')
-    const result = await cmdNpm(['test'], {cwd: root, stream: true})
+    // `npm run test` invokes the identical package.json script. Using the run
+    // subcommand also works with portable Node distributions whose npm lacks
+    // the optional `npm test` lifecycle shim (observed with npm 11.19.1).
+    const result = await cmdNpm(['run', 'test'], {cwd: root, stream: true})
     process.stdout.write('--- npm test output end ---\n')
     const summary = parseTestSummary(result.stdout + '\n' + result.stderr)
     const counts = summary
@@ -647,6 +661,17 @@ async function runFull(ctx) {
   })
 }
 
+async function runWave1(ctx) {
+  const {root} = ctx
+  await runOfflineChecks(ctx)
+  await runCheck(ctx, 'wave1-client-guards', 'Independent client guards: P0-04 / P1-01 / DSH-INT-05 contract', () =>
+    runNodeTests(root, ['tests/compat/wave1-client-guards.test.js']))
+  await runCheck(ctx, 'wave1-platform-contracts', 'Independent platform checks: version, CLI, host inject, DOM markers, static guards', () =>
+    runNodeTests(root, ['tests/compat/wave1-platform.test.js']))
+  await runCheck(ctx, 'wave1-icode-native', 'Independent real iCode 0.43 acceptance: diff/rollback/fork, approval modes, API probe', () =>
+    runNodeTests(root, ['tests/compat/wave1-icode-native.test.js']))
+}
+
 function printSummary(ctx, passed) {
   const counts = {PASS: 0, FAIL: 0, WARN: 0, SKIP: 0}
   for (const result of ctx.results) counts[result.status] = (counts[result.status] || 0) + 1
@@ -690,6 +715,7 @@ export async function run(argv) {
   process.stdout.write('\n')
   if (opts.suite === 'offline') await runOfflineChecks(ctx)
   else if (opts.suite === 'full') await runFull(ctx)
+  else if (opts.suite === 'wave1') await runWave1(ctx)
   const counts = {PASS: 0, FAIL: 0, WARN: 0, SKIP: 0}
   for (const result of ctx.results) counts[result.status] = (counts[result.status] || 0) + 1
   const passed = counts.FAIL === 0 && counts.SKIP === 0
