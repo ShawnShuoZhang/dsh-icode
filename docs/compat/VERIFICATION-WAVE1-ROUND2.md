@@ -1,5 +1,7 @@
 # Wave 1 独立兼容性验证 · Round 2（t19）
 
+> **Round 3 更新（t21）**：本文件保留 Round2 历史证据。t20 修复后的独立复验、真实默认工具泄漏 R3-F01 及逐行更新见 [VERIFICATION-WAVE1-ROUND3.md](VERIFICATION-WAVE1-ROUND3.md)。
+
 日期：2026-12-31 23:41–次日 00:00（Asia/Shanghai）。验证对象：t18 修复提交 `8ebc672`（`fix: 关闭 Wave 1 独立验证阻断并打通真实 Desktop 与 PTY 门禁`）及其上的独立 QA 增补测试。对比首轮 t8 报告：[VERIFICATION-WAVE1.md](VERIFICATION-WAVE1.md)（其结论为当时历史事实，不被本轮改写）。
 
 本任务未修改任何产品源码、既有测试断言、合同/矩阵/路线/依赖/配置；只扩充 `tests/compat/wave1-client-guards.test.js` 的独立反例，并新增本报告。未推送远端。
