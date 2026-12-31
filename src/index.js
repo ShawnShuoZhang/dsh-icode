@@ -116,6 +116,21 @@ function streams(ws, peer, worker, ctx, instanceId, terminals) {
 
 export function apply(ctx, config = {}) {
   const tools = new DshTools(ctx.get('tools'), config.tools, ctx.get('attachments'), ctx.logger)
+  // Optional route API shapes are guarded per registration: a missing/changed
+  // webServer method must not abort plugin activation or take down DSH's own
+  // pages. Each degraded capability is logged once with its exact feature.
+  const warned = new Set()
+  const warnRoute = (feature, error) => {
+    if (warned.has(feature)) return
+    warned.add(feature)
+    ctx.logger?.warn?.('[dsh-icode] ' + feature + ' 不可用/形状不兼容：' + (error?.message || String(error)) + '；DSH 原页面不受影响，相关 iCode 能力已关闭')
+  }
+  const safe = (method, ...args) => {
+    try {
+      if (typeof ctx.webServer?.[method] !== 'function') throw new Error('webServer.' + method + ' 缺失或形状不兼容')
+      return ctx.webServer[method](...args)
+    } catch (error) { warnRoute('webServer.' + method, error); return () => {} }
+  }
   const worker = new Worker(tools, ctx.logger)
   const terminals = new Terminals(worker)
   const wss = new WebSocketServer({noServer:true, maxPayload:limit, perMessageDeflate:false})
@@ -138,16 +153,31 @@ export function apply(ctx, config = {}) {
   // Desktop serves / from its archive and unlocks that document from a
   // main-frame-only preload. Use the Host's normal rendered Web index for
   // the second document. Keep the route at the root for <base href="./">.
-  ctx.effect(() => ctx.webServer.register({
+  ctx.effect(() => safe('register', {
     path:'/dsh-icode-view', kind:'exact', auth:'required',
     async resource(request, peer) {
       if (!isOwner(peer)) return new Response(null, {status:403})
-      const index = await ctx.webServer.readResource(new Request('http://localhost/', {
-        method:request.method, signal:request.signal,
-      }), peer)
-      if (!isOwner(peer) || !index.ok || !/^text\/html\b/i.test(index.headers.get('content-type') || '')) {
-        await index.body?.cancel()
-        return new Response(null, {status:isOwner(peer) ? 503 : 403})
+      if (typeof ctx.webServer?.readResource !== 'function') {
+        warnRoute('webServer.readResource', new Error('缺失或形状不兼容'))
+        return new Response(null, {status:503})
+      }
+      let index
+      try {
+        index = await ctx.webServer.readResource(new Request('http://localhost/', {
+          method:request.method, signal:request.signal,
+        }), peer)
+      } catch (error) {
+        warnRoute('webServer.readResource', error)
+        return new Response(null, {status: isOwner(peer) ? 503 : 403})
+      }
+      if (!isOwner(peer)) {
+        await index?.body?.cancel?.()
+        return new Response(null, {status:403})
+      }
+      if (!index?.ok || !index.headers || !/^text\/html\b/i.test(index.headers.get('content-type') || '')) {
+        await index?.body?.cancel?.()
+        warnRoute('webServer.readResource', new Error('返回的文档形状不兼容或不是 HTML'))
+        return new Response(null, {status:503})
       }
       const headers = new Headers(index.headers)
       headers.set('Cache-Control','no-store')
@@ -155,14 +185,14 @@ export function apply(ctx, config = {}) {
       return new Response(index.body, {headers})
     },
   }), 'dsh-icode: desktop document')
-  ctx.effect(() => ctx.webServer.registerUpgrade({
+  ctx.effect(() => safe('registerUpgrade', {
     path:'/icode/api/remote.mux', auth:'required',
     handler(req, socket, head, peer) {
       if (!isOwner(peer)) return socket.destroy()
       wss.handleUpgrade(req, socket, head, ws => streams(ws, peer, worker, ctx, instanceId, terminals))
     },
   }), 'dsh-icode: events')
-  ctx.effect(()=>ctx.webServer.register({
+  ctx.effect(()=>safe('register', {
     path:'/icode/session.export',kind:'exact',auth:'required',
     async handler(req,res,peer){
       if(!isOwner(peer))return res.writeHead(403).end()
@@ -178,7 +208,7 @@ export function apply(ctx, config = {}) {
       }catch{res.writeHead(404).end()}
     },
   }),'dsh-icode: download')
-  ctx.effect(() => ctx.webServer.register({
+  ctx.effect(() => safe('register', {
     path:'/icode/rpc', kind:'exact', auth:'required',
     async handler(req, res, peer) {
       if (!isOwner(peer)) return res.writeHead(403).end()

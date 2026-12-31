@@ -41,8 +41,17 @@
       }
       const ui={}
       const missing=[]
+      // React component primitives are not always plain functions: in the real
+      // DSH 0.4.0-rc.2 bundle Button is React.forwardRef(...) and therefore an
+      // object ({$$typeof, render}). Accept either component type; icons and
+      // writeClipboard remain function-only. Anything else is still missing and
+      // falls back with a visible diagnostic.
+      const componentExports=new Set(['Button','Tooltip','Menu','UserMessageBubble'])
+      const isExport=(name,value)=>typeof value==='function'||
+        (componentExports.has(name)&&typeof value==='object'&&value!==null&&
+          (value.$$typeof!==undefined||typeof value.render==='function'))
       for(const name of names){
-        if(typeof real[name]==='function'){ui[name]=real[name];continue}
+        if(isExport(name,real[name])){ui[name]=real[name];continue}
         missing.push(name)
         ui[name]=fallbacks[name]||fallbackIcon
       }

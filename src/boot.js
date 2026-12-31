@@ -31,33 +31,82 @@
     const other = isIcode ? parent : panel?.contentWindow
     other?.document.documentElement?.toggleAttribute('data-di-other-running',busy)
   }
-  const raw = window.localStorage
-  const preference = desktop ? raw : window.sessionStorage
   const prefix = 'dsh-icode:'
+  const preferenceMemory = new Map()
+  let raw
+  function storageAvailable(source){
+    return !!source && typeof source.getItem==='function' && typeof source.setItem==='function' && typeof source.removeItem==='function'
+  }
+  function storageNote(){
+    note('storage','浏览器存储不可用或形状不兼容（缺失/改形/访问被拒绝）；当前标签偏好改用仅本次页面有效的内存存储，不持久化，DSH 原标签不受影响')
+  }
+  try {
+    const candidate = window.localStorage
+    if (storageAvailable(candidate)) raw = candidate
+    else storageNote()
+  } catch { storageNote() }
+  let preferenceSource
+  try { preferenceSource = desktop ? raw : window.sessionStorage } catch { preferenceSource = null; storageNote() }
+  if (preferenceSource !== null && !storageAvailable(preferenceSource)) { preferenceSource = null; storageNote() }
+  const preference = {
+    getItem(name) {
+      if (preferenceSource) { try { return preferenceSource.getItem(name) } catch { preferenceSource = null; storageNote() } }
+      return preferenceMemory.has(name) ? preferenceMemory.get(name) : null
+    },
+    setItem(name, value) {
+      const text = String(value)
+      preferenceMemory.set(name, text)
+      if (preferenceSource) { try { preferenceSource.setItem(name, text) } catch { preferenceSource = null; storageNote() } }
+    },
+  }
   if (isIcode) {
     document.documentElement.setAttribute('data-di-icode','')
+    // Without the native fetch primitive the RPC/stream bridge cannot start.
+    // Fail before touching DSH's bundle: the outer iCode switcher observes the
+    // readable boot problem, removes this document and returns to DSH.
+    if (typeof window.fetch !== 'function') {
+      const message = 'DSH 客户端 fetch 接口缺失或形状不兼容；iCode 传输未启动，DSH 原标签保持可用'
+      note('transport.fetch', message)
+      window.__DSH_ICODE_BOOT_PROBLEM__ = message
+      return
+    }
     // Electron forwards relative HTTP requests. Only streams use the
     // per-launch loopback origin published by the top-level Desktop client.
     // Leave the rest of Desktop's preload (including boot) in that window.
     let streamBase = document.baseURI
     if (desktop) {
       const transport = parent.__DSH_TRANSPORT__
-      const host = new URL(transport?.streamBaseUrl)
-      if (!transport.ownsHost || !/^https?:$/.test(host.protocol) ||
+      let host
+      try { host = new URL(transport?.streamBaseUrl) } catch { host = null }
+      if (!transport?.ownsHost || !host || !/^https?:$/.test(host.protocol) ||
           host.hostname !== '127.0.0.1' || !host.port || host.username || host.password){
         note('desktop.transport','DSH Desktop 本地传输地址缺失或形状不兼容；iCode 流式连接已停用，DSH 原标签不受影响')
-        throw new Error('无法连接 DSH Desktop 本地服务。')
+        window.__DSH_ICODE_BOOT_PROBLEM__ = '无法连接 DSH Desktop 本地服务（传输地址缺失或形状变化）；已返回 DSH 原标签。'
+        return
       }
       streamBase = host.origin + '/'
-      if (parent.__DSH_DIRECTORY_PICKER__?.pick)
-        window.__DSH_DIRECTORY_PICKER__ = { pick:() => selected() ? parent.__DSH_DIRECTORY_PICKER__.pick() : Promise.resolve(null) }
-      if (parent.__DSH_HOST_PATHS__?.pathFor)
-        window.__DSH_HOST_PATHS__ = { pathFor:file => selected() ? parent.__DSH_HOST_PATHS__.pathFor(file) : '' }
+      const picker = parent.__DSH_DIRECTORY_PICKER__
+      if (typeof picker?.pick === 'function') {
+        window.__DSH_DIRECTORY_PICKER__ = { pick:() => selected() ? picker.pick() : Promise.resolve(null) }
+      } else {
+        note('desktop.directoryPicker','DSH Desktop 目录选择全局缺失或形状不兼容；iCode 的目录选择委托已关闭，请在 DSH 原标签使用目录选择')
+      }
+      const hostPaths = parent.__DSH_HOST_PATHS__
+      if (typeof hostPaths?.pathFor === 'function') {
+        window.__DSH_HOST_PATHS__ = { pathFor:file => selected() ? hostPaths.pathFor(file) : '' }
+      } else {
+        note('desktop.hostPaths','DSH Desktop 宿主路径全局缺失或形状不兼容；iCode 的宿主路径解析已关闭，请在 DSH 原标签使用')
+      }
       // Use DSH's own Desktop layout, including the caption sidebar toggle
       // and collapsed New Session button. The native menu lives outside #root.
       const shell = parent.document.documentElement
       const doc = document.documentElement
-      if (shell.dataset.platform && parent.dshIcode?.shortcutConfig && parent.dshDesktop?.keyboard && parent.dshDesktop?.shortcuts) {
+      if (shell.dataset.platform && parent.dshIcode?.shortcutConfig && parent.dshDesktop?.keyboard && parent.dshDesktop?.shortcuts &&
+          (typeof parent.dshDesktop.keyboard.subscribe!=='function' || typeof parent.dshDesktop.shortcuts.subscribe!=='function')) {
+        note('desktop.shortcuts','DSH Desktop 快捷键订阅接口形状不兼容；iCode 快捷键转发已关闭，原生快捷键与 iCode 菜单仍可用')
+      }
+      if (shell.dataset.platform && parent.dshIcode?.shortcutConfig && parent.dshDesktop?.keyboard && parent.dshDesktop?.shortcuts &&
+          typeof parent.dshDesktop.keyboard.subscribe==='function' && typeof parent.dshDesktop.shortcuts.subscribe==='function') {
         doc.dataset.platform = shell.dataset.platform
         const {keyboard,shortcuts} = parent.dshDesktop
         function subscribe(source,listener) {
@@ -148,37 +197,92 @@
       target.search=url.search
       return target.href
     }
-    const fetchNative=window.fetch.bind(window)
+    // Keep the original fetch reference: the patched window.fetch must never
+    // call itself recursively, even if Function.prototype.bind was changed.
+    const nativeFetch=window.fetch
     window.fetch=async (input,init)=>{
       if(typeof input==='string'&&input.includes('session.')){
-        const url=new URL(input,document.baseURI)
+        let url
+        try { url=new URL(input,document.baseURI) } catch { return Reflect.apply(nativeFetch,window,[input,init]) }
         if(url.origin===location.origin){
-          if(url.pathname===exportPath.pathname)return fetchNative(exportUrl(url),init)
+          if(url.pathname===exportPath.pathname){
+            const response=await Reflect.apply(nativeFetch,window,[exportUrl(url),init])
+            if(!response.ok){
+              const message='iCode 导出下载失败（HTTP '+response.status+'）；导出入口仍可用，可复制导出链接或重试'
+              note('download.export',message)
+              try{notice(message)}catch{}
+            }
+            return response
+          }
           if(url.pathname===markdownPath.pathname){
-            const text=await request('session/export',{sessionId:url.searchParams.get('sessionId')})
+            let text
+            try { text=await request('session/export',{sessionId:url.searchParams.get('sessionId')}) }
+            catch(error){
+              const message='iCode Markdown 导出失败：'+(error?.message||error)+'；请在 DSH 标签导出或重试'
+              note('download.markdown',message)
+              try{notice(message)}catch{}
+              throw error
+            }
             return new Response(text,{headers:{'Content-Type':'text/markdown; charset=utf-8'}})
           }
         }
       }
-      return fetchNative(input,init)
+      return Reflect.apply(nativeFetch,window,[input,init])
     }
-    const clickNative=HTMLAnchorElement.prototype.click
-    HTMLAnchorElement.prototype.click=function(){
-      if(this.download&&this.origin===location.origin&&this.pathname===exportPath.pathname)
+    // DSH's log export clicks a detached anchor. Only that export route is
+    // redirected; if the native click primitive is absent/changed/fails, keep
+    // the failure readable and visible instead of throwing from the click.
+    const anchorProto=window.HTMLAnchorElement?.prototype
+    const clickNative=typeof anchorProto?.click==='function' ? anchorProto.click : null
+    if (!anchorProto || !clickNative) {
+      note('download.anchor','原生 HTMLAnchorElement.click 缺失或形状不兼容；iCode 导出链接改道下载已关闭，请复制导出链接或使用面板')
+    }
+    if (anchorProto) {
+      const override=function(){
+        const exportLink=!!this.download&&this.origin===location.origin&&this.pathname===exportPath.pathname
+        if(!exportLink) return clickNative ? clickNative.call(this) : undefined
         this.href=exportUrl(this)
-      return clickNative.call(this)
+        if(!clickNative){
+          try{notice('iCode 导出下载无法启动：浏览器原生锚点点击接口不可用，请复制链接重试')}catch{}
+          return
+        }
+        try{return clickNative.call(this)}catch(error){
+          const message='iCode 导出下载失败：'+(error?.message||error)+'；导出入口仍可用，可复制导出链接或重试'
+          note('download.anchor',message)
+          try{notice(message)}catch{}
+        }
+      }
+      try{
+        anchorProto.click=override
+        if(anchorProto.click!==override){
+          Object.defineProperty(anchorProto,'click',{configurable:true,writable:true,value:override})
+          if(anchorProto.click!==override) note('download.anchor','无法接管 HTMLAnchorElement.click（属性只读）；iCode 导出下载改道已关闭，DSH 原链接行为未改')
+        }
+      }catch(error){ note('download.anchor','无法接管 HTMLAnchorElement.click：'+(error?.message||error)+'；iCode 导出下载改道已关闭，DSH 原链接行为未改') }
     }
-    // The native web client indexes its current session under a fixed key.
-    // Scope storage in this one browsing context, leaving the outer app alone.
+    // The native web client indexes its current session under fixed keys.
+    // Scope storage in this one browsing context, leaving the outer app alone;
+    // if the browser rejects storage or its shape changed, mirror operations to
+    // this document's memory so DSH's inner client still has a usable Storage.
+    const storageMemory = new Map()
+    const prefixedKey = name => prefix + String(name)
+    function backingKeys(){
+      if(raw){
+        try{return Object.keys(raw).filter(k=>k.startsWith(prefix))}
+        catch{ raw=null; storageNote() }
+      }
+      return [...storageMemory.keys()]
+    }
     const storage = {
-      getItem: name => raw.getItem(prefix + name),
-      setItem: (name, value) => raw.setItem(prefix + name, value),
-      removeItem: name => raw.removeItem(prefix + name),
-      key: i => Object.keys(raw).filter(k => k.startsWith(prefix))[i]?.slice(prefix.length) ?? null,
-      get length() { return Object.keys(raw).filter(k => k.startsWith(prefix)).length },
-      clear() { for (const k of Object.keys(raw)) if (k.startsWith(prefix)) raw.removeItem(k) },
+      getItem: name => { const k=prefixedKey(name); if(raw){try{return raw.getItem(k)}catch{raw=null;storageNote()}} return storageMemory.has(k)?storageMemory.get(k):null },
+      setItem: (name, value) => { const k=prefixedKey(name),v=String(value); storageMemory.set(k,v); if(raw){try{raw.setItem(k,v)}catch{raw=null;storageNote()}} },
+      removeItem: name => { const k=prefixedKey(name); storageMemory.delete(k); if(raw){try{raw.removeItem(k)}catch{raw=null;storageNote()}} },
+      key: i => { const keys=backingKeys(); return keys[i]?.slice(prefix.length) ?? null },
+      get length() { return backingKeys().length },
+      clear() { const keys=backingKeys(); storageMemory.clear(); if(raw){try{for(const k of keys) raw.removeItem(k)}catch{raw=null;storageNote()}} },
     }
-    Object.defineProperty(window, 'localStorage', { configurable: true, value: storage })
+    try{ Object.defineProperty(window, 'localStorage', { configurable: true, value: storage }) }
+    catch(error){ note('storage','无法隔离当前文档的 localStorage：'+(error?.message||error)+'；DSH 外壳的存储未被改写，iCode 偏好持久化可能不可用') }
     window.__DSH_FILE_UPLOAD__ = {
       async fetch(input, init) {
         const query = new URL(input,document.baseURI).searchParams
@@ -333,11 +437,14 @@
       }
       panel.src = (desktop ? './dsh-icode-view?' : './?') + view + '=1'
       panel.addEventListener('load', () => {
-        if (desktop && !panel.contentDocument?.defaultView?.dshIcode?.isIcode) {
-          panel.remove()
+        const child=panel?.contentDocument?.defaultView
+        if (!child?.dshIcode?.isIcode) {
+          const problem=child?.__DSH_ICODE_BOOT_PROBLEM__
+          panel?.remove()
           panel = undefined
           activate('dsh')
-          notice('iCode 界面加载失败。请确认 DSH Desktop 已启用插件，然后重试。')
+          notice(problem || (desktop ? 'iCode 界面加载失败。请确认 DSH Desktop 已启用插件，然后重试。'
+            : 'DSH 外壳未能在隔离文档中启动；iCode 视图已关闭，请重试或继续使用 DSH 原标签。'))
           return
         }
         if (desktop) panel.contentWindow.dispatchEvent(new Event(panel.hidden?'icode:hide':'icode:show'))
