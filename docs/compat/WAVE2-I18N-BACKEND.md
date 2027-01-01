@@ -83,3 +83,14 @@
 新增：`backend/i18n.py`、`backend/i18n_catalog.py`、`tests/i18n.test.js`、`docs/compat/WAVE2-I18N-BACKEND.md`。
 修改：`backend/commands.py`、`backend/compat.py`、`backend/configuration.py`、`backend/draft_keys.py`、`backend/engine.py`、`backend/journal.py`、`backend/main.py`、`backend/management.py`、`backend/reports.py`、`backend/support.py`、`tests/fixtures/compat.py`。
 基线父提交 `eb2ae794153cdd35d89c67b37d1ab5de28e2907f`；t50 本地提交（不推送）SHA 与任务回执见 captain 汇报/task output（提交后产生，无法在提交内自引用其哈希）。未改 t49 文件；未推送远端。
+
+## 7. t58 更新：hosted 英文系统默认 locale 测试假设修复
+
+日期：2027-01-01；t55 hosted run `53084461492`（代码 `c2da919`）npm 112/114 的唯一 i18n 失败为 `tests/i18n.test.js:53`：`defaultInfo.locale` 实际 `'en'`，旧断言硬期待 `'zh-Hans'`。产品行为正确：`backend/i18n.py::normalize_locale('system')` 调真实 native `normalize_locale('system')`；Windows 用 `GetUserDefaultLocaleName`，本地中文系统为 `zh-Hans`，GitHub hosted 英文 runner 为 `en`。**未改产品默认/降级**，只修测试并加双环境可验证探针：
+
+- 新增 `tests/fixtures/i18n_defaults.py`（仅测试探针，无产品后门）：
+  - `actual` 用真实 native `normalize_locale('system')` 输出本机实际解析（t58 本地实测 `zh-Hans`）；
+  - `simulate` 在干净 Python 进程临时替换 native `_system_locale_name` 为 `en-US`/`zh-CN`/不可用，逐一断言 `backend.i18n.set_dispatch_locale(persisted='system')` 得 `en`/`zh-Hans`/`en`（source `ui.locale:system`）、`current_locale` 一致、`compat.report_for` `messageLocale` 与消息对应（en 为 `compatibility checks passed` 且无 CJK，zh 为 `兼容探测通过`）、显式 persisted en/zh-Hans/ja 仍为 en/zh-Hans/en；不改设置/文件。t58 本地实测输出 `native default en/zh simulated checks passed`。
+- `tests/i18n.test.js` 第一项：先运行 `actual` 得 `nativeDefault`（只允许 `en` 或 `zh-Hans`），再运行 `simulate`；无显式 locale 的干净 `backend/info{}` 断言 `defaultInfo.locale === nativeDefault`，英文默认断言 compat 英文且零 CJK，中文默认断言中文；另取无显式 `config/settings` 断言默认设置标签与该语言一致（en `Enable notifications` 且全部 label/searchLabel 无 CJK；zh `启用通知` 且有中文标签）。保留全部显式 en/zh、ja/es/fr/de/ru/pt/xx 回退 en、persisted `ui.locale` en/zh（含 transient override）、guides/manuals/drafts/error/approval 等原断言，无跳过。本地中文默认与模拟 en/zh 均通过；hosted 英文系统将按同一 `actual` 结果断言 en，不再依赖宿主机 locale。
+- 验证（受支持 Node v24.22.3 + 干净 iCode 0.43 venv）：本地 `i18n_defaults.py actual` → `zh-Hans`；`simulate` → checks passed；`node --test --test-reporter=spec tests/i18n.test.js tests/refinements.test.js` → **16/16 pass, exit 0**；`node scripts/ci/verify.mjs --suite offline --require-supported-node` → **exit 0，Node v24.22.3，summary `passed 9, failed 0, warnings 0, skipped/blocked 0`**（含本任务后端/测试改动；9 PASS 含 node-policy/static-manifest/static-js/static-python/package-build/package-artifacts/package-reproducible/tests-core/tests-ci；116 JS/43 Python、340 ZIP/339 tgz 两次摘要一致、tests-core17/tests-ci9）。
+- hosted 验证边界：未在本地真正改变 Windows 用户默认 locale；英文分支由 native 源码 `GetUserDefaultLocaleName` + Python 临时替换 native OS 名称的 `simulate` 覆盖，中文实际分支由本机真实 `actual` 覆盖。最终托管 en 结果由 captain 随后派出的新 hosted run 独立确认。

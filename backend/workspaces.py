@@ -1,15 +1,101 @@
 """iCode workspace registry plus UI-only pins, draft IDs and directory groups."""
 import asyncio
 from datetime import datetime, timezone
+import errno
 import json
 import os
 from pathlib import Path
 import shutil
+import tempfile
+import time
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from chrys.service.workspaces.registry import WorkspaceRegistry
-from chrys.foundation.platform.files import atomic_write_owner_only_text
+from chrys.foundation.platform.files import (
+    atomic_write_owner_only_text, fsync_directory, replace_with_retry,
+)
 from viewlock import ViewWriteLock
+
+# The native owner-only helper validates GetFinalPathNameByHandleW against
+# ntpath.abspath(input). Hosted Windows can expose TEMP through an 8.3 short
+# alias; the native helper then raises a persistent SecureFileError before
+# replacing the target (reproduced locally: "Secure Windows file resolved
+# outside its validated parents."). Retry briefly first for transient sharing
+# conflicts, then use a same-directory atomic replace fallback for this
+# non-secret UI-only state. The original corrupt bytes have already been
+# backed up before any recovery write.
+_VIEW_NATIVE_WRITE_ATTEMPTS = 3
+_VIEW_NATIVE_RETRY_DELAYS = (0.02, 0.05)
+_FALLBACK_MODE = "atomic-fallback"
+_NATIVE_MODE = "owner-only"
+
+
+class ViewWriteError(OSError):
+    """Owner-only write and its same-directory atomic replace fallback failed."""
+
+    def __init__(self, path, native_error, fallback_error):
+        self.path = Path(path)
+        self.native_error = native_error
+        self.fallback_error = fallback_error
+        detail = ("无法可靠写入 iCode 视图数据 view.json：原生 owner-only 写入失败："
+                  + str(native_error) + "；同目录原子替换回退失败：" + str(fallback_error)
+                  + "。iCode 原生会话历史与配置未改动。")
+        super().__init__(errno.EIO, detail)
+
+
+def _fallback_atomic_write_view(path, payload):
+    """Same-directory temp + fsync + atomic replace for non-secret view state.
+
+    Used only after the real owner-only writer fails. Mode is tightened best
+    effort (mkstemp is already 0600 on POSIX); no DACL is rewritten on Windows.
+    A failed replace leaves the original in place; temporary data is removed.
+    """
+    path = Path(path)
+    path.parent.mkdir(exist_ok=True, parents=True)
+    raw = payload.encode("utf-8", errors="backslashreplace")
+    fd, tmp_name = tempfile.mkstemp(prefix="." + path.name + ".", suffix=".fallback.tmp",
+                                    dir=str(path.parent))
+    tmp = Path(tmp_name)
+    try:
+        if os.name != "nt":
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+        handle = os.fdopen(fd, "wb")
+        fd = -1
+        with handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+        replace_with_retry(tmp, path)
+        fsync_directory(path.parent)
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _atomic_write_view_text(path, payload):
+    """Write view.json safely; return the actual mode used for diagnostics."""
+    native_error = None
+    for attempt in range(_VIEW_NATIVE_WRITE_ATTEMPTS):
+        try:
+            atomic_write_owner_only_text(path, payload)
+            return _NATIVE_MODE
+        except OSError as exc:
+            native_error = exc
+            if attempt < len(_VIEW_NATIVE_RETRY_DELAYS):
+                time.sleep(_VIEW_NATIVE_RETRY_DELAYS[attempt])
+    try:
+        _fallback_atomic_write_view(path, payload)
+        return _FALLBACK_MODE
+    except OSError as fallback_error:
+        raise ViewWriteError(path, native_error, fallback_error) from fallback_error
 
 
 def identity(path):
@@ -107,8 +193,10 @@ class Workspaces:
         elif recovered_keys and self.recovery:
             try:
                 self.save()
-            except OSError:
-                pass
+            except OSError as exc:
+                # Never silently claim the on-disk store was updated.
+                self.recovery += (" 后续规范化视图数据写入失败（" + str(exc)[:300] + "）；"
+                                  "当前磁盘 view.json 未确认更新，iCode 原生会话历史与配置未改动。")
         self.pinned = self.state.setdefault("pinned", [])
         self.archived = self.state.setdefault("archived", [])
         self.aliases = self.state.setdefault("aliases", {})
@@ -122,10 +210,14 @@ class Workspaces:
         """Backup a broken view store, warn visibly, and reset only view state.
 
         Native iCode session history/settings are never touched: view.json owns
-        only Web pins/aliases/filters. The corrupt bytes remain in a sibling
-        owner-only backup for manual inspection/recovery.
+        only Web pins/aliases/filters. The corrupt bytes are copied to a sibling
+        backup before replacement. A failed backup leaves the original intact;
+        a failed replacement is reported as not reset and never disguised as a
+        successful reset. The in-memory safe defaults stay available so a
+        read-only or ACL-restricted environment remains diagnosable.
         """
         backup = None
+        candidate = None
         try:
             suffix = stamp().replace(":", "-")
             candidate = self.path.with_name(self.path.name + ".corrupt-" + suffix)
@@ -142,24 +234,41 @@ class Workspaces:
             backup = candidate
         except OSError:
             backup = None
-        detail = str(exc)
-        self.recovery = ("iCode 视图数据 view.json 无法读取（" + detail[:200] + "），已重置受影响的视图数据；"
-                         "iCode 原生会话历史与配置未改动。"
-                         + ("损坏文件已备份到 " + str(backup) if backup else "损坏文件备份失败，原文件保持不动。"))
+            if candidate is not None:
+                try:
+                    candidate.unlink(missing_ok=True)
+                except OSError:
+                    pass
         self.state = normalized if normalized is not None else {}
-        if normalized is not None or backup:
-            try:
-                self.save()
-            except OSError:
-                pass
+        detail = str(exc)[:200]
+        prefix = "iCode 视图数据 view.json 无法读取（" + detail + "）"
+        if backup is None:
+            # No evidence backup means no replacement attempt: keep the original.
+            self.recovery = (prefix + "，未能重置受影响的视图数据：损坏文件备份失败，原文件保持不动。"
+                             "内存中已按安全默认打开视图数据；iCode 原生会话历史与配置未改动。")
+            return None
+        try:
+            mode = self.save()
+        except OSError as write_error:
+            self.recovery = (prefix + "，未能重置受影响的视图数据：写入重建后的 view.json 失败（"
+                             + str(write_error)[:500] + "）。原始损坏证据已备份到 " + str(backup)
+                             + "；iCode 原生会话历史与配置未改动。")
+            return None
+        extra = ("（owner-only 原子写不可用，已用同目录原子替换回退落盘）"
+                 if mode == _FALLBACK_MODE else "")
+        self.recovery = (prefix + "，已重置受影响的视图数据；iCode 原生会话历史与配置未改动。"
+                         "损坏文件已备份到 " + str(backup) + extra)
+        return mode
 
     def save(self):
         self.path.parent.mkdir(exist_ok=True, parents=True)
-        # Serialize writers from other Web/Desktop Host processes, then keep the
-        # existing owner-only atomic replace. Conflict times out readably; the
-        # last lock holder wins deterministically without corrupting view.json.
+        # Serialize writers from other Web/Desktop Host processes. The owner-only
+        # atomic writer is tried with bounded retry, then its safe same-directory
+        # atomic fallback. Conflict times out readably; the last lock holder wins
+        # deterministically without corrupting view.json. Any final failure is
+        # raised (never swallowed) and leaves the original/backup evidence.
         with ViewWriteLock(self.path):
-            atomic_write_owner_only_text(self.path, json.dumps(self.state, ensure_ascii=False))
+            return _atomic_write_view_text(self.path, json.dumps(self.state, ensure_ascii=False))
 
     def add(self, path, title=None, uid=None):
         key = uid or identity(path)

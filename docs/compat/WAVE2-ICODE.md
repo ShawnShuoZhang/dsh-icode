@@ -71,3 +71,43 @@
 - **OS 系统动作弹窗**：真实 TUI 交接窗口、launch_new_chrys_window、openFolder/openTerminal 的窗口实际弹出/关闭未逐个人工实操；以能力探测、可读禁用/确认错误和真实 PTY 生命周期测试作为受控降级证据。
 - **文档口径**：合同/矩阵/README/WAVE1 不在本轮写入范围；P2-21 的“保留已确认模式”决定与 W2-R-03 的 t41 说明需 t15 同步到合同/用户文档。WAVE2 本轮不改矩阵状态以免越过独立审查/合同所有权。
 - **平台**：Windows x64 为唯一支持平台；macOS/Linux 不声明支持。SUBST/8.3 夹具断言仅在本机 OS 实际提供对应别名时生效。
+
+## 6. t58 更新（2027-01-01）：hosted view.json 恢复静默写失败修复与 8.3 短路径根因
+
+### 6.1 失败证据与根因
+
+t55 hosted run `53084461492`（head `c2da919`，Windows runner 英文系统、elevated 管理员）仅 npm 两项失败；本项为 `tests/refinements.test.js:27` → `wave2_edges.py:98`：首次损坏输入 `{"pinned": [` 时 line91 `"无法读取/已重置/原生会话历史与配置未改动"` 文案、line92-94 备份存在且字节等于 corrupt 均通过，但磁盘 `view.json` 仍为损坏原文，`json.loads` 报 `JSONDecodeError col13`。旧 `Workspaces._recover_view` 在备份后 `try: self.save() except OSError: pass` 静默吞掉写失败，并已先写恢复文案宣称“已重置”，是真实产品缺陷。
+
+**原生 OSError 精确机制**：真实 iCode 0.43 `chrys.foundation.platform.files.atomic_write_owner_only_text` Windows 路径为 `_write_windows_owner_only` → `_create_windows_owner_only_temp` → `secure_open_owner_only` → `_windows_secure_open`。后者用 `GetFinalPathNameByHandleW` 取长规范路径 `final_path`，与 `ntpath.abspath(str(path))` 的输入做 `normcase` 比较；不等即抛 `SecureFileError`（`OSError` 子类，`errno=None`、`winerror=None`，消息 `Secure Windows file resolved outside its validated parents.`），**发生在 os.replace 之前**，随后清理临时文件并放弃，原损坏文件仍在原处。原生 `replace_with_retry` 只重试 `PermissionError`，不处理该路径比较错误。备份用普通 `shutil.copyfile` 不经过该 helper，所以备份成功；写回失败随后被吞。t55 日志未出现具体异常只因旧代码吞错，不是“无错误”。
+
+**本地真实复现（不 mock 原生、不改 ACL）**：在 Windows 本地用干净 venv 对长临时目录取得 8.3 短别名 `C:\...\DS8FE8~2\VIEWST~1\DSH-IC~1\VIEW~1.JSO`，真实调用 `atomic_write_owner_only_text(short_path, "{}")` 得到与上述完全一致的 `SecureFileError: Secure Windows file resolved outside its validated parents.`（errno/winerror None），磁盘仍为 `{"pinned": [`；同目录 temp + 普通 `os.replace` 到该短路径成功写入 `{}`。与 t35 hosted workflow 的路径 canonical 问题同源：hosted Windows 的 Python `tempfile` 从原始 `TEMP` 环境取到 8.3 短别名（Node fixture 用 `realpathSync.native` canonical 长路径，Python 子进程继承原始环境），本地短路径探针/`GetShortPathNameW` 真实重建了该失败条件。
+
+### 6.2 修复（仅 `backend/workspaces.py` + 恢复/write 诊断 i18n）
+
+- **不再静默吞写失败**：`Workspaces.save()` 仍先取得同一个 `ViewWriteLock`，在锁内调用 `_atomic_write_view_text`。最终失败抛 `ViewWriteError(OSError, errno=EIO)`，保存 `native_error`/`fallback_error` 并在消息中保留两阶段原始错误与诊断；普通 workspace 写 RPC 的失败经现有 boundary 可读上报，不再静默 pass。
+- **原生优先 + 有限重试 + 安全回退**：先调用真实 `atomic_write_owner_only_text` 最多 3 次，失败间短退避 `0.02s/0.05s`（覆盖 transient 共享冲突；native 内部 replace 自身仍保留 Windows `PermissionError` 有限重试）。若三次均 `OSError`（包括上述永久 8.3 路径 `SecureFileError` 或合法环境 ACL/路径不支持），再走仅用于非敏感 UI-only `view.json` 的 `_fallback_atomic_write_view`：同目录 `tempfile.mkstemp(prefix=".view.json.",suffix=".fallback.tmp")` 独占创建 -> POSIX `fchmod 0600` 尽力（mkstemp 已 0600；Windows 保留默认继承权限，不改 DACL）-> `backslashreplace` UTF-8 字节写入、`flush` + `os.fsync` -> 原生 `replace_with_retry(tmp,path)` 原子替换（Windows 共享冲突有限重试）-> POSIX 目录 fsync 尽力；任一失败清理临时文件，替换失败原文件保持原处。该回退只在 owner-only writer 不可用且仅对 view 状态启用；`configuration.py`/`resources.py`/workflow 的 owner-only/安全校验一行未放宽。锁仍是 `ViewWriteLock`：同路径 `.lock` 跨进程串行、fresh contention 2s 后可读 `ValueError` 且不改 view、stale 回收不变；回退不绕过锁，临时文件不进备份 glob。
+- **恢复文案真实且证据保留**：`_recover_view` 仍先复制原 corrupt 字节到 `view.json.corrupt-*`（chmod 备份 best effort；失败则清理半成品候选，不做替换）。备份失败：不调用 `save()`，原文件保持不动，内存使用安全默认；文案改为 `无法读取（原因），未能重置受影响的视图数据：损坏文件备份失败，原文件保持不动。内存中已按安全默认打开视图数据；iCode 原生会话历史与配置未改动。`（不含“已重置”）。备份成功但重建写入最终失败：保留备份与原损坏文件，文案 `...未能重置受影响的视图数据：写入重建后的 view.json 失败（<可读错误含 native/fallback 详情>）。原始损坏证据已备份到 <backup>；iCode 原生会话历史与配置未改动。`，仍不含“已重置”。成功落盘：保留既有 `无法读取（detail），已重置受影响的视图数据；...损坏文件已备份到 <backup>` 文案（既有 line91 严格断言兼容）；若使用回退则追加 `（owner-only 原子写不可用，已用同目录原子替换回退落盘）` 作为透明诊断。`recovered_keys` 后二次 save 的 OSError 也不再吞，追加“写入失败、当前磁盘未确认更新、原生未改动”可见告警。`_recover_view` 不因写失败抛退出（保留只读/ACL 限制下以安全默认诊断可用性），正常保存失败仍按 RPC 抛可读 `ViewWriteError`。仅备份 chmod 与候选清理为 best effort，均不掩盖保存失败。
+- **英文诊断**：`backend/i18n_catalog.py` 为上述动态恢复成功/回退/写失败/备份失败/二次失败文案加入 en 模板；t58 对五类组装消息验证英文输出无 CJK，`hasCJK=false`（备份失败内存句与后文分号重叠已修正无漏译）。
+
+### 6.3 新增/保持的回归（`tests/fixtures/wave2_edges.py` 原 line88-114 逐字保留，未放宽 line98）
+
+1. **首次 OSError 重试成功**：patch `atomic_write_owner_only_text` 第一次抛 `PermissionError(5)`、第二次调用真实原生 writer；真实 corrupt view 恢复后 native 调用恰 2 次、未走 fallback（recovery 无回退字样）、磁盘 JSON `{}`、备份字节等于 corrupt、无锁残留。
+2. **持续 native 不可用 -> 回退落盘**：patch 原生 writer 持续抛 `PermissionError(5)`；native 恰 3 次尝试，回退成功，recovery 含 `已重置` + `同目录原子替换回退` + 原生未改，磁盘 `json.loads(view_path)=={}`，备份原字节，目录无 `*fallback.tmp`/无 `.lock`。
+3. **两阶段持续失败可见/不误报**：patch native 抛 OSError 且 `replace_with_retry` 抛 OSError；recovery 含 `无法读取`、`未能重置`、`写入重建后的 view.json 失败`、底层 `atomic replace denied`、`原始损坏证据已备份到`、原生未改，**不含 `已重置`**；原 `view.json` 字节仍为 corrupt、备份字节相同、内存 `pinned/archived/aliases` 为安全空、无临时/锁残留。
+4. **备份失败不误报/不覆盖**：patch `shutil.copyfile` OSError；recovery 含 `未能重置`/`损坏文件备份失败`/`原文件保持不动`/原生未改且不含 `已重置`，原 corrupt 字节不变、无备份候选/锁残留、内存安全默认。
+5. **Windows 真实 8.3 短路径**：对新建长目录取 `GetShortPathNameW` 短别名并用该短路径构造 `Workspaces`（当 OS 实际提供不同短名时）；真实原生 owner-only writer 在该路径失败，恢复必须经回退写盘：`json.loads(view_path)=={}`、recovery 含 `已重置` + `原子替换回退`、备份原字节、无临时/锁残留。t58 本地真实短路径分支实际触发并通过。
+6. 原有三种 corrupt（截断/非 JSON/非对象）循环与 typed 恢复全部保留：line91-114 仍直接重读磁盘 `view.json` 校验重置、备份原字节、native history 未动、typed 归一化/未知 legacy 字段保留；t58 `wave2_edges.py` 直接运行 exit0。
+7. `tests/fixtures/compat.py` literal import 计数 `261→263`：真实 `workspaces.py` 新增导入原生 `fsync_directory`、`replace_with_retry` 两个名称（用于回退的原子替换/目录同步），186 statements/268 names/4 helpers 基线不变。
+
+### 6.4 t58 验证与宿主残余
+
+- 受支持 **Node v24.22.3** + 干净 iCode 0.43.0 venv：`python -I -B -X utf8 tests/fixtures/wave2_edges.py` → `wave2 edges identity/view/utf8/reserved/bounds checks passed`，exit 0（含新增重试/回退/失败可见/短路径真实分支）。
+- `node --test --test-reporter=spec tests/i18n.test.js tests/refinements.test.js` → **tests 16 / pass 16 / fail 0，exit 0**（i18n2 + refinements14；compat真实0.43探针/diff period/editor/management/buddy28/workspace等）。
+- 相关既有回归 `node --test --test-reporter=spec tests/wave2-dsh.test.js tests/configuration.test.js tests/backend.test.js tests/support.test.js` → **25/25 pass，exit 0**（跨进程 ViewWriteLock fresh/stale/读写串行、配置/后端/支持/真实视图路径均不回归）。
+- `node scripts/ci/verify.mjs --suite offline --require-supported-node` → **exit 0，Node v24.22.3，summary `passed 9, failed 0, warnings 0, skipped/blocked 0`**（node-policy + static-manifest/static-js/static-python/package-build/package-artifacts/package-reproducible/tests-core/tests-ci；static-js116、static-python43、340 ZIP/339 tgz 两次摘要一致、tests-core17、tests-ci9）。
+- 本地真实 native 短路径探针（临时目录，已清理）：原生 `atomic_write_owner_only_text(short_alias,"{}")` 精确复现 `SecureFileError` 且未覆盖 corrupt；本地 `os.replace` 到短 alias 成功。
+- **宿主残余/不夸大**：t55 日志因旧代码吞错未打印真实异常类型；“hosted Python TEMP 为 8.3 短路径”由 t55 日志（Node canonical 长 fixture 路径 `C:\Users\runneradmin\...`）、原生源码比较逻辑、本地真实短路径复现与 t35 同类 hosted 路径问题共同支持，尚需下一次托管 run 直接确认。若 hosted 实际失败是另一类持久 OSError（如 ACL/受控路径），新回退会尝试同目录标准原子替换；成功则磁盘真实重置并透明标注 fallback，若两阶段均失败则 recovery 明确“未能重置”并携带原始 native/fallback 错误，QA line98 仍会失败但不会再出现假成功；下一次 hosted 日志可据可见诊断定位。未在本地重跑完整 npm114/真实 Web/Desktop/Node26/hosted；仅本地系统（zh-Hans 实际）与模拟 en/zh 原生分支，hosted 英文默认由 `tests/i18n.test.js` actual 动态断言，最终托管结果交 t61。
+
+### 6.5 t58 改动范围
+
+修改：`backend/workspaces.py`、`backend/i18n_catalog.py`、`tests/i18n.test.js`、`tests/fixtures/wave2_edges.py`、`tests/fixtures/compat.py`、`docs/compat/WAVE2-I18N-BACKEND.md`、`docs/compat/WAVE2-ICODE.md`；新增：`tests/fixtures/i18n_defaults.py`。未改 src/scripts/合同/矩阵/README/其他 owner 文档；未新增 npm/pip 依赖；未 push。

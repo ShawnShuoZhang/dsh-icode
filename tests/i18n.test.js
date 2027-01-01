@@ -3,10 +3,25 @@ import assert from 'node:assert/strict'
 import {writeFileSync} from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {join} from 'node:path'
+import {execFile} from 'node:child_process'
+import {promisify} from 'node:util'
 import {runtime} from './runtime.js'
 
 const CJK=/[\u3400-\u9fff]/u
 const hasCJK = value => CJK.test(typeof value === 'string' ? value : JSON.stringify(value))
+const runPython=promisify(execFile)
+
+// Resolve what the real native system branch returns on this host (en on the
+// hosted English runner, zh-Hans on the local Chinese system), and also simulate
+// both native branches in a clean Python process via a temporary OS-locale
+// patch. No product hook or host-locale assumption is involved.
+async function nativeDefaultProbe(fx,mode){
+  const script=join(import.meta.dirname,'fixtures','i18n_defaults.py')
+  const result=await runPython(fx.env.DSH_ICODE_PYTHON,['-I','-B','-X','utf8',script,mode],{
+    env:fx.env,cwd:fx.cwd,windowsHide:true,timeout:30000,
+  })
+  return result.stdout.trim()
+}
 
 // Send the backend worker protocol directly, without the browser-side locale
 // bridge attaching a top-level locale. This tests the documented transport
@@ -32,6 +47,9 @@ async function setup(t){
 test('RM-F04-I18N-01 M3/M4: real Localizer en/zh, request locale, persisted ui.locale, settings/manuals/guides/drafts',async t=>{
   const {rt,id,call}=await setup(t)
   const {fx}=rt
+  const nativeDefault=await nativeDefaultProbe(fx,'actual')
+  assert.ok(nativeDefault==='en'||nativeDefault==='zh-Hans','native system default must be one of the two real catalogs: '+nativeDefault)
+  assert.match(await nativeDefaultProbe(fx,'simulate'),/native default en\/zh simulated checks passed/)
 
   // Top-level worker message locale is accepted for backend/info; unsupported
   // DSH locales (ja/es/fr/de/ru/pt) fall back to English, never to Chinese.
@@ -47,11 +65,24 @@ test('RM-F04-I18N-01 M3/M4: real Localizer en/zh, request locale, persisted ui.l
     assert.equal(info.locale,'en',locale+' must fall back to en')
     assert.equal(hasCJK(info.compatibility.message),false)
   }
-  // The default on this clean installation is native system -> zh-Hans; the
-  // existing Chinese behaviour is preserved byte-for-byte.
+  // Without an explicit locale or persisted override the backend follows the
+  // real native system branch: en on an English system, zh-Hans on a Chinese
+  // system. Never hardcode either host outcome; the message must match it and
+  // an English default must not leak Chinese.
   const defaultInfo=await call('backend/info',{})
-  assert.equal(defaultInfo.locale,'zh-Hans')
-  assert.match(defaultInfo.compatibility.message,/兼容探测通过/)
+  assert.equal(defaultInfo.locale,nativeDefault)
+  if(nativeDefault==='en'){
+    assert.match(defaultInfo.compatibility.message,/compatibility checks passed/i)
+    assert.equal(hasCJK(defaultInfo.compatibility.message),false)
+  }else assert.match(defaultInfo.compatibility.message,/兼容探测通过/)
+  const defaultSettings=await call('config/settings',{sessionId:id})
+  if(nativeDefault==='en'){
+    assert.equal(defaultSettings.fields.every(field=>!hasCJK(field.label)&&!hasCJK(field.searchLabel||'')),true)
+    assert.equal(defaultSettings.fields.find(f=>f.key==='notifications.enabled').label,'Enable notifications')
+  }else{
+    assert.equal(defaultSettings.fields.find(f=>f.key==='notifications.enabled').label,'启用通知')
+    assert.ok(defaultSettings.fields.some(field=>hasCJK(field.label)))
+  }
 
   // Settings labels come from Localizer(current), not a fixed zh-Hans bundle.
   const settingsEn=await call('config/settings',{sessionId:id,locale:'en'})
