@@ -1,6 +1,7 @@
 // Position the iCode companion in the conversation overlay. DSH alone owns
 // the composer bounds, including the hero layout, dock and wrapped toolbars.
 (() => {
+  const tr=globalThis.__DSH_ICODE_I18N__.t
   const api=window.dshIcode
   if(!api?.isIcode)return
   const key='buddy.offset'
@@ -114,7 +115,7 @@
       const ui=data.replyUi||{}
       const show=(text,source,ms)=>{
         clearTimeout(expiry)
-        reply=text?{sessionId,text,source,title:ui.title||'伙伴'}:null
+        reply=text?{sessionId,text,source,title:ui.title||tr('k0084')}:null
         displayReply()
         if(reply)expiry=setTimeout(()=>{reply=null;displayReply()},ms)
       }

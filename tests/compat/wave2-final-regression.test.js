@@ -167,7 +167,7 @@ test('FINAL-W2-Package DSH-INT-08/DSH-OPS-06: real package.py validates every ex
   assert.match(result.stdout,/INDEPENDENT_PACKAGE_REQUIRED_OK \d+/)
 })
 
-test('FINAL-W2-ThemeLocale DSH-INT-36/DSH-OPS-10/11/12: independent token/fallback and metadata scan records controlled English fallback rather than claiming translated UI',()=>{
+test('FINAL-W2-ThemeLocale DSH-INT-36/DSH-OPS-10/11/12: independent token/fallback and metadata scan records real English detail and no zh-Hans fallback claim',()=>{
   const src=root+'/src'
   let refs=0,missing=[],all=''
   for(const name of readdirSync(src).filter(n=>n.endsWith('.css'))){
@@ -192,12 +192,14 @@ test('FINAL-W2-ThemeLocale DSH-INT-36/DSH-OPS-10/11/12: independent token/fallba
     assert.equal(typeof locale.meta.detail,'string'); assert.ok(existsSync(join(root,locale.meta.detail)),label+' detail path')
   }
   assert.equal(en.meta.language,'en'); assert.equal(zh.meta.language,'zh-Hans')
-  assert.equal(en.meta.fallback,'zh-Hans')
+  assert.notEqual(en.meta.fallback,'zh-Hans','English metadata must no longer declare a Chinese fallback')
   assert.notEqual(en.meta.title,zh.meta.title)
   assert.notEqual(en.meta.description,zh.meta.description)
   const detail=readFileSync(join(root,en.meta.detail),'utf8')
-  assert.match(detail,/[\u4e00-\u9fff]/,'current en detail target is the Chinese shipped guide: this is a declared fallback, not full English coverage')
-  assert.ok(en.meta.detail.endsWith('docs/DETAIL.md'))
+  assert.doesNotMatch(detail,/[\u3400-\u9fff\u3000-\u303f\uff01-\uff60\uffe0-\uffef]/,'English detail resource must not contain Chinese text or CJK punctuation')
+  assert.match(detail,/Using iCode in DSH Desktop and Web/)
+  assert.ok(en.meta.detail.endsWith('docs/DETAIL.en.md'))
+  assert.notEqual(en.meta.detail,zh.meta.detail)
 })
 
 test('FINAL-W2-Lock DSH-OPS-08: two independent OS processes really serialize view writes, reject fresh contention without touching bytes, and reclaim stale locks',async t=>{
@@ -324,7 +326,9 @@ test('FINAL-W2-Backend IC-ARCH-05/IC-CAP-23/IC-UNICODE-EDGE: real iCode Python t
     'ic_commands.manuals.cache_clear()',
     'with patch.object(MainSlashCommandRegistry,"build",extended): future_rows=ic_commands.manuals()',
     'assert len(future_rows)==29',
-    'last=future_rows[-1]; assert last["name"]=="future-native-29" and last["description"]=="iCode 原生命令" and "Start a completely new" in last["body"] and last["aliases"]==["future-alias"], last',
+    'last=future_rows[-1]; assert last["name"]=="future-native-29" and last["description"]=="iCode 原生命令" and last["body"].strip() and last["aliases"]==["future-alias"], last',
+    'with patch.object(MainSlashCommandRegistry,"build",extended): ic_commands.manuals.cache_clear(); en_rows=ic_commands.manuals("en"); last_en=en_rows[-1]',
+    'assert last_en["name"]=="future-native-29" and last_en["description"]=="iCode native commands" and "Start a completely new" in last_en["body"], last_en',
     '# IC-CAP-24/P2-13: real view store recovers corrupt JSON, preserves valid unknown keys and native history bytes.',
     'native=work/"native-history.bin"; native.write_bytes(b"native-unchanged")',
     'store_root=work/"sessions"; store_root.mkdir()',

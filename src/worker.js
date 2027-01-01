@@ -1,3 +1,5 @@
+import './i18n.js'
+const tr=globalThis.__DSH_ICODE_I18N__.t
 import { spawn, execFileSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { existsSync, mkdirSync, statSync } from 'node:fs'
@@ -15,7 +17,7 @@ export function backendCompatibilityProblem(method, reply) {
   if (method !== 'backend/info' || !reply || typeof reply !== 'object') return ''
   const compatibility = reply.compatibility
   if (!compatibility || compatibility.ok === true) return ''
-  return compatibility.message || '当前 iCode 的私有 API 契约不满足，已停用 iCode 后端。'
+  return compatibility.message || tr('k1593')
 }
 
 // The Desktop Host starts in profiles/desktop, which contains the app's
@@ -23,11 +25,11 @@ export function backendCompatibilityProblem(method, reply) {
 export function workingDirectory() {
   if (process.env.DSH_ICODE_WORKDIR) {
     const dir = process.env.DSH_ICODE_WORKDIR
-    if (!existsSync(dir)) throw new Error('DSH_ICODE_WORKDIR 指向的目录不存在：' + dir + '。请先创建它，或把 DSH_ICODE_WORKDIR 设为已有目录；启动器不会静默创建该路径。')
+    if (!existsSync(dir)) throw new Error(tr('k1594') + dir + tr('k1595'))
     try {
       if (!statSync(dir).isDirectory()) throw new Error('not a directory')
     } catch {
-      throw new Error('DSH_ICODE_WORKDIR 不是可用的目录：' + dir + '。请修正该环境变量。')
+      throw new Error(tr('k1596') + dir + tr('k1597'))
     }
     return dir
   }
@@ -50,7 +52,7 @@ export function pythonPath() {
     const root = execFileSync('uv', ['tool', 'dir'], {encoding:'utf8', windowsHide:true, timeout:3000}).trim()
     if (existsSync(executable(root))) return executable(root)
   } catch { /* fall through to the diagnostic */ }
-  throw new Error('找不到 iCode Python 环境。请安装 iCode 或指定 DSH_ICODE_PYTHON。')
+  throw new Error(tr('k1598'))
 }
 
 // A single, lazy, private pipe. Browser input can only make UI requests.
@@ -89,10 +91,10 @@ export class Worker {
       this.streams.clear()
       if (!this.closed) this.logger.warn(error.message)
     }
-    proc.on('error', () => fail(new Error('无法启动 iCode，请检查 DSH_ICODE_PYTHON。')))
-    proc.stdin.on('error', () => fail(new Error('iCode 通信中断，请重新发送消息重试，或切换回 DSH 标签继续使用')))
-    proc.on('exit', code => fail(new Error(code===78?'iCode 无法按要求启用文件沙箱，已拒绝启动。请检查本机 iCode 沙箱设置。':
-      'iCode 后端已退出 (' + code + ')，请重新发送消息重试，或切换回 DSH 标签继续使用')))
+    proc.on('error', () => fail(new Error(tr('k1599'))))
+    proc.stdin.on('error', () => fail(new Error(tr('k1600'))))
+    proc.on('exit', code => fail(new Error(code===78?tr('k1601'):
+      tr('k1602') + code + tr('k1603'))))
     createInterface({ input: proc.stderr }).on('line', line => {
       // Never forward model configuration or raw tool output to the browser.
       if (process.env.DSH_ICODE_DEBUG === '1') this.logger.warn('[iCode] ' + line.slice(0, 500))
@@ -141,6 +143,10 @@ export class Worker {
 
   call(method, args, signal) {
     signal?.throwIfAborted()
+    const i18n=globalThis.__DSH_ICODE_I18N__
+    const requestedLocale=args&&typeof args==='object'&&typeof args.locale==='string'?args.locale:null
+    if(requestedLocale)i18n?.setActive(requestedLocale)
+    const locale=requestedLocale||i18n?.native
     this.ensure()
     const wantsTools = ['session/prompt', 'session/retry', 'session/tools', 'commands/execute', 'backend/info',
       'icode/runtime', 'workflow/start', 'workflow/retry'].includes(method)
@@ -157,7 +163,7 @@ export class Worker {
       if (this.pending.delete(id)) pending.reject(signal.reason)
     }
     signal?.addEventListener('abort', abort, {once:true})
-    try { this.write({kind:'call', method, args, id, tools, toolStatus}) }
+    try { this.write({kind:'call', method, args, id, tools, toolStatus, ...(locale?{locale}:{})}) }
     catch (error) { this.pending.delete(id); pending.reject(error) }
     return pending.promise.finally(() => signal?.removeEventListener('abort', abort)).then(reply => {
       const problem = backendCompatibilityProblem(method, reply)
@@ -167,10 +173,14 @@ export class Worker {
   }
 
   open(method, args, sinks) {
+    const i18n=globalThis.__DSH_ICODE_I18N__
+    const requestedLocale=args&&typeof args==='object'&&typeof args.locale==='string'?args.locale:null
+    if(requestedLocale)i18n?.setActive(requestedLocale)
+    const locale=requestedLocale||i18n?.native
     this.ensure()
     const id = randomUUID()
     this.streams.set(id, sinks)
-    this.write({kind:'open', method, args, id})
+    this.write({kind:'open', method, args, id, ...(locale?{locale}:{})})
     return () => {
       if (this.streams.delete(id)) this.write({kind:'close', id})
     }

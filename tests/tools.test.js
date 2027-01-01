@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {join} from 'node:path'
 import test from 'node:test'
-import {DshTools,SAFE_MODE_GUIDANCE} from '../src/tools.js'
+import {DshTools,safeModeGuidance} from '../src/tools.js'
 import {fileScope} from '../src/files.js'
 import {resolveTerminalModules} from '../src/terminal.js'
 
@@ -156,12 +156,12 @@ test('safe mode keeps its explanation/mode/summary after a real catalog read eve
   const reg=registry()
   const warnings=[]
   const tools=new DshTools(reg,{enabled:true,allow:['demo'],safeMode:true},undefined,{warn:m=>warnings.push(String(m))})
-  tools.note(SAFE_MODE_GUIDANCE)
+  tools.note(safeModeGuidance())
   assert.deepEqual(tools.catalog(),[],'safe mode must not expose catalog entries even with explicit allow')
   const status=tools.status()
   assert.equal(status.enabled,false)
   assert.equal(status.mode,'safe-mode')
-  assert.equal(status.problem,SAFE_MODE_GUIDANCE)
+  assert.equal(status.problem,safeModeGuidance())
   assert.match(status.problem,/安全模式已启用/)
   assert.match(status.problem,/DSH_ICODE_SAFE_MODE=1/)
   assert.match(status.problem,/非 config\.tools\.enabled 配置/)

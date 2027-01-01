@@ -1,8 +1,9 @@
 // DSH Web Client plugin. The existing New Session button is the HOC child.
 ;(function bootstrapClient(){
+  let tr=globalThis.__DSH_ICODE_I18N__.t
   const loader=window.__ModuleLoader__
   if(!loader||typeof loader.load!=='function'){
-    const message='DSH 客户端模块加载器不可用或形状不兼容；iCode 界面未注册，DSH 原标签仍可用。'
+    const message=tr('k0085')
     console.warn('[dsh-icode] moduleLoader: '+message)
     window.dshIcode?.reportCapability?.('moduleLoader',message)
     return
@@ -67,7 +68,7 @@
         missing.push(name)
         ui[name]=fallbacks[name]||fallbackIcon
       }
-      if(loadError||missing.length) report('ui.primitives',(loadError?'加载失败：'+loadError+'；':'')+'缺失导出 '+missing.length+'/'+names.length+'（'+(missing.slice(0,8).join(', ')||'无')+'），已使用内置控件/备用图标')
+      if(loadError||missing.length) report('ui.primitives',(loadError?tr('k0086')+loadError+tr('k0087'):'')+tr('k0088')+missing.length+'/'+names.length+tr('k0089')+(missing.slice(0,8).join(', ')||tr('k0090'))+tr('k0091'))
       return ui
     }
     const pageIcons={
@@ -77,8 +78,8 @@
       fold:ui.IconGaugeOutlineRegular,runtime:ui.IconSettingsOutlineRegular,
     }
     const sideGuide={
-      btw:{order:40,description:()=>'单独提问，不打断主对话',icon:ui.IconQuestionOutlineMedium},
-      diff:{order:50,description:()=>'按轮次查看文件差异',icon:ui.IconFilesDiffOutlineMedium},
+      btw:{order:40,description:()=>tr('k0092'),icon:ui.IconQuestionOutlineMedium},
+      diff:{order:50,description:()=>tr('k0093'),icon:ui.IconFilesDiffOutlineMedium},
     }
 
     // General settings belong to DSH. The iCode transport has its own event
@@ -179,7 +180,7 @@
         setTools(null)
         setHooks(0)
         setSandbox(null)
-        setStatus(api.running.has(sessionId)?'运行中':'')
+        setStatus(api.running.has(sessionId)?tr('k0094'):'')
         if(!sessionId)return
         const read=async()=>{
           if(document.hidden||window.frameElement?.hidden)return
@@ -220,21 +221,21 @@
           if (api.current===sessionId) api.current=undefined
         }
       }, [sessionId])
-      const shield=sandbox?.active?'文件沙箱已启用':sandbox?.warning?'文件沙箱未完全生效':'文件沙箱未启用'
+      const shield=sandbox?.active?tr('k0095'):sandbox?.warning?tr('k0096'):tr('k0097')
       return h('div',{className:'di-row di-state'},
         branch&&h('span',{className:'di-branch',title:'Git · '+branch},h(ui.IconGitBranchOutlineRegular,{size:14}),branch),
         sandbox&&h('button',{type:'button',className:'di-shield',title:shield,'aria-label':shield,
           'data-state':sandbox.active?'active':sandbox.warning?'warning':'off',
           onClick:()=>api.panel.open('sandbox',{sessionId})},
           h(ui.IconShieldOutlineRegular,{size:16}),
-          sandbox.warning&&h('span',{},'沙箱受限')),
-        hooks>0&&h('button',{type:'button',className:'di-hook-live',title:'打开钩子记录',
-          onClick:()=>api.panel.open('hookLog',{sessionId})},'钩子 '+hooks),
+          sandbox.warning&&h('span',{},tr('k0098'))),
+        hooks>0&&h('button',{type:'button',className:'di-hook-live',title:tr('k0099'),
+          onClick:()=>api.panel.open('hookLog',{sessionId})},tr('k0100')+hooks),
         h('button',{type:'button',className:'di-status','data-runtime':!pending&&!waiting&&!status?'':undefined,
-        title:pending?'待处理请求':waiting?'工作流等待处理':status?'iCode 运行状态':'查看当前工具、技能和记忆',
+        title:pending?tr('k0101'):waiting?tr('k0102'):status?tr('k0103'):tr('k0104'),
         onClick:()=>pending?api.panel.open('requests',{sessionId}):
           waiting?api.panel.open('workflow',{sessionId,key:waiting.key}):api.panel.open(status?'tasks':'runtime',{sessionId})},
-        pending?'待处理 · '+pending:waiting?'工作流等待处理':status || (tools==null?'运行环境':tools+' 个原生工具')))
+        pending?tr('k0105')+pending:waiting?tr('k0102'):status || (tools==null?tr('k0106'):tools+tr('k0107'))))
     }
     function PanelButton({page,label,icon,wide,addon}){
       const active=usePage()===page
@@ -253,10 +254,10 @@
         update()
         return ()=>window.removeEventListener('icode:workflow',update)
       },[])
-      return h('nav',{className:'di-side-nav','aria-label':'iCode 面板'},
-        h(PanelButton,{page:'workflow',label:'工作流',wide,addon:count?h('span',{},count+' 运行中'):null,
+      return h('nav',{className:'di-side-nav','aria-label':tr('k0108')},
+        h(PanelButton,{page:'workflow',label:tr('k0109'),wide,addon:count?h('span',{},count+tr('k0110')):null,
           icon:ui.IconHubOutlineRegular}),
-        h(PanelButton,{page:'plugins',label:'iCode 插件',wide,icon:ui.IconPluginPinwheelOutlineRegular}))
+        h(PanelButton,{page:'plugins',label:tr('k0111'),wide,icon:ui.IconPluginPinwheelOutlineRegular}))
     }
     function Buddy(){
       const {createPortal}=require('react-dom')
@@ -288,9 +289,9 @@
         return ()=>{version++;clearTimeout(timer);events.abort()}
       },[])
       const active=!!buddy?.name
-      const title=active?buddy.name+' · Lv. '+buddy.level+(buddy.muted?' · 已静音':'')+' · 打开伙伴':'孵化伙伴 · /buddy'
-      const button=h('button',{type:'button',ref:pet,className:'di-pet'+(active?' di-buddy':''),title:title+' · 按住拖动',
-          'aria-label':active?title:'伙伴','aria-haspopup':'dialog',
+      const title=active?buddy.name+' · Lv. '+buddy.level+(buddy.muted?tr('k0112'):'')+tr('k0113'):tr('k0114')
+      const button=h('button',{type:'button',ref:pet,className:'di-pet'+(active?' di-buddy':''),title:title+tr('k0115'),
+          'aria-label':active?title:tr('k0084'),'aria-haspopup':'dialog',
           onClick:()=>api.panel.open('buddy')},
         active&&buddy.icon?h('img',{src:buddy.icon,alt:'',draggable:false,className:'di-portrait'}):
           h(Icon,{path:'M5 9 4 3l5 3a10 10 0 0 1 6 0l5-3-1 6a9 9 0 1 1-14 0Zm4 2v1m6-1v1m-4 3h2'}))
@@ -315,20 +316,20 @@
         else void api.panel.open(id)
       }
       const items=[
-        {id:'settings',label:'iCode 设置',icon:h(ui.IconSettingsOutlineRegular,{size:14}),
+        {id:'settings',label:tr('k0116'),icon:h(ui.IconSettingsOutlineRegular,{size:14}),
           shortcut:{keys:['Ctrl','Alt',','],aria:'Control+Alt+,'}},
-        {id:'tools',label:'DSH 工具',icon:h(ui.IconCordisPluginOutlineRegular,{size:14})},
+        {id:'tools',label:tr('k0117'),icon:h(ui.IconCordisPluginOutlineRegular,{size:14})},
         {type:'separator',id:'inspect'},
-        {id:'hookLog',label:'钩子记录',icon:h(ui.IconLinkOutlineRegular,{size:14})},
-        {id:'debug',label:'调试事件',icon:h(ui.IconInspectOutlineRegular,{size:14})},
-        {id:'diagnostics',label:'日志',icon:h(ui.IconTerminalOutlineRegular,{size:14}),shortcut:{keys:['F6']}},
-        {id:'guide',label:'指南',icon:h(ui.IconBrowseOutlineRegular,{size:14}),shortcut:{keys:['F8']}},
+        {id:'hookLog',label:tr('k0118'),icon:h(ui.IconLinkOutlineRegular,{size:14})},
+        {id:'debug',label:tr('k0119'),icon:h(ui.IconInspectOutlineRegular,{size:14})},
+        {id:'diagnostics',label:tr('k0120'),icon:h(ui.IconTerminalOutlineRegular,{size:14}),shortcut:{keys:['F6']}},
+        {id:'guide',label:tr('k0121'),icon:h(ui.IconBrowseOutlineRegular,{size:14}),shortcut:{keys:['F8']}},
       ]
       return h('div',{className:'di-footer'+(wide?'':' di-narrow')},
         h(ui.Menu,{open,side:'top',portal:true,autoFocus:true,className:'di-more-anchor',listClassName:'di-more-list',
-          anchor:h('button',{ref:trigger,type:'button',className:'di-side-button di-more',title:'更多',
-            'aria-label':'更多','aria-haspopup':'menu','aria-expanded':open,onClick:()=>setOpen(v=>!v)},
-            h(ui.IconEllipsisOutlineMedium,{size:14}),wide&&'更多'),
+          anchor:h('button',{ref:trigger,type:'button',className:'di-side-button di-more',title:tr('k0122'),
+            'aria-label':tr('k0122'),'aria-haspopup':'menu','aria-expanded':open,onClick:()=>setOpen(v=>!v)},
+            h(ui.IconEllipsisOutlineMedium,{size:14}),wide&&tr('k0122')),
           items,onClose:()=>setOpen(false),onSelect:select}))
     }
     function Tabs({wide, children}){
@@ -336,7 +337,7 @@
       const choices = [['dsh', 'DSH'], ['icode', 'iCode']]
       const selected = isIcode ? 'icode' : 'dsh'
       return h('div', {className:'di-stack' + (wide ? '' : ' di-narrow')},
-        h('div', {role:'group','aria-label':'Agent 后端切换',className:'di-tabs'},
+        h('div', {role:'group','aria-label':tr('k0123'),className:'di-tabs'},
           ...choices.map(([id,label])=>h('button',{
             key:id,type:'button','data-backend':id,'aria-pressed':selected===id,
             title:id==='dsh'?'DeepSeek Harness':'iCode',
@@ -348,13 +349,13 @@
       const manage=(page,label,key,icon)=>h('button',{type:'button',className:'di-model-action',role:'menuitem',
         onClick:()=>{dismiss();void api.panel.open(page,{sessionId})}},h(icon,{size:16}),label,h('kbd',null,key))
       return h('div',{className:'di-model-actions'},
-        manage('models','管理模型','F4',ui.IconSlidersTwoOutlineRegular),
-        manage('agents','编辑 Agent 预设','F2',ui.IconAgentPresetOutlineRegular))
+        manage('models',tr('k0124'),'F4',ui.IconSlidersTwoOutlineRegular),
+        manage('agents',tr('k0125'),'F2',ui.IconAgentPresetOutlineRegular))
     }
     function UndoTurn({sessionId,messageId}){
       if(!messageId)return null
-      return h(ui.Tooltip,{label:'撤回本轮及之后的对话',side:'bottom'},
-        h('button',{type:'button',className:'di-revert','aria-label':'撤回本轮及之后',
+      return h(ui.Tooltip,{label:tr('k0126'),side:'bottom'},
+        h('button',{type:'button',className:'di-revert','aria-label':tr('k0127'),
           onClick:()=>api.panel.open('rollback',{sessionId,messageId})},
           h(Icon,{path:'M4 10h10a6 6 0 0 1 0 12h-4M9 5l-5 5 5 5'})))
     }
@@ -379,7 +380,7 @@
         setAllowDraft(allow.join('\n'))
         setDenyDraft(deny.join('\n'))
       },[revision])
-      if(props?.view==='summary')return h('span',null,'配置 DSH 工具桥的 enabled / allow / deny（仅影响 iCode 标签）')
+      if(props?.view==='summary')return h('span',null,tr('k0128'))
       const writable=state?.writable!==false&&!!form
       const parseList=text=>text.split(/[\n,]/).map(item=>item.trim())
       const save=async()=>{
@@ -394,78 +395,124 @@
           if(denyDraft.trim()==='')ops.push({op:'unset',path:['tools','deny']})
           else ops.push({op:'set',path:['tools','deny'],value:parseList(denyDraft)})
         }
-        if(!ops.length){setMessage('没有需要保存的更改。');return}
+        if(!ops.length){setMessage(tr('k0129'));return}
         setSaving(true);setMessage('')
         try{
           const ok=await form.mutate(ops,state?.revision)
-          if(ok)setMessage('已保存到 DSH profile patch；下一次模型请求生效。')
+          if(ok)setMessage(tr('k0130'))
           else{
             setEnabled(currentEnabled);setAllowDraft(allow.join('\n'));setDenyDraft(deny.join('\n'))
-            setMessage('保存失败：配置不合法（工具名必须非空、不重复）或已被其他窗口修改；已恢复上次生效值。')
+            setMessage(tr('k0131'))
           }
-        }catch(error){setEnabled(currentEnabled);setAllowDraft(allow.join('\n'));setDenyDraft(deny.join('\n'));setMessage('保存失败：'+(error?.message||error))}
+        }catch(error){setEnabled(currentEnabled);setAllowDraft(allow.join('\n'));setDenyDraft(deny.join('\n'));setMessage(tr('k0132')+(error?.message||error))}
         finally{setSaving(false)}
       }
-      const currentAllow=allow.length?allow.join(', '):'未配置（默认关闭，不授权任何工具）'
-      const currentDeny=deny.length?deny.join(', '):'（空）'
+      const currentAllow=allow.length?allow.join(', '):tr('k0133')
+      const currentDeny=deny.length?deny.join(', '):tr('k0134')
       return h('div',{'data-dsh-tools-config':'',className:'di-dsh-tools-config',
         style:{display:'grid',gap:'10px',maxWidth:'620px',padding:'10px 0',fontSize:'13px',lineHeight:'1.5'}},
-        h('p',{style:{margin:0}},'配置保存在 DSH profile patch 的 dsh-icode 行；仅影响 iCode 标签的 DSH 工具共享，不改变 DSH 原标签。'),
+        h('p',{style:{margin:0}},tr('k0135')),
         h('label',{style:{display:'flex',gap:'8px',alignItems:'center'}},
           h('input',{type:'checkbox','data-config-enabled':'',checked:enabled,disabled:!writable||saving,onChange:e=>setEnabled(!!e.target.checked)}),
-          '启用 DSH 工具桥（关闭后不会向 iCode 模型提供任何 DSH 工具）'),
-        h('label',{style:{display:'grid',gap:'4px'}},'显式 allow 工具名（每行或逗号分隔；留空保存会清除 allow，回到默认关闭）',
+          tr('k0136')),
+        h('label',{style:{display:'grid',gap:'4px'}},tr('k0137'),
           h('textarea',{'data-config-allow':'',rows:3,value:allowDraft,disabled:!writable||saving,spellCheck:false,
             onChange:e=>setAllowDraft(e.target.value),style:{width:'100%',fontFamily:'monospace'}})),
-        h('label',{style:{display:'grid',gap:'4px'}},'显式 deny 工具名（deny 始终优先于 allow；留空保存会清除 deny）',
+        h('label',{style:{display:'grid',gap:'4px'}},tr('k0138'),
           h('textarea',{'data-config-deny':'',rows:2,value:denyDraft,disabled:!writable||saving,spellCheck:false,
             onChange:e=>setDenyDraft(e.target.value),style:{width:'100%',fontFamily:'monospace'}})),
         h('div',{style:{display:'flex',gap:'10px',alignItems:'center'}},
-          h('button',{type:'button','data-config-save':'',disabled:!writable||saving,onClick:save},saving?'保存中…':'保存'),
+          h('button',{type:'button','data-config-save':'',disabled:!writable||saving,onClick:save},saving?tr('k0139'):tr('k0140')),
           h('span',{'data-config-message':'','aria-live':'polite'},message)),
         h('p',{'data-config-current':'',style:{margin:0,opacity:.82}},
-          '当前生效来源 · dsh-icode config.tools · enabled '+String(currentEnabled)+' · allow '+currentAllow+' · deny '+currentDeny))
+          tr('k0141')+String(currentEnabled)+' · allow '+currentAllow+' · deny '+currentDeny))
     }
     return {
-      inject: ['slots','remote'],
-      apply(ctx) {
-        // Optional/internal DSH services can be missing or changed shape.
-        // Guard each use: one incompatible optional feature degrades with a
-        // diagnostic instead of aborting activation or the DSH original tabs.
-        const remote=ctx.remote
+      inject: ['slots','remote','locale'],
+  apply(ctx) {
+  // Optional/internal DSH services can be missing or changed shape.
+  // Guard each use: one incompatible optional feature degrades with a
+  // diagnostic instead of aborting activation or the DSH original tabs.
+  // Official DSH locale registration: dictionaries are owned here, translated
+  // through the service-bound t() and automatically follow DSH's active locale
+  // and fallback chain (other shipped locales fall back to English).
+  const i18n=globalThis.__DSH_ICODE_I18N__
+  const locale=ctx.locale??(typeof ctx.get==='function'?ctx.get('locale'):undefined)
+  if(i18n&&locale&&typeof locale.register==='function'&&typeof locale.bind==='function'&&typeof locale.getSnapshot==='function'){
+    try{
+      ctx.effect(()=>locale.register('dsh-icode',{zh:i18n.ZH,en:i18n.EN}),'dsh-icode: locale dictionaries')
+      const officialT=locale.bind('dsh-icode')
+      let localeTimer
+      const syncLocale=snapshot=>{
+        const active=snapshot?.active||locale.getSnapshot()?.active||'en'
+        i18n.bindOfficial(officialT,active)
+        tr=isIcode?i18n.t:officialT
+        api.t=i18n.t
+        api.i18n=i18n
+        if(isIcode){
+          // Plain injected pages build module-scope label tables. Rebuild the
+          // isolated iCode document only when the OFFICIAL active locale stays
+          // mismatched with the dictionary it was built with. Debounce lets the
+          // Host-stored preference win over a provisional browser guess without
+          // an en/zh reload loop. The outer DSH React shell rerenders through
+          // official slots and is never reloaded or rewritten here.
+          if(typeof clearTimeout==='function')clearTimeout(localeTimer)
+          if(typeof setTimeout!=='function')return
+          localeTimer=setTimeout(()=>{
+            if(i18n.bound&&i18n.active!==i18n.rendered){
+              i18n.rememberLocale(i18n.active)
+              try{window.location.reload()}catch{}
+            }
+          },1600)
+        }
+      }
+      ctx.effect(()=>{
+        const off=locale.subscribe(()=>syncLocale(locale.getSnapshot()))
+        const eventOff=typeof ctx.on==='function'?ctx.on('locale/change',syncLocale):()=>{}
+        return ()=>{if(typeof clearTimeout==='function')clearTimeout(localeTimer);try{off?.()}catch{};try{eventOff?.()}catch{}}
+      },'dsh-icode: follow DSH locale')
+      syncLocale(locale.getSnapshot())
+    }catch(error){
+      console.warn('[dsh-icode] locale: '+(error?.message||error))
+      api.reportCapability?.('locale',(error?.message||error))
+    }
+  }else{
+    api.reportCapability?.('locale',tr('k1741'))
+  }
+  const remote=ctx.remote
         const remoteReady=typeof remote?.$on==='function'
         const onRemote=(event,handler)=>{
           if(!remoteReady) return ()=>{}
           try{return remote.$on(event,handler)}catch(error){
-            report('remote.event','DSH 远程事件订阅失败：'+(error?.message||error)+'；相关实时更新已关闭')
+            report('remote.event',tr('k0142')+(error?.message||error)+tr('k0143'))
             return ()=>{}
           }
         }
-        if(!remoteReady) report('remote','DSH 远程事件接口不可用/形状不兼容；iCode 运行状态、通知与实时刷新关注已关闭，其余功能与 DSH 原标签可用')
+        if(!remoteReady) report('remote',tr('k0144'))
         if(typeof ctx.get==='function'){
-          const labels={shortcuts:'Desktop/iframe 快捷键转发',configForms:'主题/语言/用量偏好同步',sessionPanelActivities:'会话面板待办活动',
-            contextMenus:'会话右键菜单',sidebarRightTabs:'右栏标签类型',sidebarRight:'右侧栏控制器',commandUi:'斜杠命令装饰',
-            'remote:workspaceFiles':'工作区文件面板','remote.workspaceFiles':'工作区文件面板',sessions:'会话服务',uiWorkspace:'工作区 UI',layout:'布局服务'}
-          for(const name of Object.keys(labels)) if(!ctx.get(name)) report('client.'+name,'可选 DSH Client 能力缺失；'+labels[name]+'已关闭，其余功能与 DSH 原标签可用')
+          const labels={shortcuts:tr('k0145'),configForms:tr('k0146'),sessionPanelActivities:tr('k0147'),
+            contextMenus:tr('k0148'),sidebarRightTabs:tr('k0149'),sidebarRight:tr('k0150'),commandUi:tr('k0151'),
+            'remote:workspaceFiles':tr('k0152'),'remote.workspaceFiles':tr('k0152'),sessions:tr('k0153'),uiWorkspace:tr('k0154'),layout:tr('k0155')}
+          for(const name of Object.keys(labels)) if(!ctx.get(name)) report('client.'+name,tr('k0156')+labels[name]+tr('k0157'))
         }
         // Every slot family gets its own visible degradation diagnostic when
         // missing/renamed. A callback that arrives later retracts that family's
         // diagnostic, so a healthy DSH 0.4.0-rc.2 baseline has no slot warnings.
         const slotLabels={
-          'conversation.chat.user-actions':'消息逐轮撤回按钮',
-          'conversation.input.overlay':'输入框旁浮动伙伴',
-          'conversation.session.panel.activity.icon':'会话面板待办活动图标',
-          'conversation.input.placeholder':'输入框 iCode 占位提示',
-          'conversation.input.model.options':'模型菜单的“管理模型/编辑 Agent 预设”入口',
-          'contextMenu.icon':'会话右键菜单图标',
-          'sidebar.right.pane.tab':'右栏 iCode 侧标签内容（顺便问/文件变更）',
-          'sidebar.right.pane.tab.title':'右栏 iCode 侧标签标题',
-          'main':'iCode 主面板宿主（工作流/插件/设置等页面）',
-          'sidebar.footer.action':'左下角“更多”菜单',
-          'conversation.session.header.actions':'会话头活动/沙箱/钩子状态按钮',
-          'conversation.trajectory.images':'DSH 轨迹标签说明增强',
-          'conversation.view':'会话顶部 iCode 视图标签（执行轨迹/运行状态）',
-          'sidebar.session.action':'DSH/iCode 后端切换入口',
+          'conversation.chat.user-actions':tr('k0158'),
+          'conversation.input.overlay':tr('k0159'),
+          'conversation.session.panel.activity.icon':tr('k0160'),
+          'conversation.input.placeholder':tr('k0161'),
+          'conversation.input.model.options':tr('k0162'),
+          'contextMenu.icon':tr('k0163'),
+          'sidebar.right.pane.tab':tr('k0164'),
+          'sidebar.right.pane.tab.title':tr('k0165'),
+          'main':tr('k0166'),
+          'sidebar.footer.action':tr('k0167'),
+          'conversation.session.header.actions':tr('k0168'),
+          'conversation.trajectory.images':tr('k0169'),
+          'conversation.view':tr('k0170'),
+          'sidebar.session.action':tr('k0171'),
         }
         const slotWarned=new Set()
         const slotsInject=typeof ctx.slots?.inject==='function'?ctx.slots.inject.bind(ctx.slots):null
@@ -477,7 +524,7 @@
         const injectSlot=(name,callback)=>{
           const feature='slot.'+name,label=slotLabels[name]||name
           if(!slotsInject){
-            if(!slotWarned.has(feature)){slotWarned.add(feature);report(feature,'DSH slot "'+name+'"（'+label+'）不可用：slots.inject 缺失；该功能已降级，其他 iCode 功能与 DSH 原标签可用')}
+            if(!slotWarned.has(feature)){slotWarned.add(feature);report(feature,'DSH slot "'+name+tr('k0172')+label+tr('k0173'))}
             return ()=>{}
           }
           let active=false,disposed=false,pending=null,dispose
@@ -495,7 +542,7 @@
               return callback()
             })
           }catch(error){
-            report(feature,'DSH slot "'+name+'"（'+label+'）注册失败：'+(error?.message||error)+'；该功能已降级，其他 iCode 功能与 DSH 原标签可用')
+            report(feature,'DSH slot "'+name+tr('k0172')+label+tr('k0174')+(error?.message||error)+tr('k0175'))
             return ()=>{}
           }
           if(!active){
@@ -503,7 +550,7 @@
               pending=null
               if(active||disposed||slotWarned.has(feature))return
               slotWarned.add(feature)
-              report(feature,'DSH slot "'+name+'"（'+label+'）缺失或已改名；对应 iCode 功能已降级，其他功能与 DSH 原标签可用')
+              report(feature,'DSH slot "'+name+tr('k0172')+label+tr('k0176'))
             }
             pending=typeof setTimeout==='function'?setTimeout(settle,slotSettleMs):Promise.resolve().then(settle)
           }
@@ -514,7 +561,7 @@
           }
         }
         const safeMode=window.__DSH_ICODE_SAFE_MODE__===true
-        if(safeMode) report('safeMode','安全模式已启用：DSH 工具共享、面板终端与 Desktop 快捷键转发已关闭；iCode 原生对话、双后端切换与 DSH 原标签仍可用')
+        if(safeMode) report('safeMode',tr('k0177'))
         if (api.bindShortcuts && !safeMode) ctx.inject(['shortcuts'],scope=>scope.effect(
           ()=>api.bindShortcuts(scope.shortcuts),'dsh-icode: route Desktop shortcuts'))
         if(!isIcode) injectSlot('plugins.row.config',()=>ctx.slots.register({
@@ -523,7 +570,7 @@
         ctx.inject(['configForms'],scope=>{
           const forms=scope.configForms
           if(typeof forms?.describe!=='function'||typeof forms?.get!=='function'||!forms?.developerTools?.enabled){
-            report('configForms','DSH 配置表单接口形状不兼容，主题/语言/用量显示同步已关闭；请在 DSH 标签调整外观')
+            report('configForms',tr('k0178'))
             return
           }
           scope.effect(()=>followDisplay(forms),'dsh-icode: follow DSH display preferences')
@@ -533,7 +580,7 @@
           if (running) active.add(id)
           else active.delete(id)
           window.dshIcode.activity(active.size > 0)
-          if (isIcode) api.panel.status(id, running?'运行中':'')
+          if (isIcode) api.panel.status(id, running?tr('k0094'):'')
         }
         onRemote('api-session/status', status)
         onRemote('api-session/added', s => status(s.sessionId,s.running))
@@ -547,7 +594,7 @@
           try{
             api.panel.installAside?.(require('react'),require('react-dom/client'),ui)
             api.panel.installTraceMenus?.(require('react'),require('react-dom/client'),ui)
-          }catch(error){report('panel.install','附加上下文/轨迹菜单安装失败：'+(error?.message||error))}
+          }catch(error){report('panel.install',tr('k0179')+(error?.message||error))}
           api.running=active
           api.flows=new Map()
           api.pending=new Map()
@@ -580,14 +627,14 @@
           ctx.inject(['sessionPanelActivities'],scope=>{
             const activities=scope.sessionPanelActivities
             if(typeof activities?.register!=='function'){
-              report('sessionPanelActivities','DSH 会话待办活动接口不可用/形状不兼容；待办活动已关闭，其余功能与 DSH 原标签可用')
+              report('sessionPanelActivities',tr('k0180'))
               return
             }
             try{
               scope.effect(()=>activities.register({
-                id:'icode-todos',order:250,title:()=>'待办',observe:api.sidebar.observe,
+                id:'icode-todos',order:250,title:()=>tr('k0181'),observe:api.sidebar.observe,
               }),'dsh-icode: session todos')
-            }catch(error){report('sessionPanelActivities','DSH 待办活动注册失败：'+(error?.message||error)+'；待办面板保持可用')}
+            }catch(error){report('sessionPanelActivities',tr('k0182')+(error?.message||error)+tr('k0183'))}
           })
           injectSlot('conversation.session.panel.activity.icon',()=>ctx.slots.register({
             name:'conversation.session.panel.activity.icon',key:'icode-todos',
@@ -596,8 +643,8 @@
             name:'conversation.input.placeholder',id:'dsh-icode-input',order:90,
             select:({sessionId})=>sessionId||null,
           },()=>h('span',{className:'di-placeholder'},
-            '输入消息，/ 命令，@ 引用，# 智能体，$ 模型，! 终端',
-            h('span',null,'　Ctrl+O 编辑草稿'))))
+            tr('k0184'),
+            h('span',null,tr('k0185')))))
           injectSlot('conversation.input.model.options',()=>ctx.slots.register({
             name:'conversation.input.model.options',id:'dsh-icode-profiles',order:60,
           },ModelActions))
@@ -609,7 +656,7 @@
           ctx.inject(['contextMenus'],scope=>{
             const menus=scope.contextMenus
             if(typeof menus?.register!=='function'){
-              report('contextMenus','DSH 会话右键菜单接口不可用/形状不兼容；iCode 右键菜单已关闭，斜杠命令与面板入口保持可用')
+              report('contextMenus',tr('k0186'))
               return
             }
             const actions=(target,entries)=>{
@@ -620,16 +667,16 @@
                     id,label,icon:{key:'dsh-icode.'+id},separatorBefore:index===0,run:()=>api.panel.open(id,{sessionId}),
                   })):[],
                 }),'dsh-icode: '+target+' actions')
-              }catch(error){report('contextMenus.'+target,'DSH 右键菜单注册失败：'+(error?.message||error)+'；对应入口已降级为斜杠命令/面板')}
+              }catch(error){report('contextMenus.'+target,tr('k0187')+(error?.message||error)+tr('k0188'))}
             }
-            actions('session',()=>[['rename','会话信息'],['access','终端交接']])
-            actions('sessionHeader',()=>[['sessions','iCode 会话记录'],...api.panel.missingReports()])
+            actions('session',()=>[['rename',tr('k0189')],['access',tr('k0190')]])
+            actions('sessionHeader',()=>[['sessions',tr('k0191')],...api.panel.missingReports()])
           })
           ctx.effect(api.panel.linkStats,'dsh-icode: expand native composer statistics')
           ctx.inject(['sidebarRightTabs','sidebarRight'],scope=>{
             const rightTabs=scope.sidebarRightTabs
             if(typeof rightTabs?.register!=='function'){
-              report('sidebarRightTabs','DSH 右栏标签接口不可用/形状不兼容；右栏「顺便问/文件变更」标签与引导入口已关闭，聊天、斜杠命令与其余面板保持可用')
+              report('sidebarRightTabs',tr('k0192'))
               return
             }
             for(const [page,entry] of Object.entries(sideGuide)){
@@ -639,7 +686,7 @@
                   id:kind,kind,title,
                   guide:[{id:page,title,...entry}],
                 }),'dsh-icode: '+kind)
-              }catch(error){report('sidebarRightTabs.'+kind,'DSH 右栏标签注册失败：'+(error?.message||error)+'；该侧栏入口已关闭')}
+              }catch(error){report('sidebarRightTabs.'+kind,tr('k0193')+(error?.message||error)+tr('k0194'))}
               injectSlot('sidebar.right.pane.tab',()=>ctx.slots.register({
                 name:'sidebar.right.pane.tab',key:kind,inject:()=>({page,controller}),
               },SideView))
@@ -658,7 +705,7 @@
             scope.effect(()=>{
               const workspace=scope.uiWorkspace,original=workspace?.forkSession
               if(typeof original!=='function'||!Object.isExtensible(workspace)){
-                report('uiWorkspace.forkSession','DSH 会话 fork 接口不可用或对象被冻结；原生 fork 保持可用，但 iCode 目的地选择已关闭')
+                report('uiWorkspace.forkSession',tr('k0195'))
                 return ()=>{}
               }
               const fork=async(...args)=>{
@@ -667,7 +714,7 @@
                 return api.selected()?api.panel.chooseFork(id,before):id
               }
               try{workspace.forkSession=fork}catch(error){
-                report('uiWorkspace.forkSession','无法包装 fork 接口：'+(error?.message||error)+'；原生 fork 保持可用')
+                report('uiWorkspace.forkSession',tr('k0196')+(error?.message||error)+tr('k0197'))
                 return ()=>{}
               }
               return ()=>{if(workspace.forkSession===fork)workspace.forkSession=original}
@@ -675,7 +722,7 @@
             scope.effect(()=>{
               const info=scope.layout?.panelInfo
               if(typeof info?.subscribe!=='function'||typeof info?.getSnapshot!=='function'){
-                report('layout.panelInfo','DSH 面板状态接口不可用；iCode 面板切回对话时的自动收起已关闭')
+                report('layout.panelInfo',tr('k0198'))
                 return ()=>{}
               }
               return info.subscribe(()=>{if(info.getSnapshot().activePanelId!==api.panel.key)api.panel.leftMain()})
@@ -683,7 +730,7 @@
             scope.effect(()=>{
               const selection=scope.uiWorkspace?.selection
               if(typeof selection?.subscribe!=='function'){
-                report('uiWorkspace.selection','DSH 会话选择观察接口不可用；窄屏侧栏随会话切换自动关闭已停用')
+                report('uiWorkspace.selection',tr('k0199'))
                 return ()=>{}
               }
               return selection.subscribe(api.panel.selectionChanged)
@@ -695,7 +742,7 @@
               // Reset only this session's projection cursors and let DSH open
               // a fresh subscription. The composer and its draft stay alive.
               if(typeof scope.sessions?.retainAgentScope!=='function'||typeof scope.sessions?.binding!=='function'){
-                report('sessions.projection','DSH 会话投影内部接口不可用；历史重置后的实时投影刷新已关闭，刷新页面可恢复')
+                report('sessions.projection',tr('k0200'))
                 return
               }
               let ref
@@ -703,12 +750,12 @@
                 ref=scope.sessions.retainAgentScope(id)
                 const {session}=scope.sessions.binding(id)
                 if(typeof session?.projections?.clear!=='function'||typeof session?.resync!=='function'){
-                  report('sessions.projection','DSH 会话投影形状变化；历史重置后的实时投影刷新已跳过，原生会话未受影响')
+                  report('sessions.projection',tr('k0201'))
                   return
                 }
                 session.projections.clear()
                 session.resync().catch(api.panel.error)
-              }catch(error){report('sessions.projection','历史重置投影刷新失败：'+(error?.message||error))}
+              }catch(error){report('sessions.projection',tr('k0202')+(error?.message||error))}
               finally{ref?.release?.()}
             })
             api.panel.bind({
@@ -719,20 +766,20 @@
                 if(typeof scope.sessions?.refresh==='function'){
                   try{await scope.sessions.refresh()}catch(error){
                     refreshed=false
-                    report('sessions.refresh','DSH 会话列表刷新失败：'+(error?.message||error)+'；仍尝试打开所选会话')
+                    report('sessions.refresh',tr('k0203')+(error?.message||error)+tr('k0204'))
                   }
                 }else{
                   refreshed=false
-                  report('sessions.refresh','DSH 会话列表刷新接口不可用/形状不兼容；跳过刷新，仍尝试打开所选会话')
+                  report('sessions.refresh',tr('k0205'))
                 }
                 if(typeof scope.uiWorkspace?.openSession==='function'){
                   try{scope.uiWorkspace.openSession(id)}catch(error){
-                    report('uiWorkspace.openSession','DSH 打开会话失败：'+(error?.message||error)+'；请从 DSH 原生会话列表打开')
+                    report('uiWorkspace.openSession',tr('k0206')+(error?.message||error)+tr('k0207'))
                     return {opened:false,refreshed,id}
                   }
                   return {opened:true,refreshed,id}
                 }
-                report('uiWorkspace.openSession','DSH 打开会话接口不可用/形状不兼容；已保留 DSH 原生会话列表入口')
+                report('uiWorkspace.openSession',tr('k0208'))
                 return {opened:false,refreshed,id}
               },
               service:key=>scope.get(key),
@@ -744,7 +791,7 @@
           ctx.inject(['commandUi'], scope=>{
             const commandUi=scope.commandUi
             if(typeof commandUi?.decorate!=='function'){
-              report('commandUi','DSH 斜杠命令装饰接口不可用/形状不兼容；未带参数的可选命令入口已关闭，带参数直接输入、面板与 /man 仍可用')
+              report('commandUi',tr('k0209'))
               return
             }
             const optional=['resume','btw','rename','sessions','theme','language','workspace','chdir',
@@ -758,7 +805,7 @@
                     void api.panel.run('/'+name,sessionId).catch(api.panel.error)
                   }},
                 }),'dsh-icode: /'+name)
-              }catch(error){report('commandUi.'+name,'DSH 命令装饰注册失败：'+(error?.message||error)+'；该命令仍可带参数直接输入或经面板执行')}
+              }catch(error){report('commandUi.'+name,tr('k0210')+(error?.message||error)+tr('k0211'))}
             }
           })
           ctx.on('command/executed', (sessionId,name,result)=>{
@@ -774,8 +821,8 @@
             // Optional internal enhancement: when entries or the header store
             // shape is unavailable, register the activity without the shared store.
             let header
-            try{header=typeof ctx.slots.entriesOfSlot==='function'?ctx.slots.entriesOfSlot('conversation.session.header')?.[0]:undefined}catch(error){report('slots.entriesOfSlot','读取会话头内部条目失败：'+(error?.message||error))}
-            if(!header?.store||typeof header?.inject!=='function') report('slots.entriesOfSlot','DSH 会话头条目接口不可用/形状变化；活动标签已降级为独立只读渲染')
+            try{header=typeof ctx.slots.entriesOfSlot==='function'?ctx.slots.entriesOfSlot('conversation.session.header')?.[0]:undefined}catch(error){report('slots.entriesOfSlot',tr('k0212')+(error?.message||error))}
+            if(!header?.store||typeof header?.inject!=='function') report('slots.entriesOfSlot',tr('k0213'))
             return ctx.slots.register({
               name:'conversation.session.header.actions',id:'dsh-icode-activity',order:-9,
               store:header?.store,
@@ -787,13 +834,13 @@
           // keeping its renderer, saved id and deep links to requests intact.
           injectSlot('conversation.trajectory.images',()=>{
             let raw
-            try{raw=typeof ctx.slots.entries==='function'?ctx.slots.entries('conversation.view').find(e=>e.options.id==='trajectory')?.options:undefined}catch(error){report('slots.entries','读取视图内部条目失败：'+(error?.message||error))}
-            if(!raw){report('slots.entries','DSH 视图条目接口不可用；DSH 轨迹标签保持原名');return}
-            if(Object.isFrozen(raw)){report('slots.entries','DSH 视图条目被冻结；DSH 轨迹标签保持原名');return}
+            try{raw=typeof ctx.slots.entries==='function'?ctx.slots.entries('conversation.view').find(e=>e.options.id==='trajectory')?.options:undefined}catch(error){report('slots.entries',tr('k0214')+(error?.message||error))}
+            if(!raw){report('slots.entries',tr('k0215'));return}
+            if(Object.isFrozen(raw)){report('slots.entries',tr('k0216'));return}
             const label=raw.label
             const detail=()=>{
               const value=typeof label==='function'?label():label
-              return 'DSH '+(value||'轨迹')
+              return 'DSH '+(value||tr('k0217'))
             }
             raw.label=detail
             return ()=>{if(raw.label===detail)raw.label=label}

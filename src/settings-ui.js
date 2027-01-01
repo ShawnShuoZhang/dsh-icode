@@ -1,34 +1,35 @@
 // iCode preferences use the DSH settings layout. The backend provides the
 // setting definitions and localized labels, including values added by iCode.
 (() => {
+  const tr=globalThis.__DSH_ICODE_I18N__.t
   const api=window.dshIcode
   if(!api?.isIcode)return
   const {pages,e,small,row,stack,code,input,select,control,check,button,primary,empty,
     pick,warn,notify,service,icon}=api.panel
   const tabs=[
-    ['general','通用设置',['app','ui','log','otel','workspace','history'],'settings'],
-    ['models','模型与智能体',['agent','model','llm','context'],'agent-preset'],
-    ['safety','安全',['approval','sandbox','workdir'],'shield'],
-    ['sessions','会话',['storage','session','rollback','mutations','trajectory'],'queue'],
-    ['tools','工具',['tools'],'cordis-plugin'],
-    ['notifications','通知',['notifications'],'mail-unread'],
+    ['general',tr('k1054'),['app','ui','log','otel','workspace','history'],'settings'],
+    ['models',tr('k1055'),['agent','model','llm','context'],'agent-preset'],
+    ['safety',tr('k1056'),['approval','sandbox','workdir'],'shield'],
+    ['sessions',tr('k1057'),['storage','session','rollback','mutations','trajectory'],'queue'],
+    ['tools',tr('k0390'),['tools'],'cordis-plugin'],
+    ['notifications',tr('k1058'),['notifications'],'mail-unread'],
   ]
   const groupNames={
-    ui:'iCode 终端',app:'应用',workspace:'工作区',history:'历史记录',log:'日志',otel:'遥测',
-    model:'模型配置',agent:'智能体',context:'上下文',llm:'模型请求',
-    approval:'审批',workdir:'工作目录',sandbox:'沙箱',session:'会话偏好',trajectory:'执行轨迹',
-    storage:'存储',rollback:'回滚',mutations:'文件变更',tools:'工具偏好',notifications:'通知偏好',
-    'notifications.events':'通知事件','notifications.delivery':'通知方式','tools.web_search':'网络搜索',
-    'tools.web_fetch':'网页读取','tools.web_egress':'网络代理','tools.ask_user':'提问','sandbox.files':'文件访问',
+    ui:tr('k0976'),app:tr('k0975'),workspace:tr('k0624'),history:tr('k1059'),log:tr('k0120'),otel:tr('k1060'),
+    model:tr('k0860'),agent:tr('k1061'),context:tr('k0743'),llm:tr('k1062'),
+    approval:tr('k0631'),workdir:tr('k0862'),sandbox:tr('k0632'),session:tr('k1063'),trajectory:tr('k0630'),
+    storage:tr('k1064'),rollback:tr('k0628'),mutations:tr('k0627'),tools:tr('k1065'),notifications:tr('k1066'),
+    'notifications.events':tr('k1067'),'notifications.delivery':tr('k1068'),'tools.web_search':tr('k0349'),
+    'tools.web_fetch':tr('k1069'),'tools.web_egress':tr('k1070'),'tools.ask_user':tr('k0020'),'sandbox.files':tr('k1071'),
   }
-  const source={DEFAULT:'默认',USER:'用户配置',WORKDIR:'工作目录',ENV:'环境变量',CLI:'启动参数',SESSION:'会话'}
-  const applies={LIVE:'即时生效',RELOAD:'重新加载生效',RESTART:'重启生效'}
-  const labels={'approval.baseline_learning_interval_replies':'审批基线学习间隔（回复数）','model.role.buddy':'伙伴模型'}
-  const choices={system:'跟随系统','zh-Hans':'中文',en:'English',standard:'标准',manual:'手动审批',auto:'自动',
-    bypass:'跳过审批',off:'关闭',on:'开启',local:'本地',remote:'远程',refuse:'拒绝',warn:'警告',
-    guarded:'受限',host:'主机',offline:'离线'}
+  const source={DEFAULT:tr('k0443'),USER:tr('k1072'),WORKDIR:tr('k0862'),ENV:tr('k1073'),CLI:tr('k1074'),SESSION:tr('k1057')}
+  const applies={LIVE:tr('k1075'),RELOAD:tr('k1076'),RESTART:tr('k1077')}
+  const labels={'approval.baseline_learning_interval_replies':tr('k1078'),'model.role.buddy':tr('k1079')}
+  const choices={system:tr('k0966'),'zh-Hans':tr('k0979'),en:'English',standard:tr('k0473'),manual:tr('k0798'),auto:tr('k1080'),
+    bypass:tr('k0357'),off:tr('k0077'),on:tr('k1081'),local:tr('k1082'),remote:tr('k1083'),refuse:tr('k1084'),warn:tr('k1085'),
+    guarded:tr('k1086'),host:tr('k1087'),offline:tr('k1088')}
   const print=value=>JSON.stringify(value,null,2)
-  const ask=text=>{if(!confirm(text))throw new Error('已取消')}
+  const ask=text=>{if(!confirm(text))throw new Error(tr('k0003'))}
   function group(title,nodes){
     return e('section',{class:'di-pref-group'},e('h4',{},title),e('div',{class:'di-pref-list'},nodes))
   }
@@ -36,12 +37,15 @@
     const theme=service('theme'),locale=service('locale')
     if(!theme||!locale)return null
     const snapshot=locale.getSnapshot()
-    const languages=snapshot.available||snapshot.locales||[{id:'zh',label:'中文'},{id:'en',label:'English'}]
-    const language=select(languages.map(o=>[o.id||o,o.label||o.name||o]),snapshot.active,()=>locale.setLocale(language.value))
-    language.setAttribute('aria-label','界面语言')
+    const languages=snapshot.available||snapshot.locales||[{id:'zh',label:tr('k0979')},{id:'en',label:'English'}]
+    const language=select(languages.map(o=>[o.id||o,o.label||o.name||o]),snapshot.active,async()=>{
+      try{await api.panel.applyLanguage(language.value);notify(tr('k0980'))}
+      catch(err){api.panel.error?.(err)}
+    })
+    language.setAttribute('aria-label',tr('k1089'))
     const modes=e('div',{class:'di-appearance'})
     const render=()=>{
-      const items=[['light','浅色','light'],['dark','深色','dark'],['system','跟随系统','followsystem']]
+      const items=[['light',tr('k0967'),'light'],['dark',tr('k0968'),'dark'],['system',tr('k0966'),'followsystem']]
       modes.replaceChildren(...items.map(([id,label,glyph])=>{
         const item=button([icon(glyph),label],async()=>{await theme.setTheme(id);render()})
         item.setAttribute('aria-pressed',String(theme.getTheme().preference===id))
@@ -51,37 +55,37 @@
     render()
     const size=select(Array.from({length:13},(_,i)=>[i+10,i+10+' px']),theme.getTheme().fontSizes?.text||14,
       ()=>theme.setFontSize('text',Number(size.value)))
-    size.setAttribute('aria-label','对话字号')
-    return group('常规',[
-      e('label',{class:'di-pref-row'},'语言',language),
-      e('div',{class:'di-pref-row di-pref-wide'},'外观',modes),
-      e('label',{class:'di-pref-row'},stack('字号大小',small('仅影响会话内容字号')),size),
+    size.setAttribute('aria-label',tr('k1090'))
+    return group(tr('k1091'),[
+      e('label',{class:'di-pref-row'},tr('k0637'),language),
+      e('div',{class:'di-pref-row di-pref-wide'},tr('k1092'),modes),
+      e('label',{class:'di-pref-row'},stack(tr('k1093'),small(tr('k1094'))),size),
     ])
   }
   pages.settings=async({args,show,call,go,filter,actions,onDirty,live,contents,scrollTop=0})=>{
     const data=await call('config/settings')
     if(!live())return
-    const query=input('查找设置项',filter||'','search')
+    const query=input(tr('k1095'),filter||'','search')
     const summary=small(),list=e('div',{class:'di-pref-scroll'})
-    const navigation=e('nav',{'aria-label':'设置分类',class:'di-setting-tabs'})
+    const navigation=e('nav',{'aria-label':tr('k1096'),class:'di-setting-tabs'})
     let tab=tabs.some(t=>t[0]===args)?args:'general'
     const models=api.panel.modelOptions(data.models)
     const defaultName=models.find(([id])=>id===data.defaultModel)?.[1]
     const sessionName=models.find(([id])=>id===data.sessionModel)?.[1]
     const rows=data.fields.map(s=>{
       const label=labels[s.key]||s.label
-      let options=s.choices?.map(k=>[k,k?choices[k]||k:'默认'])
-      if(s.key==='agent.default_profile')options=[['','默认'],...data.agents.map(k=>[k,k])]
+      let options=s.choices?.map(k=>[k,k?choices[k]||k:tr('k0443')])
+      if(s.key==='agent.default_profile')options=[['',tr('k0443')],...data.agents.map(k=>[k,k])]
       const model=/^model\.(profile\.active$|role\.)/.test(s.key)
       if(model){
         const active=s.key==='model.profile.active'
         const fallback=active?defaultName:sessionName
-        options=[['',fallback?(active?'默认 · ':'跟随会话 · ')+fallback:'默认'],...models]
+        options=[['',fallback?(active?tr('k1097'):tr('k1098'))+fallback:tr('k0443')],...models]
       }
-      if(options&&!options.some(([key])=>key===s.value))options.unshift([s.value,s.value||'默认'])
+      if(options&&!options.some(([key])=>key===s.value))options.unshift([s.value,s.value||tr('k0443')])
       const editor=control(label,s.value,{list:options,marker:data.marker,secret:s.private,
         optional:s.kind==='OPTIONAL_INT',number:['FLOAT','INT','OPTIONAL_INT'].includes(s.kind)})
-      const reset=check('移除用户设置')
+      const reset=check(tr('k1099'))
       reset.box.onchange=()=>{editor.element.disabled=reset.box.checked;count()}
       const changed=()=>{
         if(reset.box.checked)return true
@@ -93,26 +97,26 @@
         setting.classList.add('di-pref-model')
         const update=()=>{
           const el=editor.element
-          el.title=[el.selectedOptions[0]?.textContent,el.value&&'配置 ID · '+el.value].filter(Boolean).join('\n')
+          el.title=[el.selectedOptions[0]?.textContent,el.value&&tr('k1100')+el.value].filter(Boolean).join('\n')
         }
         editor.element.addEventListener('change',update)
         update()
       }
       if(s.kind==='BOOL')setting.append(editor.element)
       const details=e('details',{class:'di-pref-info'},
-        e('summary',{title:'来源和默认值','aria-label':label+'的来源和默认值'},'⌄'),
+        e('summary',{title:tr('k1101'),'aria-label':label+tr('k1102')},'⌄'),
         stack(code(s.key),small((source[s.source]||s.source)+' · '+(applies[s.apply]||s.apply)),
-          small('默认值 · '+print(s.default)),small('工作区覆盖 · '+s.workdir),reset.node))
+          small(tr('k1103')+print(s.default)),small(tr('k1104')+s.workdir),reset.node))
       // The setting stays a real checkbox, input or select. Metadata and
       // reset live in its disclosure so identifiers do not replace labels.
       const view=e('div',{class:'di-card di-setting','data-setting':s.key},
         setting,
-        s.key==='ui.theme'?row(button('编辑终端配色',()=>go('palette'))):null,
+        s.key==='ui.theme'?row(button(tr('k1105'),()=>go('palette'))):null,
         s.kind==='PATH'?row(pick(editor.element)):null,
-        s.key==='notifications.delivery.desktop'?row(api.panel.notificationButton(),small('未授权时仅在页面内提醒。')):null,
-        s.key==='approval.allow_git_writes'?small('开启后，iCode 可直接修改 Git 工作区内的普通文件。'):null,
-        s.key==='approval.default_mode'?small('Web 新会话默认使用手动审批。可通过 /approval 选择是否沿用此设置。'):null,
-        s.risk==='DANGEROUS'?small('此设置会更改执行权限，请检查后再保存。'):null,details)
+        s.key==='notifications.delivery.desktop'?row(api.panel.notificationButton(),small(tr('k1106'))):null,
+        s.key==='approval.allow_git_writes'?small(tr('k1107')):null,
+        s.key==='approval.default_mode'?small(tr('k1108')):null,
+        s.risk==='DANGEROUS'?small(tr('k1109')):null,details)
       const group=s.key.split('.').slice(0,2).join('.')
       const category=tabs.find(t=>t[2].includes(s.group))?.[0]||'general'
       view.addEventListener('input',()=>count())
@@ -123,7 +127,7 @@
     onDirty(isDirty)
     function count(){
       const n=rows.filter(item=>item.changed()).length
-      summary.textContent=n?'已修改 '+n+' 项':''
+      summary.textContent=n?tr('k1110')+n+tr('k1111'):''
       summary.hidden=!n
       submit.disabled=!n
       submit.classList.toggle('di-primary',!!n)
@@ -141,15 +145,15 @@
         else item.removeAttribute('aria-current')
       }
       const web=tab==='general'&&!filter
-      const heading=filter?'搜索结果':tabs.find(t=>t[0]===tab)[1]
+      const heading=filter?tr('k1112'):tabs.find(t=>t[0]===tab)[1]
       const nodes=[e('h3',{},heading)]
       if(!data.models.length&&!filter&&(tab==='general'||tab==='models'))nodes.push(
-        row(warn('iCode 尚未配置可用的模型。'),primary('新建模型',()=>go('models',{edit:''}))))
+        row(warn(tr('k1113')),primary(tr('k1114'),()=>go('models',{edit:''}))))
       if(web)nodes.push(webPreferences())
-      if(!groups.size)nodes.push(empty('没有匹配项。'))
+      if(!groups.size)nodes.push(empty(tr('k1115')))
       for(const [key,items] of groups)nodes.push(group(groupNames[key]||key,items))
-      if(!filter)nodes.push(small('界面偏好即时生效。iCode 原生配置需保存，部分设置在重启后生效。'),
-        e('small',{title:data.path},'iCode 用户设置 · 共 '+rows.length+' 项'))
+      if(!filter)nodes.push(small(tr('k1116')),
+        e('small',{title:data.path},tr('k1117')+rows.length+tr('k1111')))
       list.replaceChildren(...nodes.filter(Boolean))
       list.scrollTop=0
       count()
@@ -172,24 +176,24 @@
         else updates[item.s.key]=item.editor.read()
       }
       const keys=[...Object.keys(updates),...remove]
-      if(!keys.length)return notify('没有待保存的设置')
+      if(!keys.length)return notify(tr('k1118'))
       if(updates['approval.allow_git_writes']===true||['auto','bypass'].includes(updates['approval.default_mode'])||
         rows.some(({s})=>s.risk==='DANGEROUS'&&updates[s.key]===true))
-        ask('这些修改可能减少工具执行前的人工确认。确定继续？')
-      ask('将更新 iCode 用户设置，影响使用这份配置的客户端。请确认以下字段。\n'+keys.join('\n'))
+        ask(tr('k1119'))
+      ask(tr('k1120')+keys.join('\n'))
       const save=cleanup=>call('config/saveSettings',{updates,remove,revision:data.revision,confirm:true,cleanup})
       const result=await save()
       if(result.cleanup){
-        ask('iCode 将按以下保留天数和目录清理旧文件快照，清理后无法再用于恢复。确认应用？\n'+print(result.cleanup))
+        ask(tr('k1121')+print(result.cleanup))
         const checked=await save(result.cleanup)
-        if(checked.cleanup)throw new Error('清理范围已变化，请重新检查设置。')
+        if(checked.cleanup)throw new Error(tr('k1122'))
       }
       if(!live())return
       onDirty(null)
       await go('settings',{args:tab,filter:query.value,scrollTop:list.scrollTop})
-      notify('已保存。环境变量和工作区设置可能具有更高优先级。')
+      notify(tr('k1123'))
     }
-    const submit=button('保存修改',save)
+    const submit=button(tr('k1124'),save)
     summary.setAttribute('aria-live','polite')
     actions.append(query,summary,submit)
     draw()

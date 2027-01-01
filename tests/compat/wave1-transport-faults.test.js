@@ -14,6 +14,7 @@ import '../../src/transport-contract.js'
 const clientSource = readFileSync(new URL('../../src/client.js', import.meta.url), 'utf8')
 const bootSource = readFileSync(new URL('../../src/boot.js', import.meta.url), 'utf8')
 const transportContractSource = readFileSync(new URL('../../src/transport-contract.js', import.meta.url), 'utf8')
+const i18nSource = readFileSync(new URL('../../src/i18n.js', import.meta.url), 'utf8')
 const transportContract = globalThis.__DSH_ICODE_TRANSPORT_CONTRACT__
 const requiredNames = (() => {
   const block = clientSource.match(/const names=\[([\s\S]*?)\]\s*let real=/)
@@ -37,7 +38,7 @@ function applyClient(primitives, {slotFault, slotDelayMs = 12, lateSlots = []} =
     __ModuleLoader__: {load(definition) { this.definition = definition }},
     addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
   }
-  runInNewContext(clientSource, {window, console: {warn() {}, log() {}, error() {}}, navigator: {},
+  runInNewContext(i18nSource+'\n;\n'+clientSource, {window, console: {warn() {}, log() {}, error() {}}, navigator: {},
     setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms, slotDelayMs)), clearTimeout})
   const module = window.__ModuleLoader__.definition.factory(name => {
     if (name === 'react') return react
@@ -162,7 +163,7 @@ function bootVm({desktop = false, mutate, contract = true, contractSource = tran
   win.window = win
   if (desktop) parent.dshIcode = {shortcutConfig: () => ({revision: 1})}
   mutate?.({win, rawStore, sessionStore, body, docElement, parentShell, parent, document})
-  runInNewContext((contract ? contractSource + ';' + String.fromCharCode(10) : '') + bootSource, win)
+    runInNewContext(i18nSource+';'+String.fromCharCode(10)+(contract ? contractSource + ';' + String.fromCharCode(10) : '') + bootSource, win)
   return {win, rawStore, sessionStore, body, docElement, parentShell, parent, document, notices, warnings, nativeCalls,
     setNative(handler) { nativeHandler = handler },
     integration: () => win.dshIcode?.integration?.() || [],

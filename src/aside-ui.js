@@ -1,6 +1,7 @@
 // The DSH dock and the narrow drawer share a single React view per open tab.
 // Only UI state lives here. Session/side is still served by native iCode.
 (() => {
+  const tr=globalThis.__DSH_ICODE_I18N__.t
   const api=window.dshIcode
   if(!api?.isIcode)return
   const {pages,e,copy,error}=api.panel
@@ -34,7 +35,7 @@
   }
   api.panel.clearAsideDraft=id=>writeDraft(id,undefined)
   const pending=r=>r.state==='running'||r.state==='queued'
-  const states={running:'正在回答…',queued:'等待中',cancelled:'已取消',failed:'请求失败'}
+  const states={running:tr('k0001'),queued:tr('k0002'),cancelled:tr('k0003'),failed:tr('k0004')}
 
   api.panel.installAside=({createElement:h,useState,useRef,useLayoutEffect,useEffect},{createRoot},ui)=>{
     function Action({label,tip=label,icon,send=false,...props}){
@@ -46,7 +47,7 @@
       const [copied,setCopied]=useState(false)
       const timer=useRef()
       useEffect(()=>()=>clearTimeout(timer.current),[])
-      return h(Action,{label:copied?'已复制':'复制',icon:copied?ui.IconCheckOutlineRegular:ui.IconCopyOutlineRegular,
+      return h(Action,{label:copied?tr('k0005'):tr('k0006'),icon:copied?ui.IconCheckOutlineRegular:ui.IconCopyOutlineRegular,
         async onClick(){
           if(copied||!await copy(answer,true))return
           setCopied(true)
@@ -66,9 +67,9 @@
         h('p',{ref:content},item.answer),
         h('div',{className:'di-answer-actions'},
           h(CopyAnswer,{answer:item.answer}),
-          h(Action,{label:'引用',tip:'引用所选文字或整条回答',icon:ui.IconQuoteOutlineRegular,
+          h(Action,{label:tr('k0007'),tip:tr('k0008'),icon:ui.IconQuoteOutlineRegular,
             onMouseDown:ev=>ev.preventDefault(),onClick:quote}),
-          h(Action,{label:'追问',tip:'追问这个话题',icon:ui.IconQueueOutlineRegular,
+          h(Action,{label:tr('k0009'),tip:tr('k0010'),icon:ui.IconQueueOutlineRegular,
             onClick:()=>follow(item.thread)}),
           h('time',{title:date.toLocaleString()},date.toDateString()===new Date().toDateString()?clock:
             date.toLocaleDateString()+' '+clock)))
@@ -79,8 +80,8 @@
       const atBottom=useRef(true)
       const [ready,setReady]=useState(()=>!!saved.current?.text.trim())
       const [sending,setSending]=useState(()=>!!saved.current?.pending)
-      const choices=new Map([['','新话题']])
-      for(const r of data.history)if(!choices.has(r.thread))choices.set(r.thread,'追问 · '+r.question.slice(0,36))
+      const choices=new Map([['',tr('k0011')]])
+      for(const r of data.history)if(!choices.has(r.thread))choices.set(r.thread,tr('k0012')+r.question.slice(0,36))
       useLayoutEffect(()=>{
         if(atBottom.current)list.current.scrollTop=list.current.scrollHeight
       },[data])
@@ -131,28 +132,28 @@
       return h('div',{className:'di-btw'},
         h('div',{className:'di-topic'},
           h('div',{className:'di-topic-select'},
-            h('select',{ref:threads,'aria-label':'提问话题',defaultValue:saved.current?.thread||'',onChange:save},
+            h('select',{ref:threads,'aria-label':tr('k0013'),defaultValue:saved.current?.thread||'',onChange:save},
               ...Array.from(choices,([id,label])=>h('option',{key:id,value:id},label))),
             h(ui.IconChevronDownOutlineRegular,{size:14})),
-          h('small',null,'独立保存，不写入主聊天')),
-        h('div',{ref:list,className:'di-asides',role:'log','aria-label':'独立问答',
+          h('small',null,tr('k0014'))),
+        h('div',{ref:list,className:'di-asides',role:'log','aria-label':tr('k0015'),
           onScroll:ev=>{const el=ev.currentTarget;atBottom.current=el.scrollHeight-el.scrollTop-el.clientHeight<36}},
           data.history.map(r=>h(Answer,{key:r.thread+'-'+r.time,item:r,follow})),
           data.pending.map(r=>h('article',{key:r.id},h(ui.UserMessageBubble,{className:'di-side-prompt'},r.question),
             h('div',{className:'di-pending-answer'},h('p',null,r.error||r.answer||states[r.state]),
-              pending(r)&&h(Action,{label:'取消提问',icon:ui.IconStopFillRegular,
+              pending(r)&&h(Action,{label:tr('k0016'),icon:ui.IconStopFillRegular,
                 onClick:()=>update({cancel:r.id}).catch(report)})))),
-          !data.history.length&&!data.pending.length&&h('div',{className:'di-empty'},'可以边等主任务，边在这里提问。')),
+          !data.history.length&&!data.pending.length&&h('div',{className:'di-empty'},tr('k0017'))),
         h('div',{className:'di-aside-input'},
-          h('textarea',{ref:text,placeholder:'顺便问点什么…','aria-label':'顺便问点什么…',spellCheck:false,
+          h('textarea',{ref:text,placeholder:tr('k0018'),'aria-label':tr('k0018'),spellCheck:false,
             defaultValue:saved.current?.text||'',rows:1,onInput:save,onKeyDown:ev=>{
               if(ev.key==='Enter'&&!ev.nativeEvent.isComposing&&!ev.shiftKey){
                 ev.preventDefault()
                 if(!ev.repeat)void send()
               }
             }}),
-          h('div',{className:'di-row'},h('small',null,'Shift + Enter 换行'),h('span',{className:'di-fill'}),
-            h(Action,{send:true,label:'提问',tip:'提问 (Enter)',icon:ui.IconSendOutlineMedium,
+          h('div',{className:'di-row'},h('small',null,tr('k0019')),h('span',{className:'di-fill'}),
+            h(Action,{send:true,label:tr('k0020'),tip:tr('k0021'),icon:ui.IconSendOutlineMedium,
               disabled:!ready||sending,'aria-busy':sending,onMouseDown:ev=>ev.preventDefault(),onClick:send}))))
     }
     pages.btw=async({session,sessionId,show,args,tick,live,signal,frame,errorBar})=>{

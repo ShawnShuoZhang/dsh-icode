@@ -15,6 +15,7 @@ import {binaryResponse, fileReferences, fileRpc, fileScope, watchFiles} from '..
 
 const owner = () => ({principal: {kind: 'owner'}, signal: new AbortController().signal})
 const guest = () => ({principal: {kind: 'guest'}, signal: new AbortController().signal})
+const i18nSource = readFileSync(new URL('../../src/i18n.js', import.meta.url), 'utf8')
 
 function response() {
   const state = {status: null, headers: {}, body: null, ended: false}
@@ -316,7 +317,7 @@ test('R2-02/DSH-INT-31: real boot.js desktop shortcut binding diagnoses frozen/m
       addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
     }
     const location = {protocol: 'dsh-app:', hostname: 'app', href: 'dsh-app://app/'}
-    runInNewContext(source, {window, location, document: {}, console: {warn: message => warnings.push(String(message)), log() {}, error() {}}, navigator: {}})
+      runInNewContext(i18nSource+'\n;\n'+source, {window, location, document: {}, console: {warn: message => warnings.push(String(message)), log() {}, error() {}}, navigator: {}})
     assert.equal(typeof window.dshIcode?.bindShortcuts, 'function')
     return {window, warnings}
   }
@@ -384,7 +385,7 @@ test('R2-05/DSH-INT-37/27: real client VM shape faults in configForms, sidebarRi
       __ModuleLoader__: {load(definition) { this.definition = definition }},
       addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
     }
-    runInNewContext(clientSource, {window, console: {warn() {}, log() {}, error() {}}, navigator: {}})
+      runInNewContext(i18nSource+'\n;\n'+clientSource, {window, console: {warn() {}, log() {}, error() {}}, navigator: {}})
     const module = window.__ModuleLoader__.definition.factory(name => {
       if (name === 'react') return react
       if (name === '@deepseek-ai/dsh-client-ui-primitives/client') return new Proxy({}, {get: (_, key) => key === 'then' ? undefined : () => ({})})
@@ -393,6 +394,15 @@ test('R2-05/DSH-INT-37/27: real client VM shape faults in configForms, sidebarRi
     const cleanup = () => {}
     const services = {
       remote: {$on() {}},
+      locale: {
+        getSnapshot: () => ({active: 'zh', locales: [{id: 'zh', label: '中文', fallback: 'en'}, {id: 'en', label: 'English'}], revision: 1}),
+        subscribe: () => cleanup,
+        register(ns, dicts) { this.dicts = dicts; return cleanup },
+        bind(ns) { return (key, params) => {
+          const template = this.dicts?.zh?.[key] ?? this.dicts?.en?.[key] ?? key
+          return params ? template.replace(/\{(\w+)\}/g, (m, name) => name in params ? String(params[name]) : m) : template
+        } },
+      },
       slots: {
         inject(name, callback) { return callback() },
         register(entry) { registered.push(entry.name + ':' + (entry.id || entry.key || '')); return cleanup },

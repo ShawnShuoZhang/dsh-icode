@@ -137,7 +137,7 @@ test('W2/P2-02 DSH-OPS-10/INT-36: every private CSS token read has an explicit f
   assert.ok(all.includes('light-dark('), 'native theme-aware colors remain used with fallbacks')
 })
 
-test('W2/P2-03 DSH-OPS-11/INT-02: locale metadata has complete en/zh title/description/detail and explicit English controlled fallback declaration', () => {
+test('W2/P2-03 DSH-OPS-11/INT-02: locale metadata has complete en/zh title/description/detail and a real English detail resource (no zh-Hans fallback claim)', () => {
   const en = JSON.parse(readFileSync(join(root, 'locale/en.json'), 'utf8'))
   const zh = JSON.parse(readFileSync(join(root, 'locale/zh.json'), 'utf8'))
   for (const [name, meta, lang] of [['en', en.meta, 'en'], ['zh', zh.meta, 'zh-Hans']]) {
@@ -147,9 +147,13 @@ test('W2/P2-03 DSH-OPS-11/INT-02: locale metadata has complete en/zh title/descr
   }
   assert.notEqual(en.meta.title, zh.meta.title)
   assert.notEqual(en.meta.description, zh.meta.description)
-  // The shipped guide file is Chinese; this is a transparent controlled
-  // fallback, not a claim that every iCode-own UI string has been translated.
-  assert.equal(en.meta.fallback, 'zh-Hans')
+  assert.equal(en.meta.detail, 'docs/DETAIL.en.md')
+  assert.equal(zh.meta.detail, 'docs/DETAIL.md')
+  assert.notEqual(en.meta.fallback, 'zh-Hans')
+  const englishDetail = readFileSync(join(root, en.meta.detail), 'utf8')
+  assert.match(englishDetail, /Using iCode in DSH Desktop and Web/)
+  assert.doesNotMatch(englishDetail, /[\u3400-\u9fff\u3000-\u303f\uff01-\uff60\uffe0-\uffef]/,
+    'English Plugin Manager detail must not contain Chinese text or CJK/fullwidth punctuation')
 })
 
 test('W2/P2-04 DSH-OPS-06/INT-08: package.py required set is explicit, covers new source/config/docs/locale resources, and fails locally when a key resource is absent', () => {
@@ -160,7 +164,7 @@ test('W2/P2-04 DSH-OPS-06/INT-08: package.py required set is explicit, covers ne
     'mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)',
     'mod.validate_sources(Path(sys.argv[2]))',
     'req = mod.required_resources(Path(sys.argv[2]))',
-    'must = ["src/config-schema.js","src/worker.js","locale/en.json","locale/zh.json","icon.svg","cordis.patch.yml","README.md","docs/DETAIL.md","docs/compat/WAVE2-DSH.md","scripts/package.py","backend/viewlock.py"]',
+    'must = ["src/config-schema.js","src/worker.js","src/i18n.js","locale/en.json","locale/zh.json","icon.svg","cordis.patch.yml","README.md","docs/DETAIL.md","docs/DETAIL.en.md","docs/compat/WAVE2-DSH.md","scripts/package.py","backend/viewlock.py"]',
     'absent = [key for key in must if key not in req]',
     'assert not absent, absent',
     'tmp = Path(tempfile.mkdtemp())',

@@ -1,8 +1,11 @@
+import './i18n.js'
+const tr=globalThis.__DSH_ICODE_I18N__.t
+const i18n=globalThis.__DSH_ICODE_I18N__
 import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { WebSocketServer, WebSocket } from 'ws'
 import { Worker } from './worker.js'
-import { DshTools, SAFE_MODE_GUIDANCE } from './tools.js'
+import { DshTools, safeModeGuidance } from './tools.js'
 import {Config, normalizedConfig} from './config-schema.js'
 import { Terminals } from './terminal.js'
 import {fileRpc, watchFiles, binaryResponse} from './files.js'
@@ -15,20 +18,20 @@ export {Config}
 export const inject = ['webServer', 'connection']
 const read = name => readFileSync(new URL(name, import.meta.url), 'utf8')
 const styles = ['style.css','panel.css','settings.css','sidebar.css']
-const scripts = ['transport-contract.js','boot.js','panel.js','views.js','aside-ui.js','reports-ui.js','trajectory-ui.js','config-ui.js','settings-ui.js','resources-ui.js',
+const scripts = ['i18n.js','transport-contract.js','boot.js','panel.js','views.js','aside-ui.js','reports-ui.js','trajectory-ui.js','config-ui.js','settings-ui.js','resources-ui.js',
   'management-ui.js','workflow-ui.js','support-ui.js','theme-ui.js','editor-keys.js','composer.js','sidebar.js','buddy.js']
 const failure = message => ({code:'gateway/internal', message, details:{}})
 // A stream frame error the real DSH Remote client can consume. These endpoints
 // have no truthful iCode data; never fabricate []/false as if they were real.
 export const disabledStream = (endpoint, feature) => Object.assign(
-  new Error(`请在 DSH 标签使用${feature}（iCode 标签未提供 ${endpoint}；DSH 原标签不受影响）`),
+  new Error(tr('t0001',{p0:(feature),p1:(endpoint)})),
   {stubUnavailable:true, code:'gateway/invocation-unavailable', details:{endpoint}},
 )
 // Stream namespaces owned by DSH's connector/MCP shell. iCode has no truthful
 // source for these; all other stream families keep their existing route.
 export const dshOnlyStreamFeature = endpoint =>
-  endpoint.startsWith('connectors/') ? '连接器/自定义服务器'
-    : endpoint.startsWith('mcpManager/') ? 'MCP 服务器管理' : null
+  endpoint.startsWith('connectors/') ? tr('k0064')
+    : endpoint.startsWith('mcpManager/') ? tr('k0485') : null
 const isOwner = peer => peer?.principal?.kind === 'owner' && !peer.signal.aborted
 const limit = 24 * 1024 * 1024
 
@@ -92,6 +95,9 @@ function streams(ws, peer, worker, ctx, instanceId, terminals, tools) {
     }
     if (type !== 'open') return
     if (streams.has(streamId) || streams.size >= 256 || typeof endpoint !== 'string') return ws.close(1008)
+    // The browser carries its active DSH locale on every worker request; the
+    // Host mirrors it only for locally authored diagnostics in this request.
+    if(typeof payload?.args?.locale==='string')i18n.setActive(payload.args.locale)
     const sinks = {
       send: value => send({type:'item', streamId, value}),
       end: () => { streams.delete(streamId); send({type:'end', streamId}) },
@@ -107,26 +113,26 @@ function streams(ws, peer, worker, ctx, instanceId, terminals, tools) {
         // (arguments-invalid) and productAnalytics/watchPolicy is invocation-
         // unavailable. iCode cannot supply truthful data for either, so both
         // return an explicit consumable unavailable error, never []/false.
-        'cuaAccess/sessionApps': () => { throw disabledStream('cuaAccess/sessionApps','CUA 会话应用列表') },
-        'productAnalytics/watchPolicy': () => { throw disabledStream('productAnalytics/watchPolicy','DSH 产品遥测策略') },
+        'cuaAccess/sessionApps': () => { throw disabledStream('cuaAccess/sessionApps',tr('k0486')) },
+        'productAnalytics/watchPolicy': () => { throw disabledStream('productAnalytics/watchPolicy',tr('k0487')) },
         'pluginEvents/follow': () => {
           const modules = ctx.get('clientModules')
           if (typeof modules?.graphFor !== 'function') {
-            noteDegraded('clientModules 不可用，pluginEvents/follow 已降级为最小基线')
+            noteDegraded(tr('k0488'))
             return {type:'baseline', graph:{rev:'', entries:[], batches:[]}}
           }
           try { return {type:'baseline', graph:modules.graphFor(peer.principal)} }
           catch (error) {
-            noteDegraded('clientModules.graphFor 失败，pluginEvents/follow 已降级：'+(error?.message||error))
+            noteDegraded(tr('k0489')+(error?.message||error))
             return {type:'baseline', graph:{rev:'', entries:[], batches:[]}}
           }
         },
         // W1-R-12: device presence, account state and connector accounts are
         // dynamic DSH shell state. iCode cannot truthfully reproduce arbitrary
         // signed-in/connector profiles, so never fabricate a baseline item.
-        'deviceHub/presence': () => { throw disabledStream('deviceHub/presence','设备在线状态') },
-        'account/watch': () => { throw disabledStream('account/watch','账号登录状态') },
-        'connectorAccounts/watch': () => { throw disabledStream('connectorAccounts/watch','连接器账号') },
+        'deviceHub/presence': () => { throw disabledStream('deviceHub/presence',tr('k0490')) },
+        'account/watch': () => { throw disabledStream('account/watch',tr('k0491')) },
+        'connectorAccounts/watch': () => { throw disabledStream('connectorAccounts/watch',tr('k0066')) },
       }
       if (Object.hasOwn(shell, endpoint)) {
         streams.set(streamId, () => {})
@@ -149,7 +155,7 @@ export function apply(ctx, rawConfig = {}) {
   const config = normalizedConfig(rawConfig)
   const safeMode = process.env.DSH_ICODE_SAFE_MODE === '1'
   const tools = new DshTools(ctx.get('tools'), safeMode ? {...config.tools, enabled:false, safeMode:true} : config.tools, ctx.get('attachments'), ctx.logger)
-  if (safeMode) tools.note(SAFE_MODE_GUIDANCE)
+  if (safeMode) tools.note(safeModeGuidance())
   // Optional route API shapes are guarded per registration: a missing/changed
   // webServer method must not abort plugin activation or take down DSH's own
   // pages. Each degraded capability is logged once with its exact feature.
@@ -157,11 +163,11 @@ export function apply(ctx, rawConfig = {}) {
   const warnRoute = (feature, error) => {
     if (warned.has(feature)) return
     warned.add(feature)
-    ctx.logger?.warn?.('[dsh-icode] ' + feature + ' 不可用/形状不兼容：' + (error?.message || String(error)) + '；DSH 原页面不受影响，相关 iCode 能力已关闭')
+    ctx.logger?.warn?.('[dsh-icode] ' + feature + tr('k0492') + (error?.message || String(error)) + tr('k0493'))
   }
   const safe = (method, ...args) => {
     try {
-      if (typeof ctx.webServer?.[method] !== 'function') throw new Error('webServer.' + method + ' 缺失或形状不兼容')
+      if (typeof ctx.webServer?.[method] !== 'function') throw new Error('webServer.' + method + tr('k0494'))
       return ctx.webServer[method](...args)
     } catch (error) { warnRoute('webServer.' + method, error); return () => {} }
   }
@@ -192,7 +198,7 @@ export function apply(ctx, rawConfig = {}) {
     async resource(request, peer) {
       if (!isOwner(peer)) return new Response(null, {status:403})
       if (typeof ctx.webServer?.readResource !== 'function') {
-        warnRoute('webServer.readResource', new Error('缺失或形状不兼容'))
+        warnRoute('webServer.readResource', new Error(tr('k0495')))
         return new Response(null, {status:503})
       }
       let index
@@ -210,7 +216,7 @@ export function apply(ctx, rawConfig = {}) {
       }
       if (!index?.ok || !index.headers || !/^text\/html\b/i.test(index.headers.get('content-type') || '')) {
         await index?.body?.cancel?.()
-        warnRoute('webServer.readResource', new Error('返回的文档形状不兼容或不是 HTML'))
+        warnRoute('webServer.readResource', new Error(tr('k0496')))
         return new Response(null, {status:503})
       }
       const headers = new Headers(index.headers)
@@ -270,8 +276,9 @@ export function apply(ctx, rawConfig = {}) {
         result = {ok:true, value}
       } catch (e) {
         const message = e?.message || String(e)
-        const unavailable = /^请在 DSH 标签使用/.exec(message)
-        const endpoint = unavailable && /iCode 标签未提供 ([^；）]+)/.exec(message)?.[1]
+        const unavailable = /^(?:\u8bf7\u5728 DSH \u6807\u7b7e\u4f7f\u7528|Use this in the DSH tab:\s*)/.exec(message)
+        const endpoint = unavailable && (/iCode \u6807\u7b7e\u672a\u63d0\u4f9b ([^\uff1b\uff09]+)/.exec(message)?.[1]
+          || /not provided by the iCode tab:\s*([^;]+?)\s*[;)]/.exec(message)?.[1])
         result = {ok:false, error: unavailable && endpoint
           ? {code:'gateway/invocation-unavailable', message, details:{endpoint}}
           : failure(message)}

@@ -1,9 +1,8 @@
 {
   "meta": {
     "title": "iCode backend switcher",
-    "detail": "docs/DETAIL.md",
+    "detail": "docs/DETAIL.en.md",
     "language": "en",
-    "fallback": "zh-Hans",
-    "description": "Switch between DSH and native iCode sessions, with independent workspaces, model selection and access to compatible DSH plugin tools."
+    "description": "Switch between DSH and native iCode sessions, with independent workspaces, model selection, full English/Chinese interface dictionaries and access to compatible DSH plugin tools."
   }
 }

@@ -1,16 +1,17 @@
 (() => {
+  const tr=globalThis.__DSH_ICODE_I18N__.t
   const api=window.dshIcode
   if(!api?.isIcode)return
   const {pages,e,row,stack,card,title,small,code,name,p,pre,more,field,input,area,select,check,button,
     primary,danger,jump,choice,empty,warn,when,form,notify,action,backTo,copyButton,download,table,filler,pick,recentDirectories}=api.panel
-  const states={awaiting_retry:'等待重试',running:'运行中',failed:'失败',completed:'完成',cancelled:'已停止',
-    pending:'待执行',skipped:'已跳过',waiting:'等待中',awaiting_user:'等待回答',interrupted:'已中断'}
+  const states={awaiting_retry:tr('k1604'),running:tr('k0094'),failed:tr('k0841'),completed:tr('k1605'),cancelled:tr('k1009'),
+    pending:tr('k1606'),skipped:tr('k1607'),waiting:tr('k0002'),awaiting_user:tr('k1608'),interrupted:tr('k1609')}
   const state=value=>states[value]||value||'—'
   const print=x=>JSON.stringify(x,null,2)
-  const origin={workdir:'项目',global:'全局',builtin:'内置',plugin:'插件'}
+  const origin={workdir:tr('k0983'),global:tr('k1610'),builtin:tr('k0442'),plugin:tr('k0401')}
   function diagram(spec,order,initial){
     const lane=new Map(),vertices=new Map(),points=new Map(),edges=[]
-    const labels={python:'Python',agent:'Agent',loop:'循环',branch:'分支',join:'合并'}
+    const labels={python:'Python',agent:'Agent',loop:tr('k1611'),branch:tr('k1612'),join:tr('k1613')}
     const fallback=Math.max(0,...order.values())+1
     for(const n of spec.nodes){
       const depth=order.get(n.id)??fallback
@@ -28,7 +29,7 @@
     plane.style.width=totalWidth+'px'
     plane.style.height=totalHeight+'px'
     const viewport=e('div',{class:'di-flow-viewport'},plane)
-    const detail=stack(),size=small(),tip=small('点选节点检查输入、分支条件和执行状态')
+    const detail=stack(),size=small(),tip=small(tr('k1614'))
     let scale=1,selection='',attempts
     const zoom=adjust=>{
       scale=adjust?Math.min(1.6,Math.max(.4,scale+adjust)):1
@@ -44,16 +45,16 @@
       for(const {edge,path} of edges)path.classList.toggle('selected',edge.src===id||edge.dst===id)
       const n=attempts.get(id)
       detail.replaceChildren(row(name(id),code(definition.kind),small(n?state(n.state):''),
-        filler(),button('收起节点',()=>{
+        filler(),button(tr('k1615'),()=>{
           selection=''
           vertices.get(id).button.setAttribute('aria-pressed','false')
           for(const {path} of edges)path.classList.remove('selected')
           detail.replaceChildren()
         })),...links.map(link=>{
           const dest=link.src===id,peer=dest?link.dst:link.src
-          return row(small(dest?'下游 →':'上游 ←'),button(peer,()=>focus(peer,true)),
+          return row(small(dest?tr('k1616'):tr('k1617')),button(peer,()=>focus(peer,true)),
             link.predicate?code(typeof link.predicate==='string'?link.predicate:print(link.predicate)):null)
-        }),more('节点定义与执行信息',pre(definition),n?pre(n):null))
+        }),more(tr('k1618'),pre(definition),n?pre(n):null))
       if(scroll)vertices.get(id).button.scrollIntoView({block:'nearest',inline:'center'})
     }
     for(const [depth,items] of [...lane].sort((a,b)=>a[0]-b[0])){
@@ -83,14 +84,14 @@
       space.append(path)
       edges.push({edge,path})
     }
-    const ui=stack(row(tip,filler(),button('−',()=>zoom(-.15)),size,button('＋',()=>zoom(.15)),
-      button('原始大小',()=>zoom(0))),viewport,detail)
+    const ui=stack(row(tip,filler(),button('−',()=>zoom(-.15)),size,button(tr('k1619'),()=>zoom(.15)),
+      button(tr('k1620'),()=>zoom(0))),viewport,detail)
     ui.update=nodes=>{
       attempts=new Map(nodes.map(n=>[n.node_id,n]))
       for(const [id,{button,status}] of vertices){
         const n=attempts.get(id)
         button.dataset.state=n?.state||''
-        status.textContent=n?state(n.state):id===spec.start?'起点':spec.outputs?.includes(id)?'输出':''
+        status.textContent=n?state(n.state):id===spec.start?tr('k1621'):spec.outputs?.includes(id)?tr('k0839'):''
       }
       if(selection)focus(selection)
     }
@@ -116,43 +117,43 @@
     const links=spec.edges||[]
     const order=levels(spec)
     const list=[...spec.nodes].sort((a,b)=>(order.get(a.id)??Infinity)-(order.get(b.id)??Infinity))
-    return stack(row(code('起点 '+spec.start),'→',code('输出 '+spec.outputs.join(' / '))),
+    return stack(row(code(tr('k1622')+spec.start),'→',code(tr('k1623')+spec.outputs.join(' / '))),
       diagram(spec,order,nodes),
-      table(['节点','类型','下游和条件',...(nodes.length?['状态']:[])],list.map(n=>[
+      table([tr('k1624'),tr('k1625'),tr('k1626'),...(nodes.length?[tr('k1627')]:[])],list.map(n=>[
         more(n.id,pre(n)),n.kind,
         stack(links.filter(edge=>edge.src===n.id).map(edge=>small('→ '+edge.dst+(edge.predicate?' · '+edge.predicate:'')))),
         ...(nodes.length?[state(chosen.get(n.id)?.state)]:[])])))
   }
   function answers(item,send,readPreview){
     if(!item.questions){
-      const labels={EXACT_TURN:'本轮允许',EXACT_SESSION:'当前会话允许相同操作',EXACT_WORKDIR:'在当前目录中记住此授权',
-        EXACT_WORKSPACE:'在当前'+(item.offer?.workspace?'工作区':'目录')+'记住相同操作',
-        PREFIX_SESSION:'当前会话允许追加命令参数',PREFIX_WORKSPACE:'在当前'+(item.offer?.workspace?'工作区':'目录')+'允许追加命令参数'}
-      const reuse=select([['','仅这一次'],...(item.reuse||[]).map(v=>[v,labels[v]])])
-      const note=input('给 Agent 的说明，可留空')
-      const prompt=item.editable?area('子 Agent 指令',item.args.prompt||'',5):null
+      const labels={EXACT_TURN:tr('k1628'),EXACT_SESSION:tr('k1629'),EXACT_WORKDIR:tr('k1630'),
+        EXACT_WORKSPACE:tr('k1631')+(item.offer?.workspace?tr('k0624'):tr('k1632'))+tr('k1633'),
+        PREFIX_SESSION:tr('k1634'),PREFIX_WORKSPACE:tr('k1631')+(item.offer?.workspace?tr('k0624'):tr('k1632'))+tr('k1635')}
+      const reuse=select([['',tr('k1636')],...(item.reuse||[]).map(v=>[v,labels[v]])])
+      const note=input(tr('k1637'))
+      const prompt=item.editable?area(tr('k1638'),item.args.prompt||'',5):null
       const preview=stack()
-      const approve=primary('允许一次',async()=>{
+      const approve=primary(tr('k1639'),async()=>{
         const remember=reuse.value
-        if(remember&&!window.confirm(labels[remember]+'？\n'+item.offer.targets.join('\n')+
-          (remember.startsWith('PREFIX')?'\n追加参数可能改变命令的含义和影响范围。':'')))return
+        if(remember&&!window.confirm(labels[remember]+tr('k0580')+item.offer.targets.join('\n')+
+          (remember.startsWith('PREFIX')?tr('k1640'):'')))return
         await send({approve:true,remember,reason:note.value,...(prompt?{prompt:prompt.value}:{})})
       })
-      reuse.onchange=()=>approve.textContent=reuse.value?'允许并记住':'允许一次'
+      reuse.onchange=()=>approve.textContent=reuse.value?tr('k1641'):tr('k1639')
       return card(row(title(item.tool),small(item.caller||'')),small(item.cwd||item.source||''),p(item.reason),
-        item.judging?small('iCode 正在自动审核。你也可以直接决定。'):null,
-        item.humanOnly?small('该操作需要人工确认。'):null,
-        item.review?warn('自动审核需要确认 · '+(item.review.reason||item.review.failure||'请检查请求')):null,
-        item.review?.triggered.length?more('触发的规则',pre(item.review.triggered)):null,
-        item.input&&pre(item.input),item.message&&more('触发请求的输入',pre(item.message)),
-        item.changes?.length?more('Hook 参数更改',pre(item.changes)):null,
-        item.args&&pre(item.args),prompt&&field('编辑这次委派的指令',prompt),
-        item.preview&&button('预览文件变更',async()=>{
+        item.judging?small(tr('k1642')):null,
+        item.humanOnly?small(tr('k1643')):null,
+        item.review?warn(tr('k1644')+(item.review.reason||item.review.failure||tr('k1645'))):null,
+        item.review?.triggered.length?more(tr('k1646'),pre(item.review.triggered)):null,
+        item.input&&pre(item.input),item.message&&more(tr('k1647'),pre(item.message)),
+        item.changes?.length?more(tr('k1648'),pre(item.changes)):null,
+        item.args&&pre(item.args),prompt&&field(tr('k1649'),prompt),
+        item.preview&&button(tr('k1650'),async()=>{
           const result=await readPreview()
-          preview.replaceChildren(result.error?warn('无法预览 · '+result.error):
-            pre(result.patch??result.content??'没有变更','di-diff'))
-        }),preview,item.offer&&stack(name('授权对象 · '+item.offer.kind),pre(item.offer.targets.join('\n')),field('记住授权',reuse)),
-        !item.hook&&note,row(approve,danger('拒绝',()=>send({approve:false,reason:note.value}))))
+          preview.replaceChildren(result.error?warn(tr('k1651')+result.error):
+            pre(result.patch??result.content??tr('k1652'),'di-diff'))
+        }),preview,item.offer&&stack(name(tr('k1653')+item.offer.kind),pre(item.offer.targets.join('\n')),field(tr('k1654'),reuse)),
+        !item.hook&&note,row(approve,danger(tr('k1084'),()=>send({approve:false,reason:note.value}))))
     }
     const values=[]
     const fields=item.questions.map((q,index)=>{
@@ -160,15 +161,15 @@
         const box=e('input',{type:q.multi_select?'checkbox':'radio',name:item.key+'-'+index,value:o.label})
         return {box,node:e('label',{class:'di-check'},box,stack(o.label,small(o.description)))}
       })
-      const text=area(q.options.length?'其他回答或补充说明':'请输入回答','',2)
+      const text=area(q.options.length?tr('k1655'):tr('k1656'),'',2)
       values.push(()=>{
         const checked=options.filter(o=>o.box.checked).map(o=>o.box.value)
         return checked.length?{values:checked,note:text.value}:{values:[text.value.trim()]}
       })
       return stack(name(q.question),options.map(o=>o.node),text)
     })
-    return card(title(item.node?'节点提问 · '+item.node:'工具提问'),fields,
-      row(primary('提交回答',()=>send({answers:values.map(v=>v())}))))
+    return card(title(item.node?tr('k1657')+item.node:tr('k1658')),fields,
+      row(primary(tr('k1659'),()=>send({answers:values.map(v=>v())}))))
   }
   pages.requests=async({session,show,tick,live})=>{
     const list=stack()
@@ -183,7 +184,7 @@
         if(!result.remaining&&live())api.panel.close()
         else await reload()
       },()=>session('preview',{key:item.key}))))
-      if(!requests.length)list.append(empty('当前会话没有等待处理的审批或问题。'))
+      if(!requests.length)list.append(empty(tr('k1660')))
     }
     show(list,row(jump('approval'),jump('tasks')))
     await reload()
@@ -191,16 +192,16 @@
   }
   const output=end=>end?[
     end.error?warn(end.error):null,end.reason?small(end.reason):null,
-    end.outputs.map(item=>card(row(name(item.node_id),filler(),copyButton('复制',item.summary_text)),
-      pre(item.summary_text))),small('用时 '+(end.duration||0).toFixed(2)+' 秒')]:[]
+    end.outputs.map(item=>card(row(name(item.node_id),filler(),copyButton(tr('k0006'),item.summary_text)),
+      pre(item.summary_text))),small(tr('k1661')+(end.duration||0).toFixed(2)+tr('k1311'))]:[]
   const events=rows=>stack([...rows].reverse().map(r=>more([name(r.node_id||r.tool||r.kind||r.state||r.seq+''),
-    '　',String(r.text||r.summary_text||r.message||r.error||r.answer||r.outcome||state(r.state)).slice(0,110)],pre(r))))
+    tr('k0263'),String(r.text||r.summary_text||r.message||r.error||r.answer||r.outcome||state(r.state)).slice(0,110)],pre(r))))
   pages.workflow=async({call,args,go,show,tick,key,id,runId,workflow,rollback,live})=>{
     const rpc=(method,data={})=>call('workflow/'+method,{id,...data})
     const view=(opts={})=>go('workflow',opts)
-    const back=()=>backTo('工作流列表',()=>view())
-    const history=()=>action('clock','历史运行',()=>view({id}),{showLabel:true})
-    const reports=flow=>row(button('文件变更',()=>go('diff',{flow})),button('执行轨迹',()=>go('trajectory',{flow})))
+    const back=()=>backTo(tr('k1662'),()=>view())
+    const history=()=>action('clock',tr('k1663'),()=>view({id}),{showLabel:true})
+    const reports=flow=>row(button(tr('k0627'),()=>go('diff',{flow})),button(tr('k0630'),()=>go('trajectory',{flow})))
     if(key){
       const top=stack(),pending=stack(),progress=stack(),result=stack(),log=stack(),map=stack()
       let canvas
@@ -218,7 +219,7 @@
             map.replaceChildren(canvas)
           }else if(canvas)canvas.update(s.nodes)
           top.replaceChildren(row(back(),name(s.workflow),code(state(s.outcome)),filler(),
-            s.active?danger('停止运行',()=>rpc('cancel',{key})):s.id?primary('查看运行记录',()=>view({id:s.id,runId:s.run})):null))
+            s.active?danger(tr('k1664'),()=>rpc('cancel',{key})):s.id?primary(tr('k1665'),()=>view({id:s.id,runId:s.run})):null))
           const ids=JSON.stringify(s.requests.map(i=>[i.key,i.judging]))
           if(ids!==requests){
             requests=ids
@@ -228,13 +229,13 @@
             },()=>rpc('filePreview',{key,requestId:i.key}))))
           }
           const rows=s.nodes.map(n=>[n.node_id,n.attempt||'—',state(n.state),
-            n.state==='awaiting_retry'?button('重试节点',()=>rpc('retry',{key,activation:n.activation_id,attempt:n.attempt})):
+            n.state==='awaiting_retry'?button(tr('k1666'),()=>rpc('retry',{key,activation:n.activation_id,attempt:n.attempt})):
             n.iteration||'—'])
           progress.replaceChildren(...s.nodes.filter(n=>n.error).map(n=>warn(n.node_id+' · '+n.error)),
-            table(['节点','尝试','状态','迭代'],rows))
+            table([tr('k1624'),tr('k1667'),tr('k1627'),tr('k1668')],rows))
           result.replaceChildren(...[s.error?warn(s.error):null,...output(s.end)].filter(Boolean))
           const open=log.querySelector('details')?.open
-          const box=more('运行事件 · '+s.events.length,events(s.events))
+          const box=more(tr('k1669')+s.events.length,events(s.events))
           box.open=open||false
           log.replaceChildren(box)
         }finally{inFlight=false}
@@ -248,13 +249,13 @@
       const rpcRun=opts=>rpc('history',{run:runId,...opts})
       if(rollback){
         const plan=await rpc('rollback',{run:runId})
-        show(row(back(),history()),title('恢复这次运行修改的文件'),
-          warn('恢复会覆盖列出的工作区文件，运行记录将保留。'),plan.warnings.map(warn),
-          plan.exclusions.length?more('跳过的文件',pre(plan.exclusions)):null,
-          plan.paths.length?pre(plan.paths.join('\n')):empty('没有可恢复的文件。'),
-          plan.paths.length&&plan.token?row(danger('确认恢复文件',async()=>{
+        show(row(back(),history()),title(tr('k1670')),
+          warn(tr('k1671')),plan.warnings.map(warn),
+          plan.exclusions.length?more(tr('k1672'),pre(plan.exclusions)):null,
+          plan.paths.length?pre(plan.paths.join('\n')):empty(tr('k1557')),
+          plan.paths.length&&plan.token?row(danger(tr('k1673'),async()=>{
             const result=await rpc('rollback',{run:runId,token:plan.token,confirm:true})
-            notify('已恢复 '+result.changed+' 个文件')
+            notify(tr('k1674')+result.changed+tr('k1570'))
             await view({id,runId})
           })):null)
         return
@@ -263,24 +264,24 @@
       const source=stack(),detail=stack()
       const attempt=async n=>{
         const data=await rpcRun({activation:n.activation_id,attempt:n.attempt})
-        detail.replaceChildren(card(row(title(n.node_id),small('第 '+n.attempt+' 次尝试'),filler(),
-          action('download','下载 JSON',()=>download('node.json',print(data)))),n.error?warn(n.error):null,
-          name('输入'),pre(data.input),name('输出'),pre(data.output),
-          data.emits?.length?more('节点消息',pre(data.emits)):null,
-          data.diagnostics?more('诊断',pre(data.diagnostics)):null))
+        detail.replaceChildren(card(row(title(n.node_id),small(tr('k0777')+n.attempt+tr('k1675')),filler(),
+          action('download',tr('k0497'),()=>download('node.json',print(data)))),n.error?warn(n.error):null,
+          name(tr('k1676')),pre(data.input),name(tr('k0839')),pre(data.output),
+          data.emits?.length?more(tr('k1677'),pre(data.emits)):null,
+          data.diagnostics?more(tr('k0546'),pre(data.diagnostics)):null))
         detail.scrollIntoView({block:'nearest'})
       }
       show(row(back(),history(),filler(),code(state(h.end?.outcome))),title(h.start.title||h.start.workflow_id),
-        small(runId),h.start.input_text?more('输入',pre(h.start.input_text)):null,output(h.end),
-        row(button('使用此工作流继续',()=>view({workflow:h.start.workflow_id,id})),
-          button('检查文件恢复范围',()=>view({id,runId,rollback:true})),
-          action('download','下载运行记录',()=>download(runId+'.json',print(h))),
-          button('查看运行时源码',async()=>source.replaceChildren(pre((await rpcRun({source:true})).source)))),
-        source,reports(id),more('流程图',graph(h.start.manifest,h.attempts)),
-        title('节点记录'),detail,
-        table(['节点','尝试','状态','详情'],h.attempts.map(n=>[n.node_id,n.attempt,state(n.state),
-          n.attempt?button('输入和输出',()=>attempt(n)):'—'])),more('用量',pre(h.usage)),
-        more('事件',events(h.events)),more('进程输出',pre(h.outputs)))
+        small(runId),h.start.input_text?more(tr('k1676'),pre(h.start.input_text)):null,output(h.end),
+        row(button(tr('k1678'),()=>view({workflow:h.start.workflow_id,id})),
+          button(tr('k1679'),()=>view({id,runId,rollback:true})),
+          action('download',tr('k1680'),()=>download(runId+'.json',print(h))),
+          button(tr('k1681'),async()=>source.replaceChildren(pre((await rpcRun({source:true})).source)))),
+        source,reports(id),more(tr('k1682'),graph(h.start.manifest,h.attempts)),
+        title(tr('k1683')),detail,
+        table([tr('k1624'),tr('k1667'),tr('k1627'),tr('k0619')],h.attempts.map(n=>[n.node_id,n.attempt,state(n.state),
+          n.attempt?button(tr('k1684'),()=>attempt(n)):'—'])),more(tr('k1685'),pre(h.usage)),
+        more(tr('k1686'),events(h.events)),more(tr('k1687'),pre(h.outputs)))
       return
     }
     const data=await rpc('list')
@@ -288,16 +289,16 @@
     const session=data.sessions.find(s=>s.id===id)
     if(id&&!workflow){
       const runs=await rpc('history')
-      const label=input('工作流会话标题',session.title)
-      show(row(back(),code(session.workflow)),form('保存标题',label,async()=>{
-        await rpc('rename',{title:label.value});notify('已重命名')
-      }),small(session.cwd),row(primary('继续运行',()=>view({id,workflow:session.workflow})),
-        danger('删除会话',async()=>{
-          if(confirm('删除此工作流会话和运行记录？工作区文件将保留。')){
+      const label=input(tr('k1688'),session.title)
+      show(row(back(),code(session.workflow)),form(tr('k1440'),label,async()=>{
+        await rpc('rename',{title:label.value});notify(tr('k1689'))
+      }),small(session.cwd),row(primary(tr('k1690'),()=>view({id,workflow:session.workflow})),
+        danger(tr('k1444'),async()=>{
+          if(confirm(tr('k1691'))){
             await rpc('delete',{confirm:true})
             await view()
           }
-        })),reports(id),title('运行记录'),runs.map(r=>choice(r.title||r.run,
+        })),reports(id),title(tr('k1692')),runs.map(r=>choice(r.title||r.run,
           when(r.date)+' · '+state(r.outcome),()=>view({id,runId:r.run}))))
       return
     }
@@ -305,50 +306,50 @@
       const src=await rpc('inspect',{workflow})
       const ref={workflow,digest:src.digest,path:src.path}
       const model=select(api.panel.modelOptions(data.models),src.model)
-      const approve=check('已检查并信任该 Python 代码、依赖和解释器，允许执行检查和预览')
-      const directory=input('工作流运行目录',src.cwd)
+      const approve=check(tr('k1693'))
+      const directory=input(tr('k1694'),src.cwd)
       const options=()=>{
-        if(!src.builtin&&!approve.box.checked)throw new Error('请先检查并确认信任来源。')
+        if(!src.builtin&&!approve.box.checked)throw new Error(tr('k1695'))
         return {...ref,confirm:approve.box.checked,...(src.canChangeDirectory?{directory:directory.value.trim()}: {})}
       }
       const status=stack()
       directory.oninput=()=>status.replaceChildren()
       const validate=async()=>{
         const args=options()
-        status.replaceChildren(small('正在检查定义和运行环境…'))
+        status.replaceChildren(small(tr('k1696')))
         let report
         try{report=await rpc('validate',args)}catch(err){status.replaceChildren();throw err}
         if(!live()||src.canChangeDirectory&&args.directory!==directory.value.trim())return
-        const labels={resolve:'路径',read:'文件',metadata:'元数据',environment:'环境',load:'加载',graph:'流程图',bindings:'节点绑定'}
+        const labels={resolve:tr('k1697'),read:tr('k1698'),metadata:tr('k0387'),environment:tr('k1699'),load:tr('k0702'),graph:tr('k1682'),bindings:tr('k1700')}
         const passed=report.status==='pass'
-        status.replaceChildren(card(row(title(passed?'工作流检查通过':'工作流检查未通过'),filler(),
-          action('download','下载检查报告',()=>download(workflow+'-validation.json',print(report),'application/json'))),
+        status.replaceChildren(card(row(title(passed?tr('k1701'):tr('k1702')),filler(),
+          action('download',tr('k1703'),()=>download(workflow+'-validation.json',print(report),'application/json'))),
           small(report.target.path),row(report.stages.map(s=>code((labels[s.name]||s.name)+' · '+s.status))),
           report.diagnostics.map(d=>stack(warn(d.message),small([d.stage,d.file,d.line,d.column].filter(Boolean).join(' · ')),
-            d.hint?p(d.hint):null,d.source_line?pre(d.source_line):null)),more('完整检查结果',pre(report))))
+            d.hint?p(d.hint):null,d.source_line?pre(d.source_line):null)),more(tr('k1704'),pre(report))))
       }
       const previewFile=()=>{
         if(!src.readable.length)return null
         const member=select(src.readable)
-        member.setAttribute('aria-label','工作流包文件')
+        member.setAttribute('aria-label',tr('k1705'))
         const body=stack()
-        return card(title('包内文件'),small('可在确认前查看 1 MiB 以内的 Python、Markdown 和文本文件。'),
-          row(member,button('查看文件',async()=>{
+        return card(title(tr('k1706')),small(tr('k1707')),
+          row(member,button(tr('k1708'),async()=>{
             const file=member.value
             body.replaceChildren()
             const read=await rpc('inspectFile',{...ref,file})
             body.append(small(file),pre(read.source))
-            if(read.masked)body.prepend(warn('检测到可能的私密内容，已在此处隐藏。请在本机核对原文件。'))
+            if(read.masked)body.prepend(warn(tr('k1709')))
           })),body)
       }
       const preview=async()=>{
         const args=options()
         if(id&&src.model!==model.value)await rpc('model',{model:model.value})
         const plan=await rpc('preview',{...args,model:model.value})
-        const text=area('工作流输入','',4)
-        const timeout=input('超时秒数，0 表示不限','0','number')
-        const bridge=check('将本会话已选的 DSH 插件工具提供给本次运行的全部 Agent 节点')
-        const children=check('本次工作流的子 Agent 也可以调用这些工具')
+        const text=area(tr('k1710'),'',4)
+        const timeout=input(tr('k1711'),'0','number')
+        const bridge=check(tr('k1712'))
+        const children=check(tr('k1713'))
         children.node.hidden=true
         bridge.box.onchange=()=>{children.node.hidden=!bridge.box.checked;children.box.checked=false}
         const start=async()=>{
@@ -356,51 +357,51 @@
             dshTools:bridge.box.checked,dshChildren:bridge.box.checked&&children.box.checked})
           await view({key:task.key})
         }
-        show(row(back(),backTo('源码与模型',()=>view({id,workflow}))),title(plan.manifest.title||workflow),
+        show(row(back(),backTo(tr('k1714'),()=>view({id,workflow}))),title(plan.manifest.title||workflow),
           small(plan.manifest.description||''),row(code(plan.approval),name(plan.model||src.model),small(plan.workspace.primary_cwd)),
-          field('输入',text),field('超时秒数，0 表示不限',timeout),
+          field(tr('k1676'),text),field(tr('k1711'),timeout),
           plan.manifest.nodes.some(n=>n.kind==='agent')?[bridge.node,children.node]:null,
           plan.warnings.map(w=>warn(w.message||print(w))),
-          plan.bindings?card(title('此次将使用下列插件'),pre(plan.bindings)):null,
-          graph(plan.manifest),more('运行环境和完整定义',pre(plan.environment),pre(plan.workspace),
+          plan.bindings?card(title(tr('k1715')),pre(plan.bindings)):null,
+          graph(plan.manifest),more(tr('k1716'),pre(plan.environment),pre(plan.workspace),
             pre(plan.manifest),pre(plan.nodes),small(plan.digest)),
-          warn('确认运行后，iCode 将记录此次信任的定义和插件绑定。Python 节点可直接访问本机。'),
-          row(primary('确认运行',start)))
+          warn(tr('k1717')),
+          row(primary(tr('k1718'),start)))
       }
       show(row(back(),id?history():null,code(origin[src.origin]||src.origin)),title(src.title||workflow),small(src.path),
-        src.canChangeDirectory?stack(small('运行目录仅用于此工作流。主聊天的目录保持不变。'),
+        src.canChangeDirectory?stack(small(tr('k1719')),
           row(directory,pick(directory)),recentDirectories(directory)):
-          small((id?'历史会话的运行目录 · ':'已绑定来源目录 · ')+src.cwd),
-        field(id?'会话模型，预览前保存选择':'默认模型',model),
-        more('来源摘要',pre(src.digest),pre(src.files)),pre(src.environment),
-        more('查看 Python 源码',pre(src.source)),previewFile(),
-        src.builtin?null:warn('检查和预览会加载并执行工作流的 Python 代码。请先核对源码、工作流目录中的依赖和运行环境。'),
+          small((id?tr('k1720'):tr('k1721'))+src.cwd),
+        field(id?tr('k1722'):tr('k1723'),model),
+        more(tr('k1724'),pre(src.digest),pre(src.files)),pre(src.environment),
+        more(tr('k1725'),pre(src.source)),previewFile(),
+        src.builtin?null:warn(tr('k1726')),
         src.builtin?null:approve.node,
-        status,row(primary('生成预览',preview),
-          ['workdir','global'].includes(src.origin)?button('检查定义',validate):null,
-          action('download','下载源码',()=>download(workflow+'.py',src.source)),
-          !src.builtin&&!id?danger('删除入口文件',async()=>{
-            if(confirm('将删除 '+src.path+'，保留历史运行记录。确定继续？')){
+        status,row(primary(tr('k1727'),preview),
+          ['workdir','global'].includes(src.origin)?button(tr('k1728'),validate):null,
+          action('download',tr('k1180'),()=>download(workflow+'.py',src.source)),
+          !src.builtin&&!id?danger(tr('k1729'),async()=>{
+            if(confirm(tr('k1730')+src.path+tr('k1731'))){
               await rpc('removeSource',{...ref,confirm:true});await view()
             }
           }):null))
       return
     }
-    const query=input('查找工作流、目录和历史记录')
+    const query=input(tr('k1732'))
     const results=stack()
     query.oninput=()=>{
       const match=o=>JSON.stringify(o).toLowerCase().includes(query.value.trim().toLowerCase())
       const sources=data.items.filter(match)
       const history=data.sessions.filter(match)
-      results.replaceChildren(title('工作流定义'),...sources.map(s=>choice(s.title||s.workflow,
+      results.replaceChildren(title(tr('k1733')),...sources.map(s=>choice(s.title||s.workflow,
         (origin[s.origin]||s.origin)+' · '+s.workflow,()=>view({workflow:s.workflow}))),
-        !sources.length?empty('当前目录下没有匹配的工作流。'):small(data.cwd),
-        title('历史会话'),...(history.length?history.map(s=>choice(s.title,
-          state(s.status)+' · '+s.count+' 次 · '+when(s.updated)+' · '+s.cwd,()=>view({id:s.id}))):[empty('暂无历史记录。')]))
+        !sources.length?empty(tr('k1734')):small(data.cwd),
+        title(tr('k1735')),...(history.length?history.map(s=>choice(s.title,
+          state(s.status)+' · '+s.count+tr('k1736')+when(s.updated)+' · '+s.cwd,()=>view({id:s.id}))):[empty(tr('k1737'))]))
     }
     query.oninput()
-    show(data.live.map(s=>choice(s.workflow,s.pending?'等待交互 · '+s.pending:'正在运行',()=>view({key:s.key}))),
-      query,results,data.skipped.length?more('未加载',pre(data.skipped)):null,
-      data.shadowed.length?more('同名定义',pre(data.shadowed)):null)
+    show(data.live.map(s=>choice(s.workflow,s.pending?tr('k1738')+s.pending:tr('k1739'),()=>view({key:s.key}))),
+      query,results,data.skipped.length?more(tr('k1019'),pre(data.skipped)):null,
+      data.shadowed.length?more(tr('k1740'),pre(data.shadowed)):null)
   }
 })()

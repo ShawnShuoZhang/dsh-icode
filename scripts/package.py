@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 REQUIRED_RESOURCES = {
     "package.json", "src/index.js", "src/client.js", "src/config-schema.js", "backend/main.py",
     "start.cmd", "start-desktop.cmd", "node_modules/ws/package.json",
-    "tests/fixtures/echo/package.json", "tests/run-web.js", "docs/DETAIL.md", "docs/COVERAGE.md",
+ "tests/fixtures/echo/package.json", "tests/run-web.js", "docs/DETAIL.md", "docs/DETAIL.en.md", "docs/COVERAGE.md",
     "docs/ACCEPTANCE.md", "docs/ENTRY-AUDIT.md",
     "locale/en.json", "locale/zh.json", "icon.svg", "cordis.patch.yml", "README.md",
     "docs/compat/contract.md", "docs/compat/matrix.json", "docs/compat/roadmap.md",

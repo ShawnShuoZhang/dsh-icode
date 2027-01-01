@@ -1,18 +1,19 @@
 // iCode-only pages, mounted beside the existing DSH workspace and composer.
 // Always insert remote strings as text nodes, including logs, tool output and patches.
 (() => {
+  const tr=globalThis.__DSH_ICODE_I18N__.t
   const api=window.dshIcode
   if(!api?.isIcode) return
   const pages={}, titles={
-    sessions:'会话记录', workspace:'工作区', workflow:'工作流', btw:'顺便问', tasks:'运行状态',
-    diff:'文件变更',rollback:'回滚',usage:'用量统计',trajectory:'执行轨迹',runtime:'运行环境',
-    models:'模型',agents:'Agent',approval:'审批',settings:'iCode 设置',skills:'技能',plugins:'iCode 插件',mcp:'MCP',
-    hookLog:'钩子记录',debug:'调试事件',hooks:'Hooks',sandbox:'沙箱',shortcuts:'快捷提示',buddy:'伙伴',man:'命令手册',help:'帮助',
-    theme:'主题',language:'语言',chdir:'切换目录',rename:'会话信息',forked:'已创建 iCode 分支',clear:'清除会话',inject:'补充消息',
-    steer:'调整方向',retry:'重试',copy:'复制',fold:'上下文与压缩历史',tools:'DSH 工具',
-    grants:'授权记录',rsi:'RSI 评测',requests:'待处理请求',export:'导出会话',
-    diagram:'图表',access:'会话交接',
-    guide:'用户指南',diagnostics:'模块日志',history:'提示历史',migrate:'会话迁移',palette:'终端主题',editor:'编辑草稿',
+    sessions:tr('k0623'), workspace:tr('k0624'), workflow:tr('k0109'), btw:tr('k0625'), tasks:tr('k0626'),
+    diff:tr('k0627'),rollback:tr('k0628'),usage:tr('k0629'),trajectory:tr('k0630'),runtime:tr('k0106'),
+    models:tr('k0266'),agents:'Agent',approval:tr('k0631'),settings:tr('k0116'),skills:tr('k0406'),plugins:tr('k0111'),mcp:'MCP',
+    hookLog:tr('k0118'),debug:tr('k0119'),hooks:'Hooks',sandbox:tr('k0632'),shortcuts:tr('k0633'),buddy:tr('k0084'),man:tr('k0634'),help:tr('k0635'),
+    theme:tr('k0636'),language:tr('k0637'),chdir:tr('k0638'),rename:tr('k0189'),forked:tr('k0639'),clear:tr('k0640'),inject:tr('k0641'),
+    steer:tr('k0642'),retry:tr('k0643'),copy:tr('k0006'),fold:tr('k0644'),tools:tr('k0117'),
+    grants:tr('k0645'),rsi:tr('k0646'),requests:tr('k0101'),export:tr('k0647'),
+    diagram:tr('k0648'),access:tr('k0649'),
+    guide:tr('k0650'),diagnostics:tr('k0651'),history:tr('k0652'),migrate:tr('k0653'),palette:tr('k0654'),editor:tr('k0655'),
   }
   const key='dsh-icode.page'
   // Chat actions stay with the composer. Browsing and configuration use
@@ -67,7 +68,7 @@
       counts.set(label,(counts.get(label)||0)+1)
       return [id,label]
     })
-    return rows.map(([id,label])=>[id,counts.get(label)>1?label+'（'+id+'）':label])
+    return rows.map(([id,label])=>[id,counts.get(label)>1?label+tr('k0089')+id+tr('k0283'):label])
   }
   function error(err,view=topView()){
     const message=err?.message||String(err)
@@ -124,10 +125,10 @@
   const backTo=(label,run)=>action('chevron-left',label,run,{showLabel:true})
   function pauseButton(change,suffix=''){
     let paused=false
-    const node=action('pause','暂停'+suffix,()=>{
+    const node=action('pause',tr('k0656')+suffix,()=>{
       paused=!paused
       change(paused)
-      setAction(node,paused?'play':'pause',(paused?'继续':'暂停')+suffix)
+      setAction(node,paused?'play':'pause',(paused?tr('k0657'):tr('k0656'))+suffix)
     })
     return node
   }
@@ -136,7 +137,7 @@
     const node=action('copy',label,async()=>{
       if(!await copy(typeof value==='function'?value():value,true))return
       clearTimeout(timer)
-      setAction(node,'check',label,{...options,help:'已复制'})
+      setAction(node,'check',label,{...options,help:tr('k0005')})
       timer=setTimeout(()=>setAction(node,'copy',label,options),1000)
     },options)
     return node
@@ -163,11 +164,11 @@
     const {name,main,slot,tab,dismiss=close}=view
     const side=sidePages.has(name)
     const title=(tab&&sessionViews[name])||titles[name]||name
-    const contents=view.contents=e('div',{class:'di-body','data-view':name},p('读取中…'))
+    const contents=view.contents=e('div',{class:'di-body','data-view':name},p(tr('k0265')))
     const errorBar=view.errorBar=e('div',{class:'di-error',role:'alert',hidden:true})
-    const closeButton=action('close','返回对话',dismiss,{cls:'di-close',help:'返回对话 (Esc)'})
-    const refresh=action('refresh','刷新',()=>slot?view.remount(view.options):open(name,{...view.options,args:'',approved:false}),{cls:'di-refresh'})
-    const toggle=action('panel-left','展开侧栏',()=>services.layout?.toggleSidebar?.(),{cls:'di-sidebar-toggle'})
+    const closeButton=action('close',tr('k0658'),dismiss,{cls:'di-close',help:tr('k0659')})
+    const refresh=action('refresh',tr('k0660'),()=>slot?view.remount(view.options):open(name,{...view.options,args:'',approved:false}),{cls:'di-refresh'})
+    const toggle=action('panel-left',tr('k0661'),()=>services.layout?.toggleSidebar?.(),{cls:'di-sidebar-toggle'})
     toggle.setAttribute('data-sidebar-opener','')
     const root=view.frame=e(main||slot?'section':side?'aside':'dialog',{
       class:'di-panel '+(tab?'di-conversation':side?slot?'di-dock':'di-drawer':main?'di-page':'di-action'),
@@ -189,7 +190,7 @@
       if(host)host.replaceChildren(root)
       const layout=services.layout
       if(typeof layout?.selectPanel==='function'){
-        try{layout.selectPanel(key)}catch(error){api.panel?.error?.('DSH 面板切换失败：'+(error?.message||error))}
+        try{layout.selectPanel(key)}catch(error){api.panel?.error?.(tr('k0662')+(error?.message||error))}
       }
     }else{
       root.onclick=ev=>{
@@ -199,14 +200,14 @@
       }
       if(dialogPages.has(name)){
         root.setAttribute('aria-modal','true')
-        closeButton.setAttribute('aria-label','关闭'+title)
-        closeButton.title='关闭'+title+' (Esc)'
+        closeButton.setAttribute('aria-label',tr('k0077')+title)
+        closeButton.title=tr('k0077')+title+' (Esc)'
       }
       if(name==='settings'){
         root.classList.add('di-settings')
         root.setAttribute('data-shortcut-modal','settings')
-        closeButton.setAttribute('aria-label','关闭设置')
-        closeButton.title='关闭设置 (Esc)'
+        closeButton.setAttribute('aria-label',tr('k0663'))
+        closeButton.title=tr('k0664')
         view.actions=e('div',{class:'di-setting-actions'})
         root.replaceChildren(e('header',{},e('h2',{},title),view.actions,closeButton),errorBar,contents)
       }
@@ -231,7 +232,7 @@
     // Navigation closes transient UI, never the session's selected DSH
     // view. In particular /new and /exit must not write "chat" to it.
     const view=overlayView||activeView
-    if(view?.isDirty?.()&&!confirm('有尚未保存的设置，确定放弃修改？'))return false
+    if(view?.isDirty?.()&&!confirm(tr('k0665')))return false
     const main=view?.main
     dispose(view)
     if(!main)return
@@ -240,16 +241,16 @@
     try{
       const info=layout?.panelInfo
       if(typeof info?.getSnapshot==='function')activePanelId=info.getSnapshot()?.activePanelId??null
-    }catch(error){api.panel?.error?.('读取 DSH 面板状态失败：'+(error?.message||error))}
+    }catch(error){api.panel?.error?.(tr('k0666')+(error?.message||error))}
     if(activePanelId===key&&typeof layout?.selectPanel==='function'){
-      try{layout.selectPanel(null)}catch(error){api.panel?.error?.('DSH 面板关闭失败：'+(error?.message||error))}
+      try{layout.selectPanel(null)}catch(error){api.panel?.error?.(tr('k0667')+(error?.message||error))}
       requestAnimationFrame(()=>{
         if(api.selected()&&!activeView)document.querySelector('[data-composer-input]')?.focus({preventScroll:true})
       })
     }
   }
   async function choose(id){
-    if(!services.select)throw new Error('DSH 会话列表尚未就绪')
+    if(!services.select)throw new Error(tr('k0668'))
     close()
     await services.select(id)
   }
@@ -264,12 +265,12 @@
     })
   }
   function draft(text,sessionId=topView()?.sessionId,dismiss=close){
-    if(!text||sessionId!==current())throw new Error('请先打开对应的 iCode 聊天。')
+    if(!text||sessionId!==current())throw new Error(tr('k0669'))
     const binding=services.service('sessions')?.binding(sessionId)
     const input=services.service('conversation')?.input
-    if(!binding||!input)throw new Error('请先打开聊天输入框。')
+    if(!binding||!input)throw new Error(tr('k0670'))
     const result=input.requestDraftInitialization(binding,{prompt:text,whenDraftExists:'append'})
-    if(result!=='applied')throw new Error('输入框正在处理消息，请稍后重试。')
+    if(result!=='applied')throw new Error(tr('k0671'))
     dismiss()
     document.querySelector('[data-composer-input]')?.focus()
   }
@@ -367,7 +368,7 @@
       if(view.contents.querySelector('details[open],.di-session-data,[aria-expanded=true],input:focus,select:focus')||view.edited){
         const button=view.frame.querySelector('.di-refresh')
         button.dataset.stale=''
-        button.title='有新数据，点击刷新'
+        button.title=tr('k0672')
         button.setAttribute('aria-description',button.title)
         return
       }
@@ -403,7 +404,7 @@
   }
   async function open(name,options={}){
     if(!api.selected())return
-    if(!Object.hasOwn(pages,name))return error('这个面板尚未加载，请刷新 iCode 页面')
+    if(!Object.hasOwn(pages,name))return error(tr('k0673'))
     let sessionId=options.sessionId||current()
     const side=sidePages.has(name)
     const overlay=dialogPages.has(name)||side
@@ -446,7 +447,7 @@
     if(!live())return
     if(!api.selected()||!sessionId||!services.layout){
       dispose(view)
-      if(api.selected())error('请先从工作区新建或打开一个 iCode 会话。')
+      if(api.selected())error(tr('k0674'))
       return
     }
     view.sessionId=sessionId
@@ -484,10 +485,10 @@
     setTimeout(()=>URL.revokeObjectURL(url),5000)
   }
   async function copy(text,quiet=false){
-    if(!text)throw new Error('没有可复制的消息')
+    if(!text)throw new Error(tr('k0675'))
     try{
       if(await api.panel.writeClipboard(text)){
-        if(!quiet)notify('已复制')
+        if(!quiet)notify(tr('k0005'))
         return true
       }
     }catch{ /* Offer manual copy if the host or browser refused clipboard access. */ }
@@ -531,7 +532,7 @@
           await new Promise(requestAnimationFrame)
         }
         active?.focus?.({preventScroll:true})
-        if(buttons.length)notify(expand?'已展开工具详情':'已折叠工具详情')
+        if(buttons.length)notify(expand?tr('k0676'):tr('k0677'))
         else await open('fold',ui)
         return
       }
@@ -550,9 +551,9 @@
     if(event.toolCount!=null)window.dispatchEvent(new CustomEvent('icode:status',{detail:{id,toolCount:event.toolCount}}))
     if(event.hookCount!=null)window.dispatchEvent(new CustomEvent('icode:status',{detail:{id,hookCount:event.hookCount}}))
     const labels={InvocationToolCallStart:event.tool_name,InvocationToolCallProgress:event.tool_name,
-      InvocationRetryAttempt:'正在重试',InvocationPaused:'子任务等待处理',InvocationCompactionStarted:'压缩上下文',
-      InvocationCompactionFinished:'运行中',InvocationToolCallResult:'运行中',InvocationSteered:'已调整方向',
-      ImageAttachmentCompressionStarted:'压缩图片 · '+event.image_count,ImageAttachmentCompressionFinished:'运行中'}
+      InvocationRetryAttempt:tr('k0678'),InvocationPaused:tr('k0679'),InvocationCompactionStarted:tr('k0680'),
+      InvocationCompactionFinished:tr('k0094'),InvocationToolCallResult:tr('k0094'),InvocationSteered:tr('k0681'),
+      ImageAttachmentCompressionStarted:tr('k0682')+event.image_count,ImageAttachmentCompressionFinished:tr('k0094')}
     if(labels[event.kind])status(id,labels[event.kind])
   }
   window.addEventListener('keydown',ev=>{
@@ -591,9 +592,25 @@
       else void open('settings')
     }
   },true)
+  // One explicit language action updates the native iCode backend preference
+  // first, then asks the official DSH locale service to switch. DSH owns its
+  // own shell and other tabs; this never writes their localization directly.
+  async function applyLanguage(id){
+    const locale=services.service?.('locale')
+    if(!locale||typeof locale.setLocale!=='function')throw new Error(tr('k1742'))
+    const native=globalThis.__DSH_ICODE_I18N__.nativeLocale(id)
+    // Remember the explicit selection before the official switch so a locale-
+    // mismatch document rebuild starts in the selected dictionary.
+    globalThis.__DSH_ICODE_I18N__.rememberLocale(id)
+    const sessionId=current()
+    const info=await request('config/settings',{sessionId})
+    await request('config/saveSettings',{sessionId,updates:{'ui.locale':native},confirm:true,revision:info.revision})
+    locale.setLocale(id)
+    return {id,native}
+  }
   api.panel={pages,titles,key,attach,dock,sessionViews,connectSession,observeDetails,linkStats,missingReports,conversation,leftMain,selectionChanged,active:()=>topView()?.name,
     bind:value=>{services=value},service:key=>services.service?.(key),
-    current,open,close,choose,chooseFork,handle,run,request,copy,draft,download,notify,error,status,activity,
+    current,open,close,choose,chooseFork,handle,run,request,copy,draft,download,notify,error,status,activity,applyLanguage,
     e,p,small,row,stack,card,title,pre,more,field,input,area,select,modelOptions,button,primary,danger,check,jump,
     icon,action,copyButton,pauseButton,backTo}
 })()

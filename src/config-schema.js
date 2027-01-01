@@ -1,14 +1,16 @@
+import './i18n.js'
+const tr=globalThis.__DSH_ICODE_I18N__.t
 // Standard Schema for the Cordis/DSH plugin config. Kept dependency-free so
 // the shipped package only needs ws; Cordis consumes Config["~standard"].
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const issue = (path, message) => ({message, path: path.map(key => ({key}))})
 const stringList = (path, value, label) => {
-  if (!Array.isArray(value)) return {issue: issue(path, label + ' 必须是字符串数组（例如 ["test_echo"]）')}
+  if (!Array.isArray(value)) return {issue: issue(path, label + tr('k0272'))}
   const seen = new Set()
   for (let i = 0; i < value.length; i++) {
     const item = value[i]
-    if (typeof item !== 'string' || !item.trim()) return {issue: issue([...path, i], label + ' 的每一项必须是非空工具名字符串')}
-    if (seen.has(item)) return {issue: issue([...path, i], label + ' 不应重复列出工具：' + item)}
+    if (typeof item !== 'string' || !item.trim()) return {issue: issue([...path, i], label + tr('k0273'))}
+    if (seen.has(item)) return {issue: issue([...path, i], label + tr('k0274') + item)}
     seen.add(item)
   }
   return {value: [...value]}
@@ -18,23 +20,23 @@ export function validateConfig(raw) {
   if (raw === undefined || raw === null) raw = {}
   const issues = []
   if (!isRecord(raw)) {
-    issues.push(issue([], 'dsh-icode 配置必须是对象，例如 { tools: { enabled: true } }'))
+    issues.push(issue([], tr('k0275')))
     return {issues}
   }
   const config = {}
   for (const key of Object.keys(raw)) {
-    if (key !== 'tools') issues.push(issue([key], '不支持的 dsh-icode 配置键：' + key + '；当前仅支持 tools'))
+    if (key !== 'tools') issues.push(issue([key], tr('k0276') + key + tr('k0277')))
   }
   if (raw.tools !== undefined && !isRecord(raw.tools)) {
-    issues.push(issue(['tools'], 'tools 必须是对象，可包含 enabled/allow/deny'))
+    issues.push(issue(['tools'], tr('k0278')))
   } else if (isRecord(raw.tools)) {
     const tools = {}
     const known = new Set(['enabled', 'allow', 'deny'])
     for (const key of Object.keys(raw.tools)) {
-      if (!known.has(key)) issues.push(issue(['tools', key], '不支持的 tools 配置键：' + key + '；仅支持 enabled/allow/deny'))
+      if (!known.has(key)) issues.push(issue(['tools', key], tr('k0279') + key + tr('k0280')))
     }
     if (raw.tools.enabled !== undefined) {
-      if (typeof raw.tools.enabled !== 'boolean') issues.push(issue(['tools', 'enabled'], 'tools.enabled 必须是布尔值 true/false'))
+      if (typeof raw.tools.enabled !== 'boolean') issues.push(issue(['tools', 'enabled'], tr('k0281')))
       else tools.enabled = raw.tools.enabled
     }
     if (raw.tools.allow !== undefined) {
@@ -57,7 +59,7 @@ export function validateConfig(raw) {
 export function normalizedConfig(raw) {
   const checked = validateConfig(raw)
   if (checked.issues) {
-    throw new TypeError('dsh-icode 配置无效：\n' + checked.issues.map(item => ' - ' + item.message + (item.path.length ? '（' + item.path.map(part => part.key).join('.') + '）' : '')).join('\n'))
+    throw new TypeError(tr('k0282') + checked.issues.map(item => ' - ' + item.message + (item.path.length ? tr('k0089') + item.path.map(part => part.key).join('.') + tr('k0283') : '')).join('\n'))
   }
   return checked.value
 }
@@ -72,16 +74,28 @@ export function normalizedConfig(raw) {
 import Schema from './vendor/schemastery.js'
 
 const toolsSchema = Schema.object({
-  enabled: Schema.boolean().default(true).description('是否启用 DSH 工具桥；仅显式 allow 列出的工具可被授权。'),
-  allow: Schema.array(Schema.string()).description('显式允许的 DSH 工具名（非空、不重复；默认未配置即全部隐藏）。'),
-  deny: Schema.array(Schema.string()).description('显式拒绝的 DSH 工具名；deny 始终优先于 allow。'),
-}).volatile().description('DSH 工具桥配置；改动由 DSH 配置页写入 dsh-icode 的 profile patch。')
+  enabled: Schema.boolean().default(true).description(tr('k0284')),
+  allow: Schema.array(Schema.string()).description(tr('k0285')),
+  deny: Schema.array(Schema.string()).description(tr('k0286')),
+}).volatile().description(tr('k0287'))
 
 const standard = Object.freeze({
     version: 1,
     vendor: 'dsh-icode',
     validate: validateConfig,
 })
-const nativeConfig = Schema.object({tools: toolsSchema}).description('dsh-icode：DSH/iCode 双后端切换与 DSH 工具桥配置。')
+const nativeConfig = Schema.object({tools: toolsSchema}).description(tr('k0288'))
+// Schemastery normally captures description strings at construction. Expose
+// them as getters so Cordis Config projection follows the request locale that
+// index.js applies before projecting the schema (English under DSH en, Chinese
+// under zh), without rebuilding or re-registering the Config object.
+const localizeDescription=(node,key)=>Object.defineProperty(node.meta,'description',{
+  enumerable:true,configurable:true,get:()=>tr(key),
+})
+localizeDescription(nativeConfig,'k0288')
+localizeDescription(toolsSchema,'k0287')
+localizeDescription(toolsSchema.dict.enabled,'k0284')
+localizeDescription(toolsSchema.dict.allow,'k0285')
+localizeDescription(toolsSchema.dict.deny,'k0286')
 Object.defineProperty(nativeConfig, '~standard', {value: standard, enumerable: true})
 export const Config = Object.freeze(nativeConfig)

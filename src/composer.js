@@ -1,5 +1,6 @@
 // iCode input features on the existing DSH per-session composer.
 (() => {
+  const tr=globalThis.__DSH_ICODE_I18N__.t
   const api=window.dshIcode
   if(!api?.isIcode)return
   const {pages,service,close,open,notify,error,request,current,e,row,card,input,area,primary,button,action,copyButton,
@@ -11,10 +12,10 @@
 
   function imageChoice(choice,signal){
     return new Promise(resolve=>{
-      const label='当前模型不支持图片'
+      const label=tr('k0218')
       const {options}=choice
       const models=api.panel.select(api.panel.modelOptions(options))
-      models.setAttribute('aria-label','支持图片的模型')
+      models.setAttribute('aria-label',tr('k0219'))
       const dialog=e('dialog',{class:'di-panel di-image-choice','aria-label':label,
         onkeydown:ev=>ev.stopPropagation(),onclose:()=>{
           signal?.removeEventListener('abort',cancel)
@@ -22,10 +23,10 @@
           resolve({mode:dialog.returnValue,model:models.value})
         }},
         e('h3',{},label),
-        e('p',{},choice.model+' 无法读取此次提交的 '+choice.count+' 张图片。可以仅发送本机文件路径，或返回编辑。'),
-        options.length?card(small('切换后，本会话的后续消息也将使用所选模型。'),
-          row(models,primary('切换模型并发送图片',()=>dialog.close('vision')))):null,
-        row(button('返回编辑',()=>dialog.close()),filler(),button('仅发送本机路径',()=>dialog.close('paths'))))
+        e('p',{},choice.model+tr('k0220')+choice.count+tr('k0221')),
+        options.length?card(small(tr('k0222')),
+          row(models,primary(tr('k0223'),()=>dialog.close('vision')))):null,
+        row(button(tr('k0224'),()=>dialog.close()),filler(),button(tr('k0225'),()=>dialog.close('paths'))))
       const cancel=()=>dialog.close()
       document.body.append(dialog)
       dialog.showModal()
@@ -48,7 +49,7 @@
       const value=(await response.clone().json()).result?.value
       if(value?.inUse){
         void open('access',{sessionId:req.sessionId,unsent:true})
-        return refused('会话正在其他 iCode 窗口使用。请完成交接后再发送。')
+        return refused(tr('k0226'))
       }
       if(!value?.imageChoice)return response
       const selected=await imageChoice(value.imageChoice,init.signal)
@@ -58,7 +59,7 @@
         await request('session/selectModel',{sessionId:req.sessionId,provider:'icode',model:selected.model})
         return send('vision')
       }
-      return refused('已取消发送，请检查图片或模型。')
+      return refused(tr('k0227'))
     }
     return send(req.content?.some(p=>p.type!=='text'||p.text.includes('@'))?'ask':undefined)
   }
@@ -72,7 +73,7 @@
     for(const slot of slots){
       const {offset,length}=slot.it
       let marker
-      do{marker='〔引用 '+(++i)+'〕'}while(draft.text.includes(marker))
+      do{marker=tr('k0228')+(++i)+tr('k0229')}while(draft.text.includes(marker))
       slot.marker=marker
       slot.text=draft.text.slice(offset,offset+length)
       value+=draft.text.slice(pos,offset)+marker
@@ -84,13 +85,13 @@
       const result={references:[],quotes:[]}
       const order=slots.map(s=>({...s,index:value.indexOf(s.marker)})).filter(s=>s.index>=0).sort((a,b)=>a.index-b.index)
       for(const {kind,it,index,marker,text:part} of order){
-        if(value.lastIndexOf(marker)!==index)throw new Error('引用标记重复 · '+marker)
+        if(value.lastIndexOf(marker)!==index)throw new Error(tr('k0230')+marker)
         text+=value.slice(pos,index)
         result[kind].push({...it,offset:text.length})
         text+=part
         pos=index+marker.length
       }
-      if(order.length!==slots.length&&!confirm('将移除 '+(slots.length-order.length)+' 条引用。确定继续？'))return
+      if(order.length!==slots.length&&!confirm(tr('k0231')+(slots.length-order.length)+tr('k0232')))return
       result.text=text+value.slice(pos)
       if(draft.command){
         const token=draft.command.token.trimEnd()
@@ -110,12 +111,12 @@
       if(it.appearance==='folder'){
         const listing=await request('workspaceFiles/list',args)
         return stack(small(path),pre(listing.entries.slice(0,80).map(r=>r.name+(r.type==='directory'?'/':'')).join('\n')),
-          listing.entries.length>80||listing.truncated?small('仅显示前 80 项'):null)
+          listing.entries.length>80||listing.truncated?small(tr('k0233')):null)
       }
       const ext=path.split('.').at(-1).toLowerCase()
       if(['png','jpg','jpeg','gif','webp'].includes(ext)){
         const files=api.workspaceFiles
-        if(!files)throw new Error('请在 DSH 中启用工作区文件插件')
+        if(!files)throw new Error(tr('k0234'))
         const result=await files.readBytes(sessionId,{path},{},signal)
         if(!result.ok)throw new Error(result.error.message)
         signal.throwIfAborted()
@@ -126,32 +127,32 @@
       }
       const file=await request('workspaceFiles/read',{...args,range:{limit:160}})
       return stack(small(path),pre(file.text.slice(0,32768)),
-        !file.eof||file.text.length>32768?small('仅显示文件开头'):null)
+        !file.eof||file.text.length>32768?small(tr('k0235')):null)
     }
     if(it.appearance==='session'||/dsh-(session|plugin):/.test(it.ref)){
       // The byte cap is shared by all session mentions in one submission.
       const mention=slots.filter(s=>s.kind==='references'&&/dsh-(session|plugin):/.test(s.it.ref))
         .map(s=>s.it.ref).join(' ')
       const refs=await request('session/referencePreview',{sessionId,mention})
-      return stack(p('以下内容按当前草稿中的会话和插件引用汇总，发送时将重新读取。'),
-        refs.map(r=>r.messages?card(row(code(r.label),r.truncated?small('已截取最近内容'):null),
-          r.messages.map(m=>stack(small(m.role==='user'?'用户':'助手'),pre(m.text)))):pre(r)),
-        !refs.length?small('没有可用的引用内容。'):null)
+      return stack(p(tr('k0236')),
+        refs.map(r=>r.messages?card(row(code(r.label),r.truncated?small(tr('k0237')):null),
+          r.messages.map(m=>stack(small(m.role==='user'?tr('k0238'):tr('k0239')),pre(m.text)))):pre(r)),
+        !refs.length?small(tr('k0240')):null)
     }
     return pre(slot.text)
   }
   pages.editor=async({show,sessionId,live,signal,call})=>{
     const target=composer(sessionId)
     const draft=target?.draftSnapshot
-    if(!draft)throw new Error('此会话还没有可编辑的输入框。')
+    if(!draft)throw new Error(tr('k0241'))
     const {value,slots,assemble}=editable(draft)
-    const text=area('编辑聊天草稿',value,16)
+    const text=area(tr('k0242'),value,16)
     const count=small()
-    const update=()=>{count.textContent=Array.from(text.value).length+' 字符 · '+text.value.split('\n').length+' 行'}
+    const update=()=>{count.textContent=Array.from(text.value).length+tr('k0243')+text.value.split('\n').length+tr('k0244')}
     update()
     text.oninput=update
-    const file=e('input',{type:'file',hidden:true,'aria-label':'选择任务文件'})
-    const choose=action('upload','导入任务文件',()=>file.click(),{showLabel:true,help:'选取不超过 1 MiB 的文本，在光标处插入正文'})
+    const file=e('input',{type:'file',hidden:true,'aria-label':tr('k0245')})
+    const choose=action('upload',tr('k0246'),()=>file.click(),{showLabel:true,help:tr('k0247')})
     file.onchange=async()=>{
       const item=file.files[0]
       if(!item||!live())return
@@ -159,7 +160,7 @@
       const before=text.value,at=text.selectionStart
       choose.disabled=true
       try{
-        if(item.size>1024*1024)throw new Error('任务文件超过 1 MiB。')
+        if(item.size>1024*1024)throw new Error(tr('k0248'))
         const data=await new Promise((resolve,reject)=>{
           const reader=new FileReader()
           reader.onload=()=>resolve(reader.result.split(',')[1])
@@ -169,50 +170,50 @@
         if(!live())return
         const task=await request('icode/taskText',{data})
         if(!live())return
-        if(text.value!==before)throw new Error('草稿已变化，请重新选择插入位置。')
+        if(text.value!==before)throw new Error(tr('k0249'))
         if(slots.some(({marker})=>{
           const i=before.indexOf(marker)
           return task.text.includes(marker)||(i>=0&&i<at&&at<i+marker.length)
         }))
-          throw new Error('任务文本或插入位置与引用标记冲突。')
+          throw new Error(tr('k0250'))
         text.setRangeText(task.text,at,at,'end')
         update()
         text.focus()
-        notify('已插入 '+item.name+' · '+task.encoding+'，请核对后再发送。')
+        notify(tr('k0251')+item.name+' · '+task.encoding+tr('k0252'))
       }catch(err){if(live())error(err)}finally{choose.disabled=false}
     }
-    const save=primary('更新草稿',()=>{
+    const save=primary(tr('k0253'),()=>{
       if(!live()||current()!==sessionId||composer()!==target||target.draftSnapshot!==draft)
-        throw new Error('会话或草稿已变化，无法直接覆盖。请先复制编辑内容。')
+        throw new Error(tr('k0254'))
       const result=assemble(text.value)
       if(!result)return
       if(target.requestDraftInitialization({prompt:result,whenDraftExists:'replace'})!=='applied')
-        throw new Error('当前输入框繁忙，请稍后重试。')
+        throw new Error(tr('k0255'))
       close()
       target.focus()
     })
     const keymap=await api.panel.editorKeys({text,slots,save,update,call,signal,live})
     if(!live())return
-    const find=input('查找草稿内容')
+    const find=input(tr('k0256'))
     const next=()=>{
       if(!find.value)return
       const index=text.value.indexOf(find.value,text.selectionEnd)
       const start=index<0?text.value.indexOf(find.value):index
-      if(start<0)return notify('未找到匹配内容')
+      if(start<0)return notify(tr('k0257'))
       text.focus()
       text.setSelectionRange(start,start+find.value.length)
     }
     find.onkeydown=ev=>{if(ev.key==='Enter'&&!ev.isComposing){ev.preventDefault();next()}}
-    show(row(find,action('chevron-down','下一处',next),filler(),count),keymap,text,
-      row(save,button('取消',close),choose,file,copyButton('复制文本',()=>text.value),
-        small('Ctrl + S 保存到输入框，不会发送')),
-      slots.length?card(small('保留标记可以移动引用。删除标记会移除对应引用。'),
+    show(row(find,action('chevron-down',tr('k0258'),next),filler(),count),keymap,text,
+      row(save,button(tr('k0259'),close),choose,file,copyButton(tr('k0260'),()=>text.value),
+        small(tr('k0261'))),
+      slots.length?card(small(tr('k0262')),
         slots.map(s=>{
           const preview=stack()
-          const toggle=api.panel.more([code(s.marker),'　',s.it.label||s.it.text?.slice(0,90)||s.text,' · 预览'],preview)
+          const toggle=api.panel.more([code(s.marker),tr('k0263'),s.it.label||s.it.text?.slice(0,90)||s.text,tr('k0264')],preview)
           toggle.ontoggle=async()=>{
             if(!toggle.open||preview.childElementCount)return
-            preview.append(small('读取中…'))
+            preview.append(small(tr('k0265')))
             try{
               const result=await previewReference(s,slots,sessionId,signal)
               if(live())preview.replaceChildren(result)
@@ -248,7 +249,7 @@
   async function choose(item){
     const node=source,id=owner,draft=composer(id)?.draftSnapshot,raw=query
     if(!node||current()!==id||draft?.text!==raw||draft.references.length||draft.quotes?.length)return dismiss()
-    const agent=/^[#＃]/.test(raw)
+    const agent=/^[#\uFF03]/.test(raw)
     dismiss()
     try{
       if(agent)await request('session/agent',{sessionId:id,agent:item.id})
@@ -258,15 +259,15 @@
         target.requestDraftInitialization({prompt:'',whenDraftExists:'replace'})
         target.focus()
       }
-      notify((agent?'Agent':'模型')+' · '+item.name)
+      notify((agent?'Agent':tr('k0266'))+' · '+item.name)
     }catch(err){error(err)}
   }
   async function update(node){
     if(!api.selected())return dismiss()
     const raw=node.textContent||''
     if(query===raw&&node===source)return
-    if(!/^[#＃$＄][^\s#$＃＄]{0,90}$/.test(raw)||node!==document.activeElement)return dismiss()
-    const agent=/^[#＃]/.test(raw),id=current()
+    if(!/^[#\uFF03$\uFF04][^\s#$\uFF03\uFF04]{0,90}$/.test(raw)||node!==document.activeElement)return dismiss()
+    const agent=/^[#\uFF03]/.test(raw),id=current()
     if(!id)return dismiss()
     const cached=source===node&&owner===id&&query?.[0]===raw[0]?catalog:null
     dismiss()
@@ -284,10 +285,10 @@
       .sort((a,b)=>rank(a)-rank(b))
     if(!items.length)return dismiss()
     if(pickOnLoad)return choose(items[0])
-    popup=e('div',{class:'di-quick',role:'listbox','aria-label':agent?'切换 Agent':'切换模型',
-      onmousedown:ev=>ev.preventDefault()},small((agent?'Agent':'模型')+'　↑ ↓ 选择　Enter 应用　Esc 取消'),
+    popup=e('div',{class:'di-quick',role:'listbox','aria-label':agent?tr('k0267'):tr('k0268'),
+      onmousedown:ev=>ev.preventDefault()},small((agent?'Agent':tr('k0266'))+tr('k0269')),
       items.map(v=>e('button',{role:'option',type:'button',onclick:()=>choose(v)},
-        row(e('b',{},v.name),filler(),v.id===now?small('当前'):small(v.id!==v.name?v.id:'')),
+        row(e('b',{},v.name),filler(),v.id===now?small(tr('k0270')):small(v.id!==v.name?v.id:'')),
         v.description&&v.description!==v.name?small(v.description):null)))
     document.body.append(popup)
     position()
@@ -327,7 +328,7 @@
       }
       return
     }
-    if((ev.key==='!'||ev.key==='！')&&!node.textContent&&!composer()?.draftSnapshot.text){
+    if((ev.key==='!'||ev.key==='\uFF01')&&!node.textContent&&!composer()?.draftSnapshot.text){
       const sidebar=service('sidebarRight')
       const target=sidebar?.commandTarget(node)
       if(target){

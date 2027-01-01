@@ -1,3 +1,5 @@
+import './i18n.js'
+const tr=globalThis.__DSH_ICODE_I18N__.t
 // DSH's terminal panel protocol, backed by a user-owned local PTY. No agent
 // is involved in user input. iCode's own shell tool still runs inside iCode.
 import {createRequire} from 'node:module'
@@ -57,7 +59,7 @@ function verifiedTerminalCache(cache, root, key) {
 function extractBundledTerminalModules(resources) {
   const asar=join(resources,'app.asar')
   const unpacked=join(resources,'app.asar.unpacked')
-  if(!existsSync(asar)) throw new Error('未找到随附 app.asar：'+asar)
+  if(!existsSync(asar)) throw new Error(tr('k1204')+asar)
   const stat=statSync(asar)
   const key=createHash('sha256').update([asar,stat.size,stat.mtimeMs,process.versions.modules||process.versions.node,process.platform,process.arch].join('|')).digest('hex').slice(0,24)
   const base=realpathSync.native(tmpdir())
@@ -70,27 +72,27 @@ function extractBundledTerminalModules(resources) {
     // An old/forged/partially-written cache is never loaded: remove it and
     // rebuild; failures below include this cleanup notice for the operator.
     rmSync(cache,{recursive:true,force:true})
-    var staleNotice='已清除无法验证的旧终端依赖缓存：'+cache
+    var staleNotice=tr('k1205')+cache
   }
   mkdirSync(root,{recursive:true,mode:0o700})
   try {
     const rootStat=lstatSync(root)
-    if(!rootStat.isDirectory()||rootStat.isSymbolicLink()) throw new Error('终端依赖缓存根不是受信任的目录：'+root)
+    if(!rootStat.isDirectory()||rootStat.isSymbolicLink()) throw new Error(tr('k1206')+root)
     if(process.platform!=='win32'){
-      if(typeof process.geteuid==='function' && rootStat.uid!==process.geteuid()) throw new Error('终端依赖缓存根不属于当前用户：'+root)
-      if((rootStat.mode & 0o077)!==0) throw new Error('终端依赖缓存根权限过于宽松，请移除后重试：'+root)
+      if(typeof process.geteuid==='function' && rootStat.uid!==process.geteuid()) throw new Error(tr('k1207')+root)
+      if((rootStat.mode & 0o077)!==0) throw new Error(tr('k1208')+root)
     }
-  } catch(error){ throw new Error((staleNotice?staleNotice+'；':'')+(error?.message||error)) }
+  } catch(error){ throw new Error((staleNotice?staleNotice+tr('k0087'):'')+(error?.message||error)) }
   const temp=mkdtempSync(join(root,'.tmp-'))
   const fd=openSync(asar,'r')
   let published=false
   try{
     const head=Buffer.alloc(8); readSync(fd,head,0,8,0)
     const headerSize=head.readUInt32LE(4)
-    if(!headerSize||headerSize>stat.size-8) throw new Error('app.asar 头部无效')
+    if(!headerSize||headerSize>stat.size-8) throw new Error(tr('k1209'))
     const hb=Buffer.alloc(headerSize); readSync(fd,hb,0,headerSize,8)
     const jsonLen=hb.readUInt32LE(4)
-    if(jsonLen>headerSize-8) throw new Error('app.asar 头部长度无效')
+    if(jsonLen>headerSize-8) throw new Error(tr('k1210'))
     const header=JSON.parse(hb.toString('utf8',8,8+jsonLen))
     const baseOffset=8+headerSize
     const selected=[]
@@ -103,7 +105,7 @@ function extractBundledTerminalModules(resources) {
         const unsafe=raw.startsWith('/')||raw.startsWith('\\')||/^[A-Za-z]:/.test(raw)||raw.includes('\\')||raw.includes('\0')||
           raw.split('/').some(part=>part===''||part==='.'||part==='..')||posix.normalize(raw)!==raw
         if(unsafe){
-          if(TERMINAL_PACKAGES.test(raw+'/')) throw new Error('app.asar 终端条目路径不安全：'+raw)
+          if(TERMINAL_PACKAGES.test(raw+'/')) throw new Error(tr('k1211')+raw)
           continue
         }
         const rel=raw
@@ -115,26 +117,26 @@ function extractBundledTerminalModules(resources) {
     if(!selected.some(entry=>entry.rel==='dsh/node_modules/node-pty/package.json')||
        !selected.some(entry=>entry.rel==='dsh/node_modules/@xterm/headless/package.json')||
        !selected.some(entry=>entry.rel==='dsh/node_modules/@xterm/addon-serialize/package.json'))
-      throw new Error('app.asar 未包含完整的终端依赖包')
+      throw new Error(tr('k1212'))
     const tempRoot=resolve(temp)
     const unpackedRoot=resolve(unpacked)
     for(const entry of selected){
       const parts=entry.rel.split('/')
       if(parts.some(part=>part===''||part==='.'||part==='..')||posix.normalize(entry.rel)!==entry.rel)
-        throw new Error('app.asar 终端条目路径不安全：'+entry.rel)
+        throw new Error(tr('k1211')+entry.rel)
       const dest=resolve(tempRoot,...parts)
-      if(dest!==tempRoot&&!dest.startsWith(tempRoot+sep)) throw new Error('app.asar 终端条目越出解包目录：'+entry.rel)
+      if(dest!==tempRoot&&!dest.startsWith(tempRoot+sep)) throw new Error(tr('k1213')+entry.rel)
       mkdirSync(dirname(dest),{recursive:true,mode:0o700})
       let data
       if(entry.unpacked){
         const source=resolve(unpackedRoot,...parts)
-        if(source!==unpackedRoot&&!source.startsWith(unpackedRoot+sep)) throw new Error('app.asar.unpacked 条目越界：'+entry.rel)
-        if(!existsSync(source)) throw new Error('app.asar.unpacked 缺少原生终端文件：'+entry.rel)
+        if(source!==unpackedRoot&&!source.startsWith(unpackedRoot+sep)) throw new Error(tr('k1214')+entry.rel)
+        if(!existsSync(source)) throw new Error(tr('k1215')+entry.rel)
         data=readFileSync(source)
       }else{
         const offset=Number(entry.offset), size=Number(entry.size)
         if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(size)||offset<0||size<0||baseOffset+offset+size>stat.size)
-          throw new Error('app.asar 条目越界：'+entry.rel)
+          throw new Error(tr('k1216')+entry.rel)
         data=Buffer.alloc(size); readSync(fd,data,0,size,baseOffset+offset)
       }
       writeFileSync(dest,data,{mode:0o600})
@@ -146,10 +148,10 @@ function extractBundledTerminalModules(resources) {
       if(verifiedTerminalCache(cache,root,key)){rmSync(temp,{recursive:true,force:true});return anchor}
       throw error
     }
-    if(!verifiedTerminalCache(cache,root,key)) throw new Error('终端依赖缓存发布后校验失败：'+cache)
+    if(!verifiedTerminalCache(cache,root,key)) throw new Error(tr('k1217')+cache)
     return anchor
   }catch(error){
-    throw new Error((staleNotice?staleNotice+'；':'')+(error?.message||error))
+    throw new Error((staleNotice?staleNotice+tr('k0087'):'')+(error?.message||error))
   }finally{
     closeSync(fd)
     try{if(existsSync(temp))rmSync(temp,{recursive:true,force:true})}catch{}
@@ -175,9 +177,9 @@ export function resolveTerminalModules(anchors=terminalAnchors()) {
     if(!normalized.endsWith(suffix)) continue
     const resources=normalized.slice(0,-suffix.length)
     try { return {...loadTerminalModules(extractBundledTerminalModules(resources)),bundled:true} }
-    catch (error) { missing.push(`${anchor} (bundled 解包): ${error?.message||error}`) }
+    catch (error) { missing.push(tr('t0002',{p0:(anchor),p1:(error?.message||error)})) }
   }
-  throw new Error('DSH 终端依赖不可用（node-pty / @xterm）；iCode 自有终端入口已禁用，请在 DSH 标签使用终端或升级/切换 DSH。尝试的解析位置：'+missing.join('；'))
+  throw new Error(tr('k1218')+missing.join(tr('k0087')))
 }
 
 const limits={maxInputBytes:65536,maxBufferedBytes:1048576,maxCols:500,maxRows:250,scrollback:4000}
@@ -230,14 +232,14 @@ export class Terminals {
   }
   find(sid,id){
     const term=this.groups.get(sid)?.get(id)
-    if(!term) throw new Error('找不到这个 iCode 终端')
+    if(!term) throw new Error(tr('k1219'))
     return term
   }
   async command(method,args){
-    if(this.disabled) throw new Error('安全模式已启用：iCode 面板的 DSH 终端依赖已关闭；请在 DSH 原标签使用终端，iCode 原生对话与双后端切换仍可用')
+    if(this.disabled) throw new Error(tr('k1220'))
     const sid=owner(args)
     const [cwd]=await this.worker.call('session/roots',{sessionId:sid})
-    if(this.stopped) throw new Error('终端服务已停止')
+    if(this.stopped) throw new Error(tr('k1221'))
     switch(method){
       case 'terminal/environment':return {cwd,...limits}
       case 'terminal/shells':return localShells()
@@ -247,23 +249,23 @@ export class Terminals {
       case 'terminal/rename':{
         const t=this.find(sid,args.id)
         const title=args.title.trim()
-        if(!title || title.length>120) throw new Error('请输入 1 到 120 字的终端标题')
+        if(!title || title.length>120) throw new Error(tr('k1222'))
         t.update({title})
         return
       }
       case 'terminal/handBack':return 'unavailable'
-      default:throw new Error('无效的终端操作')
+      default:throw new Error(tr('k1223'))
     }
   }
   create(sid,cwd,request){
     const {id,shellPath}=request
-    if(!id || typeof id!=='string') throw new Error('终端编号无效')
+    if(!id || typeof id!=='string') throw new Error(tr('k1224'))
     const group=this.groups.get(sid)??new Map()
     if(group.has(id)) return group.get(id).info
-    if(group.size>=12) throw new Error('每个会话最多运行 12 个终端')
+    if(group.size>=12) throw new Error(tr('k1225'))
     const shells=localShells()
     const shell=shellPath?shells.find(s=>s.path===shellPath):shells[0]
-    if(!shell) throw new Error('未找到可用的本机终端程序')
+    if(!shell) throw new Error(tr('k1226'))
     // Resolve the native PTY against the running Host's own anchors.
     const resolved=resolveTerminalModules()
     const pty=resolved.modules['node-pty']
@@ -301,7 +303,7 @@ export class Terminals {
     return info
   }
   stream(method,args,sinks){
-    if(this.disabled) throw new Error('安全模式已启用：iCode 面板的 DSH 终端流已关闭；请在 DSH 原标签使用终端')
+    if(this.disabled) throw new Error(tr('k1227'))
     const sid=owner(args)
     if(method==='terminal/watch'){
       const listeners=this.listeners.get(sid)??new Set()
@@ -317,7 +319,7 @@ export class Terminals {
       sinks.send({type:'retained'})
       return ()=>{}
     }
-    if(method!=='terminal/attach')throw new Error('无效的终端连接')
+    if(method!=='terminal/attach')throw new Error(tr('k1228'))
     const t=this.find(sid,args.id)
     const {info,proc,screen}=t
     t.writer?.send({type:'state',info,writable:false})
@@ -333,7 +335,7 @@ export class Terminals {
       const {sequence}=command
       if(t.closed||t.writer!==sinks||info.state!=='running')
         return sinks.send({type:'ack',sequence,refusal:info.state==='running'?'read-only':'not-running'})
-      if(!Number.isSafeInteger(sequence)||sequence!==previous+1)throw new Error('终端输入顺序无效')
+      if(!Number.isSafeInteger(sequence)||sequence!==previous+1)throw new Error(tr('k1229'))
       previous=sequence
       if(command.type==='resize'){
         const cols=size(command.cols,limits.maxCols),rows=size(command.rows,limits.maxRows)
@@ -342,7 +344,7 @@ export class Terminals {
         t.update({cols,rows})
       }else if(command.type==='write'&&typeof command.data==='string'&&Buffer.byteLength(command.data)<=limits.maxInputBytes){
         proc.write(command.data)
-      }else throw new Error('终端输入无效')
+      }else throw new Error(tr('k1230'))
       sinks.send({type:'ack',sequence})
     }
     return dispose

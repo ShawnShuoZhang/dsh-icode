@@ -1,4 +1,5 @@
 (() => {
+  const tr=globalThis.__DSH_ICODE_I18N__.t
   const api=window.dshIcode
   if(!api?.isIcode)return
   const {pages,titles,service,close,choose,copy,download,notify,error,e,p,small,row,stack,card,title,pre,
@@ -29,7 +30,7 @@
       e('thead',{},e('tr',{},labels.map(v=>e('th',{},v)))),
       e('tbody',{},records.map(items=>e('tr',{},items.map(v=>e('td',{},v)))))))
   }
-  const pick=target=>action('folder-open','浏览…',async()=>{
+  const pick=target=>action('folder-open',tr('k1372'),async()=>{
     const path=await service('uiWorkspace').pickDirectory()
     if(path){
       target.value=path
@@ -38,10 +39,10 @@
   })
   function recentDirectories(target){
     const box=stack()
-    const toggle=more('常用和最近的目录',box)
+    const toggle=more(tr('k1373'),box)
     toggle.ontoggle=async()=>{
       if(!toggle.open)return
-      box.replaceChildren(small('正在读取 iCode 目录…'))
+      box.replaceChildren(small(tr('k1374')))
       try{
         const {favorites,recent,limit}=await api.request('workspace/recentDirectories')
         if(!toggle.isConnected)return
@@ -50,9 +51,9 @@
           target.dispatchEvent(new Event('input',{bubbles:true}))
           toggle.open=false
           target.focus()
-        },'填入')
-        box.replaceChildren(...favorites.map(render),small(limit?'最近使用':'最近目录已关闭'),
-          ...recent.map(render),...(limit&&!recent.length?[small('还没有最近使用的目录。')]:[]))
+        },tr('k1375'))
+        box.replaceChildren(...favorites.map(render),small(limit?tr('k1376'):tr('k1377')),
+          ...recent.map(render),...(limit&&!recent.length?[small(tr('k1378'))]:[]))
       }catch(err){box.replaceChildren(small(err.message))}
     }
     return toggle
@@ -64,14 +65,14 @@
     // released its tools. Listen before the initial snapshot to cover that gap.
     const changes=new Set(),hits=new WeakMap()
     window.addEventListener('icode:status',({detail})=>{
-      if(detail.text===''||detail.text==='运行中')changes.add(detail.id)
+      if(detail.text===''||detail.text===tr('k0094'))changes.add(detail.id)
     },{signal})
     const chats=await call('icode/chats')
-    const filter=input('搜索标题、目录或会话 ID，按回车查全文')
-    const scope=select([['include','全部会话'],['exclude','未归档'],['only','已归档']],'include',()=>reset())
+    const filter=input(tr('k1379'))
+    const scope=select([['include',tr('k0847')],['exclude',tr('k1380')],['only',tr('k1381')]],'include',()=>reset())
     const list=stack(),status=row()
     const byId=new Map(chats.map(c=>[c.id,c]))
-    const fields={title:'标题',prompt:'提问',response:'回答','tool-call':'工具调用','tool-result':'工具结果'}
+    const fields={title:tr('k1382'),prompt:tr('k0020'),response:tr('k0778'),'tool-call':tr('k0583'),'tool-result':tr('k0691')}
     let search
     const snippet=hit=>{
       const span=hit.highlights[0],text=hit.snippet
@@ -79,26 +80,26 @@
         text.slice(span.end)]:text)
     }
     const entry=(c,hit)=>{
-      const label=c.id===sessionId?(c.running?'当前 · 运行中':'当前'):c.running?'运行中':'打开'
+      const label=c.id===sessionId?(c.running?tr('k1383'):tr('k0270')):c.running?tr('k0094'):tr('k1384')
       const item=card(
-        choice(c.title||'新会话',c.cwd,()=>choose(c.id),c.running?code(label):e('span',{},label)),
+        choice(c.title||tr('k1385'),c.cwd,()=>choose(c.id),c.running?code(label):e('span',{},label)),
         hit?snippet(hit):null,
-        small(when(c.updated),' · ',c.agent,' · ',c.archived?'已归档 · ':'',c.nativeId||'尚未保存'),
-        row(small(fmt(c.turns)+' 轮'),small(bytes(c.bytes)),small(c.model||'未选模型')),
-        row(action('info','会话信息',()=>go('rename',{sessionId:c.id,afterSave:refresh})),
-          action('branch','分叉',()=>api.panel.run('/fork',c.id)),
-          action(c.archived?'unarchive':'archive',c.archived?'取消归档':'归档',async()=>{
+        small(when(c.updated),' · ',c.agent,' · ',c.archived?tr('k1386'):'',c.nativeId||tr('k1387')),
+        row(small(fmt(c.turns)+tr('k1328')),small(bytes(c.bytes)),small(c.model||tr('k1388'))),
+        row(action('info',tr('k0189'),()=>go('rename',{sessionId:c.id,afterSave:refresh})),
+          action('branch',tr('k1389'),()=>api.panel.run('/fork',c.id)),
+          action(c.archived?'unarchive':'archive',c.archived?tr('k1390'):tr('k1391'),async()=>{
             await call('workspace/'+(c.archived?'unarchiveSession':'archiveSession'),{sessionId:c.id})
             await refresh()
           }),
-          action('trash','删除',()=>go('clear',{sessionId:c.id,remove:true,subject:c.title}),{cls:'di-remove'}),
+          action('trash',tr('k1392'),()=>go('clear',{sessionId:c.id,remove:true,subject:c.title}),{cls:'di-remove'}),
           filler(),
-          c.attached&&!c.running?action('terminal','交还终端',async()=>{
+          c.attached&&!c.running?action('terminal',tr('k1393'),async()=>{
             await call('session/release',{sessionId:c.id})
             await refresh()
-            notify('已释放会话，可在 iCode 终端继续。重新发送消息时会重新接入。')
-          },{showLabel:true,help:'保留历史并释放 iCode 会话锁，重新连接时恢复手动审批'}):
-          c.nativeId&&!c.running?action('terminal','会话交接',()=>go('access',{sessionId:c.id}),{showLabel:true}):null))
+            notify(tr('k1394'))
+          },{showLabel:true,help:tr('k1395')}):
+          c.nativeId&&!c.running?action('terminal',tr('k0649'),()=>go('access',{sessionId:c.id}),{showLabel:true}):null))
       item.dataset.icodeSession=c.id
       if(hit)hits.set(item,hit)
       return item
@@ -121,8 +122,8 @@
       search?.abort()
       const found=chats.filter(c=>(scope.value==='include'||(scope.value==='only')===c.archived)&&
         [c.title,c.id,c.nativeId,c.cwd].some(x=>x?.toLowerCase().includes(filter.value.trim().toLowerCase())))
-      status.replaceChildren(small('标题、目录和 ID 匹配 '+found.length+' 个会话'))
-      list.replaceChildren(...found.map(c=>entry(c)),...(!found.length?[empty('没有匹配的会话')]:[]))
+      status.replaceChildren(small(tr('k1396')+found.length+tr('k1150')))
+      list.replaceChildren(...found.map(c=>entry(c)),...(!found.length?[empty(tr('k1397'))]:[]))
     }
     async function lookup(seen=[]){
       const query=filter.value.trim()
@@ -131,7 +132,7 @@
       search=new AbortController()
       const cancel=AbortSignal.any([signal,search.signal])
       if(!seen.length)list.replaceChildren()
-      status.replaceChildren(small('正在查找正文和工具记录…'),button('停止搜索',reset))
+      status.replaceChildren(small(tr('k1398')),button(tr('k1399'),reset))
       const options={query,archived:scope.value,seen:[...seen],expanded:!!seen.length,continuation:!!seen.length}
       try{
         for await(const frame of service('sessions').searchStream(options,cancel)){
@@ -143,17 +144,17 @@
               if(c)list.append(entry(c,hit))
             }
           }else{
-            status.replaceChildren(small('全文匹配 '+list.childElementCount+' 个会话'+(frame.complete?'':'，部分历史无法读取')))
-            if(frame.hasMore)status.append(button('加载更多',()=>lookup(seen)))
-            if(!list.childElementCount)list.append(empty('正文和工具记录中没有匹配内容'))
+            status.replaceChildren(small(tr('k1400')+list.childElementCount+tr('k1150')+(frame.complete?'':tr('k1401'))))
+            if(frame.hasMore)status.append(button(tr('k1402'),()=>lookup(seen)))
+            if(!list.childElementCount)list.append(empty(tr('k1403')))
           }
         }
       }catch(err){if(!cancel.aborted){reset();throw err}}
     }
     filter.oninput=reset
     reset()
-    show(row(scope,jump('workflow','工作流历史'),jump('migrate')),
-      form('全文搜索',filter,()=>lookup()),status,list)
+    show(row(scope,jump('workflow',tr('k1404')),jump('migrate')),
+      form(tr('k1405'),filter,()=>lookup()),status,list)
   }
   pages.access=async({sessionId,session,show,unsent,refresh,tick,live})=>{
     let prior='',working=false
@@ -163,97 +164,97 @@
       if(working||!live()||prior===JSON.stringify(s))return
       prior=JSON.stringify(s)
       const connect=async transfer=>{
-        if(transfer&&!confirm('请求关闭另一端空闲的 iCode 终端实例，将这条会话交给当前 Web 窗口？请先确认另一端没有未保存的草稿。'))return
+        if(transfer&&!confirm(tr('k1406')))return
         working=true
         try{
           if(transfer)await session('requestRelease',{confirm:true,offer:s.offer})
           await session('connect',{confirm:true,id:s.id})
           if(!live())return
           await choose(sessionId)
-          notify(unsent?'交接完成。请核对草稿后重新发送。':'已连接到 iCode 会话。')
+          notify(unsent?tr('k1407'):tr('k1408'))
         }finally{working=false}
       }
-      show(title(s.title||'iCode 会话'),small(s.cwd),code(s.id||'未保存'),
-        unsent?warn('本次消息未发送。完成交接后，请核对输入框中的草稿和附件。'):null,
-        s.state==='here'?p('当前 Web 服务正在使用这条会话。'):
-        s.state==='free'?p('会话已空闲，可以在当前窗口继续。'):
-        s.state==='offered'?warn('另一端 iCode 终端已空闲并支持交接。请求交接将关闭该终端实例。'):
-        s.state==='busy'?p('另一个 iCode 客户端正在写入此会话。请在另一端完成工作后退出或释放，页面会自动更新。'):
-        p('此会话还没有已保存的原生记录。'),
-        row(s.state==='here'?button('交还终端',async()=>{
+      show(title(s.title||tr('k1409')),small(s.cwd),code(s.id||tr('k1410')),
+        unsent?warn(tr('k1411')):null,
+        s.state==='here'?p(tr('k1412')):
+        s.state==='free'?p(tr('k1413')):
+        s.state==='offered'?warn(tr('k1414')):
+        s.state==='busy'?p(tr('k1415')):
+        p(tr('k1416')),
+        row(s.state==='here'?button(tr('k1393'),async()=>{
           await session('release')
           await refresh()
-          notify('已释放会话，可在 iCode 终端继续。')
-        }):null,s.state==='offered'?danger('请求终端交接',()=>connect(true)):
-          s.state==='free'?primary('连接到 Web',()=>connect(false)):
-          s.state==='here'?primary('回到聊天',()=>choose(sessionId)):null,
-          action('refresh','重新检查',refresh),button('关闭',close)))
+          notify(tr('k1417'))
+        }):null,s.state==='offered'?danger(tr('k1418'),()=>connect(true)):
+          s.state==='free'?primary(tr('k1419'),()=>connect(false)):
+          s.state==='here'?primary(tr('k1420'),()=>choose(sessionId)):null,
+          action('refresh',tr('k1421'),refresh),button(tr('k0077'),close)))
     }
     await load()
     tick(load,1900)
   }
   const identityCard=(info,session)=>info.id?card(
-    row(title('原生会话 ID'),filler(),copyButton('复制 ID',info.id)),code(info.id),
-    info.path?stack(row(small('存档目录'),filler(),
-      copyButton('复制路径',info.path),
-      info.canOpen&&action('folder-open','打开存档目录',()=>session('openFolder',{id:info.id,confirm:true}))),
-    small(info.path)):small('会话尚未写入磁盘。'),
-    info.resume&&row(code(info.resume),filler(),copyButton('复制恢复命令',info.resume))):small('首次保存后可查看原生会话 ID 和存档。')
+    row(title(tr('k1422')),filler(),copyButton(tr('k1423'),info.id)),code(info.id),
+    info.path?stack(row(small(tr('k1424')),filler(),
+      copyButton(tr('k1425'),info.path),
+      info.canOpen&&action('folder-open',tr('k1426'),()=>session('openFolder',{id:info.id,confirm:true}))),
+    small(info.path)):small(tr('k1427')),
+    info.resume&&row(code(info.resume),filler(),copyButton(tr('k1428'),info.resume))):small(tr('k1429'))
   pages.forked=async({sessionId,session,show,pick,previous})=>{
     const info=await session('identity')
-    const terminal=action('terminal','在新终端打开',async()=>{
+    const terminal=action('terminal',tr('k1430'),async()=>{
       await session('openTerminal',{id:info.id,confirm:true})
       pick(previous)
-      notify('分支已交给新终端。')
+      notify(tr('k1431'))
     },{showLabel:true})
     terminal.disabled=!info.terminal
-    if(!info.terminal)terminal.title='当前环境无法打开新终端，请复制恢复命令。'
-    show(title(info.title||'新分支'),small(info.turns+' 轮 · '+bytes(info.bytes)),
-      identityCard(info,session),row(button('留在原会话',()=>pick(previous)),terminal,
-        filler(),primary('切换到分支',()=>pick(sessionId))))
+    if(!info.terminal)terminal.title=tr('k1432')
+    show(title(info.title||tr('k1433')),small(info.turns+tr('k0747')+bytes(info.bytes)),
+      identityCard(info,session),row(button(tr('k1434'),()=>pick(previous)),terminal,
+        filler(),primary(tr('k1435'),()=>pick(sessionId))))
   }
   pages.rename=async({session,show,afterSave})=>{
     const info=await session('identity')
-    const text=input('会话标题',info.custom||'')
-    text.placeholder=info.automatic||'留空使用自动标题'
+    const text=input(tr('k1436'),info.custom||'')
+    text.placeholder=info.automatic||tr('k1437')
     text.maxLength=140
     const save=async value=>{
       await session('rename',{title:value})
       close()
       if(afterSave)await afterSave()
-      notify(value.trim()?'已更新会话标题':'已恢复自动标题')
+      notify(value.trim()?tr('k1438'):tr('k1439'))
     }
-    show(form('保存标题',text,()=>save(text.value)),row(small('自动标题 · '+(info.automatic||'首次发送后生成')),filler(),
-      info.custom&&button('恢复自动标题',()=>save(''))),identityCard(info,session))
+    show(form(tr('k1440'),text,()=>save(text.value)),row(small(tr('k1441')+(info.automatic||tr('k1442'))),filler(),
+      info.custom&&button(tr('k1443'),()=>save(''))),identityCard(info,session))
     text.focus()
   }
   pages.clear=async({session,sessionId,show,remove,subject,go})=>{
     const {values}=await session('projections')
-    const action=remove?'删除会话':'清除并新建'
-    show(title(subject||values.title||'新会话'),
-      warn('将永久删除这条 iCode 会话、历史和快照。工作目录中的文件会保留。'),
+    const action=remove?tr('k1444'):tr('k1445')
+    show(title(subject||values.title||tr('k1385')),
+      warn(tr('k1446')),
       row(danger(action,async()=>{
         const replace=!remove||sessionId===api.panel.current()
         const result=await session(replace?'clear':'delete',{confirm:true})
         if(!replace)await go('sessions',{sessionId:api.panel.current()})
         else await choose(result.sessionId)
-      }),button('取消',close)))
+      }),button(tr('k0259'),close)))
   }
   pages.copy=async({show,session,text})=>{
-    const result=area('复制内容',text||(await session('copy',{args:'all'})).text,13)
+    const result=area(tr('k1447'),text||(await session('copy',{args:'all'})).text,13)
     result.readOnly=true
-    const role=select([['all','全部'],['agent','助手'],['user','用户']])
-    const count=input('条数','all')
-    show(row(role,count,button('提取',async()=>{
+    const role=select([['all',tr('k0853')],['agent',tr('k0239')],['user',tr('k0238')]])
+    const count=input(tr('k1448'),'all')
+    show(row(role,count,button(tr('k1449'),async()=>{
       result.value=(await session('copy',{args:role.value+' '+(count.value||'all')})).text
-    })),result,row(primary('复制到剪贴板',()=>copy(result.value)),button('全选',()=>result.select())))
+    })),result,row(primary(tr('k1450'),()=>copy(result.value)),button(tr('k1451'),()=>result.select())))
   }
   pages.chdir=async({args,show,session})=>{
-    const path=input('新的工作目录',args||(await session('monitor')).cwd)
-    show(p('保留对话，切换工作目录。会话会离开当前命名工作区。'),row(path,pick(path)),
+    const path=input(tr('k1452'),args||(await session('monitor')).cwd)
+    show(p(tr('k1453')),row(path,pick(path)),
       recentDirectories(path),
-      primary('确认切换目录',async()=>{const result=await session('chdir',{cwd:path.value,confirm:true})
-        await choose(result.sessionId);notify('已切换至 '+result.cwd)}))
+      primary(tr('k1454'),async()=>{const result=await session('chdir',{cwd:path.value,confirm:true})
+        await choose(result.sessionId);notify(tr('k0423')+result.cwd)}))
   }
   pages.workspace=async({args,call,session,show,go,expanded})=>{
     const {workspaces,current}=await call('workspace/catalog')
@@ -261,9 +262,9 @@
     const value=tail.join(' ')
     const active=workspaces.find(w=>w.workspaceId===current)
     const selected=workspaces.find(w=>[w.title,w.workspaceId].includes(value))||active
-    const fresh=input('新工作区名称',op==='new'?value:'')
-    const path=input('选择已有目录')
-    const create=card(title('添加工作区'),row(fresh,path,pick(path)),recentDirectories(path),primary('创建工作区', async()=>{
+    const fresh=input(tr('k1455'),op==='new'?value:'')
+    const path=input(tr('k1456'))
+    const create=card(title(tr('k1457')),row(fresh,path,pick(path)),recentDirectories(path),primary(tr('k1458'), async()=>{
       const result=await call('workspace/create',{path:path.value,title:fresh.value})
       await service('uiWorkspace').openWorkspace(result.workspace.workspaceId)
       close()
@@ -273,64 +274,64 @@
       const edit=(command,extra={})=>call('workspace/'+command,{workspaceId,...extra})
       const reload=()=>go('workspace',{expanded:w.path})
       const here=current===workspaceId, target=selected===w
-      const local=input('工作区名称',here&&op==='rename'&&value?value:w.title)
-      const extra=input('附加目录或文件路径',here&&op==='add-folder'?value:'')
-      const folders=w.resources.slice(1).map(folder=>row(e('span',{class:'di-fill'},folder.path),action('close','移除',async()=>{
-        if(window.confirm('从工作区移除此引用？磁盘文件会保留。')){
+      const local=input(tr('k1459'),here&&op==='rename'&&value?value:w.title)
+      const extra=input(tr('k1460'),here&&op==='add-folder'?value:'')
+      const folders=w.resources.slice(1).map(folder=>row(e('span',{class:'di-fill'},folder.path),action('close',tr('k0344'),async()=>{
+        if(window.confirm(tr('k1461'))){
           await edit('removeFolder',{path:folder.path});await reload()
         }
       })))
-      const details=more('编辑工作区及附加目录',
-        stack(row(local,button('保存名称',async()=>{await edit('rename',{title:local.value});await reload()})),
-        folders,row(extra,pick(extra),button('添加引用',async()=>{await edit('addFolder',{path:extra.value});await reload()})),
+      const details=more(tr('k1462'),
+        stack(row(local,button(tr('k1463'),async()=>{await edit('rename',{title:local.value});await reload()})),
+        folders,row(extra,pick(extra),button(tr('k1464'),async()=>{await edit('addFolder',{path:extra.value});await reload()})),
         recentDirectories(extra),
-        w.native&&row(danger('移除工作区',async()=>{
-          if(window.confirm('移除工作区“'+w.title+'”的注册？本机目录和聊天记录会保留。')){
+        w.native&&row(danger(tr('k1465'),async()=>{
+          if(window.confirm(tr('k1466')+w.title+tr('k1467'))){
             await edit('delete');await reload()
           }
         }))))
       details.open=w.path===expanded||target&&['rename','add-folder','remove-folder','delete','switch'].includes(op)
-      return card(row(name(w.title),here&&code('当前'),!w.native&&small('按目录分组'),filler(),
-        button('打开',async()=>{await service('uiWorkspace').openWorkspace(workspaceId);close()}),
-        !here&&w.native&&button('迁移当前聊天',async()=>{
-          if(window.confirm('将当前会话的工作目录切换至 '+w.path+'？')){
+      return card(row(name(w.title),here&&code(tr('k0270')),!w.native&&small(tr('k1468')),filler(),
+        button(tr('k1384'),async()=>{await service('uiWorkspace').openWorkspace(workspaceId);close()}),
+        !here&&w.native&&button(tr('k1469'),async()=>{
+          if(window.confirm(tr('k1470')+w.path+tr('k0432'))){
             const out=await session('chdir',{workspaceId,confirm:true});await choose(out.sessionId)
           }
         })),p(w.path),details)
     })
-    show(row(jump('chdir'),small('移除工作区会保留本机文件和历史。')),create,rows)
+    show(row(jump('chdir'),small(tr('k1471'))),create,rows)
   }
   pages.approval=async({args,session,show,call,refresh})=>{
     const [state,defaults]=await Promise.all([session('monitor'),call('icode/defaultApproval')])
-    const modes=[['manual','手动审批','需要授权的工具会逐次询问。'],['auto','自动审核','iCode 先自动评估工具请求，必要时再交给你。'],
-      ['bypass','跳过审批','工具可以直接运行，可能修改文件或执行命令。仅用于你信任的会话。']]
-    show(p('设置只应用到当前 iCode 会话，不改变 DSH 的权限。'),
-      state.gitWrites?warn('iCode 允许工作区内 Git 仓库的普通文件写入。即使手动审批，此类写入也可能直接执行。'):
-        p('已关闭 Git 仓库普通文件写入的自动放行。其余工具遵循原生策略和已有授权。'),
-      row(jump('settings','Git 写入设置',{filter:'approval.allow_git_writes'}),
+    const modes=[['manual',tr('k0798'),tr('k1472')],['auto',tr('k0799'),tr('k1473')],
+      ['bypass',tr('k0357'),tr('k1474')]]
+    show(p(tr('k1475')),
+      state.gitWrites?warn(tr('k1476')):
+        p(tr('k1477')),
+      row(jump('settings',tr('k1478'),{filter:'approval.allow_git_writes'}),
         jump('requests'),jump('grants'),jump('sandbox')),modes.map(([value,label,desc])=>
       choice(label,desc,async()=>{
-        if(value!=='manual'&&!window.confirm('启用“'+label+'”？\n'+desc))return
+        if(value!=='manual'&&!window.confirm(tr('k1479')+label+tr('k1480')+desc))return
         await session('approval',{mode:value})
         close();notify('iCode · '+label)
-      },state.mode===value?'当前':args===value?'确认选择':'选择')),
-      card(title('新会话默认审批'),p('当前 Web 新会话使用 '+defaults.newChat+'，本机 iCode 配置为 '+defaults.configured+'。交还终端、恢复历史时使用手动审批。'),
-        row(jump('settings','修改 iCode 默认模式',{filter:'approval.default_mode'}),
-          defaults.configured!=='manual'?button(defaults.newChat==='manual'?'新会话采用 iCode 默认模式':'新会话恢复手动审批',async()=>{
+      },state.mode===value?tr('k0270'):args===value?tr('k1481'):tr('k1482'))),
+      card(title(tr('k1483')),p(tr('k1484')+defaults.newChat+tr('k1485')+defaults.configured+tr('k1486')),
+        row(jump('settings',tr('k1487'),{filter:'approval.default_mode'}),
+          defaults.configured!=='manual'?button(defaults.newChat==='manual'?tr('k1488'):tr('k1489'),async()=>{
             const mode=defaults.newChat==='manual'?defaults.configured:'manual'
-            if(!confirm('让以后新建的 iCode Web 会话使用 '+mode+' 模式？\n'+modes.find(m=>m[0]===mode)[2]))return
+            if(!confirm(tr('k1490')+mode+tr('k1491')+modes.find(m=>m[0]===mode)[2]))return
             await call('icode/defaultApproval',{mode,confirm:true})
             await refresh()
           }):null)))
   }
   pages.tools=async({session,show,refresh})=>{
     const data=await session('tools')
-    const all=check('自动共享 DSH 列表中的工具，包括后续新增工具',data.all)
-    const query=input('查找工具名称或描述')
+    const all=check(tr('k1492'),data.all)
+    const query=input(tr('k1493'))
     const list=stack()
     const entries=data.items.map(item=>{
-      const main=check('主会话',item.main)
-      const child=check('子 Agent',item.children)
+      const main=check(tr('k1494'),item.main)
+      const child=check(tr('k0362'),item.children)
       const sync=()=>{
         if(!main.box.checked)child.box.checked=false
         child.box.disabled=!main.box.checked
@@ -351,52 +352,52 @@
     const selected=k=>entries.filter(v=>v[k].box.checked).map(v=>v.item.key)
     const save=async()=>{
       const main=selected('main'),children=selected('child')
-      if(children.length&&!window.confirm('将 '+children.length+' 个 DSH 工具也提供给当前会话中的子 Agent？包括只读用途的子 Agent。工具审批跟随 iCode 策略。'))return
+      if(children.length&&!window.confirm(tr('k1143')+children.length+tr('k1495')))return
       await session('tools',{save:true,confirm:true,main,children,all:all.box.checked})
       await refresh()
-      notify('已更新 DSH 工具，下一轮生效。')
+      notify(tr('k1496'))
     }
-    show(row(name('DSH · '+data.items.length+' 个工具'),filler(),
-      button('关闭共享',()=>{toggle(false);all.box.checked=false}),primary('保存范围',save)),
-      all.node,small('主会话选择保存在本机。子 Agent 默认关闭，交还终端或重启后需要重新开启。工作流每次运行单独确认。'),
+    show(row(name('DSH · '+data.items.length+tr('k1497')),filler(),
+      button(tr('k1498'),()=>{toggle(false);all.box.checked=false}),primary(tr('k1499'),save)),
+      all.node,small(tr('k1500')),
       data.bridge?.summary?small((data.bridge.problem?'⚠ ':'')+data.bridge.summary):null,
-      data.bridge?small('生效来源 · '+(data.bridge.source||'dsh-icode config.tools')+' · 模式 '+data.bridge.mode+' · enabled '+String(data.bridge.enabled)):null,
-      data.bridge?small('生效 allow · '+(Array.isArray(data.bridge.allow)?(data.bridge.allow.length?data.bridge.allow.join(', '):'（空列表，不授权任何工具）'):'未配置（默认关闭，不授权任何工具）')+' · deny · '+(data.bridge.deny?.length?data.bridge.deny.join(', '):'（空）')):null,
-      data.bridge&&!data.bridge.allow&&data.bridge.mode==='explicit-allow'?small('注意 · 空 allow 列表仍为显式模式，但不会授权任何工具；要启用工具请列出明确名称。'):null,
+      data.bridge?small(tr('k1501')+(data.bridge.source||'dsh-icode config.tools')+tr('k1502')+data.bridge.mode+' · enabled '+String(data.bridge.enabled)):null,
+      data.bridge?small(tr('k1503')+(Array.isArray(data.bridge.allow)?(data.bridge.allow.length?data.bridge.allow.join(', '):tr('k1504')):tr('k0133'))+' · deny · '+(data.bridge.deny?.length?data.bridge.deny.join(', '):tr('k0134'))):null,
+      data.bridge&&!data.bridge.allow&&data.bridge.mode==='explicit-allow'?small(tr('k1505')):null,
       data.bridge?.approval?.agentless?warn(data.bridge.approval.message):null,
-      data.items.length?query:empty('当前没有已授权的 DSH 工具：默认关闭，不能在此面板自助开启。请由管理员在 dsh-icode 的 tools.yml / DSH 配置补丁中设置 tools.allow 显式列出工具名，然后刷新或重启；DSH 原标签不受影响。'),list)
+      data.items.length?query:empty(tr('k1506')),list)
   }
   pages.rollback=async({args,session,show,go,sessionId,messageId})=>{
     const target=args.match(/^to\s+(\d+)$/i), count=args.match(/^\d+$/)
-    if(args&&!target&&!count)throw new Error('用法 /rollback、/rollback 轮数 或 /rollback to 目标轮次')
+    if(args&&!target&&!count)throw new Error(tr('k1507'))
     const plan=await session('rollbackPlan',messageId?{messageId}:target?{target:Number(target[1])}:count?{count:Number(args)}:{})
-    if(!plan.targets.length)return show(empty('当前还没有可回滚的聊天轮次。'))
-    const options=plan.targets.map(t=>[t.value,'保留 '+t.value+' 轮 · 从「'+(t.prompt||'第 '+(t.value+1)+' 轮').slice(0,66)+'」开始撤销'])
+    if(!plan.targets.length)return show(empty(tr('k1508')))
+    const options=plan.targets.map(t=>[t.value,tr('k1509')+t.value+tr('k1510')+(t.prompt||tr('k0777')+(t.value+1)+tr('k1328')).slice(0,66)+tr('k1511')])
     const picker=select(options,plan.target,()=>go('rollback',{args:'to '+picker.value}))
     const canCopy=new Set(plan.copies)
-    const modes=[['none','只回退对话']]
-    if(plan.files.length)modes.push(['restore','恢复所选文件'])
-    if(!plan.blocked&&(canCopy.size||plan.recovery.length))modes.push(['save','另存文件副本'])
+    const modes=[['none',tr('k1512')]]
+    if(plan.files.length)modes.push(['restore',tr('k1513')])
+    if(!plan.blocked&&(canCopy.size||plan.recovery.length))modes.push(['save',tr('k1514')])
     const mode=select(modes,'none')
-    mode.setAttribute('aria-label','文件处理')
-    const labels={create:'创建',delete:'删除',modify:'修改',rename:'重命名'}
-    const reasons={backup_limit:'备份超限',backup_removed:'备份缺失',unverified_content:'磁盘内容有变化',
-      move_poisoned:'移动来源无法恢复',foreign:'其他会话变更',contested:'多个会话均已修改',
-      peer_modified_since:'其他会话后来修改过',unrestorable:'没有可用的内容备份'}
+    mode.setAttribute('aria-label',tr('k1515'))
+    const labels={create:tr('k1516'),delete:tr('k1392'),modify:tr('k1517'),rename:tr('k1518')}
+    const reasons={backup_limit:tr('k1519'),backup_removed:tr('k1520'),unverified_content:tr('k1521'),
+      move_poisoned:tr('k1522'),foreign:tr('k1523'),contested:tr('k1524'),
+      peer_modified_since:tr('k1525'),unrestorable:tr('k1526')}
     function preview(file){
-      if(file.omitted)return small('无法预览文本 · '+file.omitted)
-      if(!file.patch)return small('无文本差异')
+      if(file.omitted)return small(tr('k1527')+file.omitted)
+      if(!file.patch)return small(tr('k1528'))
       const patch=pre('','di-inverse')
       for(const line of file.patch.split('\n')){
         const cls=line.startsWith('@@')?'di-hunk':line.startsWith('-')?'di-minus':line.startsWith('+')?'di-plus':''
         patch.append(e('span',{class:cls},line+'\n'))
       }
-      return stack(patch,file.truncated&&small('差异过长，预览已截断。'))
+      return stack(patch,file.truncated&&small(tr('k1529')))
     }
     const files=plan.files.map((file,i)=>{
       const {path,label,operation}=file
       const {node,box}=check(label,true)
-      const diff=more('比较版本')
+      const diff=more(tr('k1530'))
       diff.ontoggle=()=>{if(diff.open&&diff.childElementCount===1)diff.append(preview(file))}
       diff.open=i===0
       return {path,box,node:card(row(node,filler(),code(labels[operation]||operation)),small(path),diff)}
@@ -408,9 +409,9 @@
         f.box.disabled=mode.value==='none'||!eligible
         f.box.checked=!f.box.disabled
       }
-      note.textContent={none:'文件保持不变。下方可查看 iCode 记录的变更后版本与回滚目标的差异。',
-        restore:'红色为移除的行，绿色为恢复的行。勾选的文件会在工作区直接恢复。',
-        save:'只把可用的旧版本另存到 iCode 恢复目录。工作区文件保持不变。'}[mode.value]
+      note.textContent={none:tr('k1531'),
+        restore:tr('k1532'),
+        save:tr('k1533')}[mode.value]
     }
     mode.onchange=update
     update()
@@ -418,24 +419,24 @@
       const paths=files.filter(f=>f.box.checked&&!f.box.disabled).map(f=>f.path)
       const saveCopies=mode.value==='save'
       if(mode.value!=='none'&&!paths.length&&!(saveCopies&&plan.recovery.length)){
-        throw new Error('请先选择文件，或切换到「只回退对话」。')
+        throw new Error(tr('k1534'))
       }
-      const action=saveCopies?'另存文件副本，工作区保持不变':paths.length?'恢复 '+paths.length+' 个工作区文件':'工作区保持不变'
-      if(!window.confirm('确定撤销 '+(plan.current-plan.target)+' 轮对话？'+action+'。此操作无法撤销。'))return
+      const action=saveCopies?tr('k1535'):paths.length?tr('k1536')+paths.length+tr('k1537'):tr('k1538')
+      if(!window.confirm(tr('k1539')+(plan.current-plan.target)+tr('k1540')+action+tr('k1541')))return
       const r=await session('rollback',{token:plan.token,confirm:true,revert:!!paths.length,paths,saveCopies})
-      show(title('已保留 '+r.kept+' 轮对话'),p('撤销 '+r.discarded+' 轮，恢复 '+r.restored+' 个文件。'),
-        r.warnings?.length?warn(r.warnings.join('\n')):null,r.recovery&&row(p('备份位置 · '+r.recovery),copyButton('复制备份路径',r.recovery)),
-        r.files.map(f=>p((f.ok?'已处理 · ':'未恢复 · ')+f.path+' '+f.reason)),
-        r.draft?more('已撤销的第一条提示',pre(r.draft),row(button('放回输入框',()=>api.panel.draft(r.draft)),
-          copyButton('复制提示',r.draft))):null,
-        primary('回到聊天',()=>choose(sessionId)))
+      show(title(tr('k1542')+r.kept+tr('k1543')),p(tr('k1544')+r.discarded+tr('k1545')+r.restored+tr('k1546')),
+        r.warnings?.length?warn(r.warnings.join('\n')):null,r.recovery&&row(p(tr('k1547')+r.recovery),copyButton(tr('k1548'),r.recovery)),
+        r.files.map(f=>p((f.ok?tr('k1549'):tr('k1550'))+f.path+' '+f.reason)),
+        r.draft?more(tr('k1551'),pre(r.draft),row(button(tr('k1170'),()=>api.panel.draft(r.draft)),
+          copyButton(tr('k1552'),r.draft))):null,
+        primary(tr('k1420'),()=>choose(sessionId)))
     }
-    show(warn('只回退当前聊天。建议先创建独立分支保留原对话。'),
-      field('当前共 '+plan.current+' 轮',picker),plan.blocked?warn('备份缺失或不可读，本次只能回退对话。'):
+    show(warn(tr('k1553')),
+      field(tr('k1554')+plan.current+tr('k1328'),picker),plan.blocked?warn(tr('k1555')):
         modes.length>1?stack(row(mode,note),files.map(f=>f.node),
-          plan.recovery.length?more('仅可另存的备份 · '+plan.recovery.length,plan.recovery.map(pth=>p(pth))):null):p('没有可恢复的文件。'),
-      plan.excluded.map(([key,value])=>small('已排除 '+key+' · '+(reasons[value]||value))),plan.warnings.map(warn),
-      row(danger('确认回滚',rollback),button('取消',close)))
+          plan.recovery.length?more(tr('k1556')+plan.recovery.length,plan.recovery.map(pth=>p(pth))):null):p(tr('k1557')),
+      plan.excluded.map(([key,value])=>small(tr('k1558')+key+' · '+(reasons[value]||value))),plan.warnings.map(warn),
+      row(danger(tr('k1559'),rollback),button(tr('k0259'),close)))
   }
   // DSH unmounts inactive tabs. Keep unfinished text in this window only.
   const reviews=new Map()
@@ -468,13 +469,13 @@
         next.files.map(f=>f.id).join()!==data.files.map(f=>f.id).join()))await refresh()
     },1800)
     const comment=async(file,line,parent,restore)=>{
-      if(commenting)return notify('请先完成当前评论。')
+      if(commenting)return notify(tr('k1560'))
       commenting=true
       try{
         const quote={file:file.id,line}
         const q=restore?.quote||await read(quote)
         if(!live())return
-        const text=area('写一条行评论',restore?.text||'',3)
+        const text=area(tr('k1561'),restore?.text||'',3)
         text.oninput=()=>text.value?reviews.set(key,{sessionId,period,split,id:file.id,line,quote:q,text:text.value}):reviews.delete(key)
         if(restore)text.oninput()
         const add=async()=>{
@@ -484,26 +485,26 @@
           api.panel.draft(current.text+(text.value.trim()?'\n\n'+text.value.trim():''),sessionId,dismiss)
           reviews.delete(key)
         }
-        const box=card(title((q.line[0]==='before'?'修改前':'修改后')+' · 第 '+q.line[1]+' 行'),
-          pre(q.text),q.truncated&&warn('过长的行已截断。'),q.omitted&&small('上下文过长，仅引用当前行。'),
-          text,row(primary('追加到聊天草稿',add),button('取消',()=>{reviews.delete(key);commenting=false;box.remove()})))
+        const box=card(title((q.line[0]==='before'?tr('k1562'):tr('k1563'))+tr('k1325')+q.line[1]+tr('k0244')),
+          pre(q.text),q.truncated&&warn(tr('k1564')),q.omitted&&small(tr('k1565')),
+          text,row(primary(tr('k1566'),add),button(tr('k0259'),()=>{reviews.delete(key);commenting=false;box.remove()})))
         parent.after(box)
         if(!restore)text.focus()
         box.scrollIntoView({block:'nearest'})
       }catch(err){commenting=false;throw err}
     }
-    const selector=select([[0,'全部变更'],...Array.from({length:data.total},(_,i)=>[i+1,'第 '+(i+1)+(flow?' 次运行':' 轮')])],
+    const selector=select([[0,tr('k1567')],...Array.from({length:data.total},(_,i)=>[i+1,tr('k0777')+(i+1)+(flow?tr('k1568'):tr('k1328'))])],
       data.period,()=>go('diff',{period:Number(selector.value),flow,split}))
     const retained=e('div',{})
     retained.hidden=true
-    selector.setAttribute('aria-label','变更范围')
-    show(row(selector,small(data.files.length+' 个文件'),data.running&&code('实时刷新'),filler(),
-      action('refresh','刷新',refresh),
-      data.files.length?action(split?'flat-list':'compare-split',split?'统一视图':'左右对比',()=>go('diff',{period,flow,split:!split})):null,
-      data.files.length?action('download',data.files.some(f=>f.truncated||f.omitted)?'下载可见差异':'下载 Diff',
+    selector.setAttribute('aria-label',tr('k1569'))
+    show(row(selector,small(data.files.length+tr('k1570')),data.running&&code(tr('k1571')),filler(),
+      action('refresh',tr('k0660'),refresh),
+      data.files.length?action(split?'flat-list':'compare-split',split?tr('k1572'):tr('k1573'),()=>go('diff',{period,flow,split:!split})):null,
+      data.files.length?action('download',data.files.some(f=>f.truncated||f.omitted)?tr('k1574'):tr('k1575'),
         ()=>download('iCode.diff',data.files.map(f=>f.patch).join('\n'))):null,
-      flow?action('chevron-left','返回工作流',dismiss,{showLabel:true}):button('回滚',()=>go('rollback'))),
-      retained,data.files.length?small('选择代码行添加评论，回到输入框后可以编辑再发送。'):null,
+      flow?action('chevron-left',tr('k1576'),dismiss,{showLabel:true}):button(tr('k0628'),()=>go('rollback'))),
+      retained,data.files.length?small(tr('k1577')):null,
       data.files.length?data.files.map(f=>{
         const patch=e('div',{class:'di-patch'})
         if(saved?.period===period&&saved.id===f.id)anchor={file:f,patch}
@@ -527,39 +528,39 @@
             }
             const old=sign==='+'?'':left++,current=sign==='-'?'':right++
             const cls=sign==='+'?'di-plus':sign==='-'?'di-minus':''
-            const label=(sign==='-'?'修改前':'修改后')+'第 '+(current||old)+' 行'
+            const label=(sign==='-'?tr('k1562'):tr('k1563'))+tr('k0777')+(current||old)+tr('k0244')
             const part=(n,idx)=>button([e('span',{},n),e('span',{},line)],()=>comment(f,i,patch),
-              'di-code-row '+cls,'评论'+label+(idx||''))
+              'di-code-row '+cls,tr('k1578')+label+(idx||''))
             if(!split)patch.append(part(String(old).padStart(4)+' '+String(current).padStart(4)))
             else if(sign==='-')minus.push(part(old))
             else if(sign==='+')plus.push(part(current))
             else{
               flush()
-              patch.append(e('div',{class:'di-split'},part(old,'（左）'),part(current,'（右）')))
+              patch.append(e('div',{class:'di-split'},part(old,tr('k1579')),part(current,tr('k1580'))))
             }
           }
           flush()
-          if(index<lines.length)patch.append(button('继续显示',ev=>{ev.currentTarget.remove();draw()}))
+          if(index<lines.length)patch.append(button(tr('k1581'),ev=>{ev.currentTarget.remove();draw()}))
         }
         draw()
         const box=more(f.label,stack(p(f.path),row(code(f.operation),small(f.source)),f.oldPath&&small(f.oldPath),
-          f.omitted?warn('无文本预览 · '+f.omitted):patch,f.truncated&&small('超长差异，仅展示前 50 万字符')))
+          f.omitted?warn(tr('k1582')+f.omitted):patch,f.truncated&&small(tr('k1583'))))
         box.open=true
         return box
-      }):empty('此范围没有记录到的文件变更。'))
+      }):empty(tr('k1584')))
     if(anchor)await comment(anchor.file,saved.line,anchor.patch,saved)
     else if(saved){
       commenting=true
       retained.hidden=false
-      retained.append(card(warn(saved.period!==period?'其他范围有未完成的行评论。':'差异已变化，请复制评论后重新选行。'),
-        pre(saved.text),row(saved.period!==period&&button('回到原范围',()=>go('diff',{period:saved.period,flow,split})),
-          copyButton('复制评论',saved.text),button('放弃评论',()=>{reviews.delete(key);return refresh()}))))
+      retained.append(card(warn(saved.period!==period?tr('k1585'):tr('k1586')),
+        pre(saved.text),row(saved.period!==period&&button(tr('k1587'),()=>go('diff',{period:saved.period,flow,split})),
+          copyButton(tr('k1588'),saved.text),button(tr('k1589'),()=>{reviews.delete(key);return refresh()}))))
     }
   }
   for(const id of ['inject','steer','retry'])pages[id]=async({show,session})=>{
     const text=area(titles[id])
-    show(p({inject:'在下一次模型请求前加入当前轮次。',steer:'中止当前尚未完成的输出和工具，接着已完成的工作继续。',
-      retry:'重试中断或出错的原轮次。可填写补充说明。'}[id]),
+    show(p({inject:tr('k1590'),steer:tr('k1591'),
+      retry:tr('k1592')}[id]),
       form(titles[id],text,async()=>{
         if(id==='retry')await session('retry',{text:text.value})
         else await session('inject',{text:text.value,steer:id==='steer'})

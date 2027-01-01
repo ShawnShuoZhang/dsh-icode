@@ -1,6 +1,7 @@
 // Runs before DSH installs its connection service. Only the iCode document
 // gets a different transport. Its model, navigation and drafts are independent.
 (() => {
+  const tr=globalThis.__DSH_ICODE_I18N__.t
   const key = 'dsh-icode.active'
   const view = 'dsh-icode-view'
   const desktop = location.protocol === 'dsh-app:' && location.hostname === 'app'
@@ -34,14 +35,14 @@
     }catch{}
     const usable=()=>window[name]===value&&typeof window[name]?.fetch==='function'
     if(!usable()){
-      const message='DSH 私有输出桥 '+name+' 未能在当前文档安全发布（写入被移除或改形）；iCode 连接未启动，DSH 原标签保持可用'
+      const message=tr('k0022')+name+tr('k0023')
       note(feature,message)
       window.__DSH_ICODE_BOOT_PROBLEM__=message
       return false
     }
     try{ Object.freeze(value); Object.defineProperty(window,name,{value,writable:false,configurable:false,enumerable:true}) }catch{}
     if(!usable()){
-      const message='DSH 私有输出桥 '+name+' 锁定失败（其他脚本占用或改形）；iCode 连接未启动，DSH 原标签保持可用'
+      const message=tr('k0022')+name+tr('k0024')
       note(feature,message)
       window.__DSH_ICODE_BOOT_PROBLEM__=message
       return false
@@ -63,6 +64,22 @@
     other?.document.documentElement?.toggleAttribute('data-di-other-running',busy)
   }
   const prefix = 'dsh-icode:'
+  // The backend receives the active DSH locale on every iCode worker request.
+  // Native iCode messages are localized by the backend (t50); this plugin only
+  // transports the explicit locale and never rewrites returned native text.
+  const backendLocale=()=>globalThis.__DSH_ICODE_I18N__?.native||'en'
+  const localeArgs=args=>{
+    if(!args||typeof args!=='object'||Array.isArray(args))return args
+    return args.locale===undefined?{...args,locale:backendLocale()}:args
+  }
+  const localeInit=init=>{
+    try{
+      const body=JSON.parse(init.body)
+      if(body?.payload&&body.payload.args&&typeof body.payload.args==='object')
+        body.payload.args=localeArgs(body.payload.args)
+      return {...init,body:JSON.stringify(body)}
+    }catch{return init}
+  }
   const storageIsolation={localStorage:'unknown',sessionStorage:'unknown',indexedDB:'unknown',cookies:'unknown',serviceWorker:'unknown'}
   const preferenceMemory = new Map()
   let raw
@@ -71,7 +88,7 @@
     return !!source && typeof source.getItem==='function' && typeof source.setItem==='function' && typeof source.removeItem==='function'
   }
   function storageNote(){
-    note('storage','浏览器存储不可用或形状不兼容（缺失/改形/访问被拒绝）；当前标签偏好改用仅本次页面有效的内存存储，不持久化，DSH 原标签不受影响')
+    note('storage',tr('k0025'))
   }
   try {
     const candidate = window.localStorage
@@ -106,7 +123,7 @@
     // Fail before touching DSH's bundle: the outer iCode switcher observes the
     // readable boot problem, removes this document and returns to DSH.
     if (typeof window.fetch !== 'function') {
-      const message = 'DSH 客户端 fetch 接口缺失或形状不兼容；iCode 传输未启动，DSH 原标签保持可用'
+      const message = tr('k0026')
       note('transport.fetch', message)
       window.__DSH_ICODE_BOOT_PROBLEM__ = message
       return
@@ -121,8 +138,8 @@
       try { host = new URL(transport?.streamBaseUrl) } catch { host = null }
       if (!transport?.ownsHost || !host || !/^https?:$/.test(host.protocol) ||
           host.hostname !== '127.0.0.1' || !host.port || host.username || host.password){
-        note('desktop.transport','DSH Desktop 本地传输地址缺失或形状不兼容；iCode 流式连接已停用，DSH 原标签不受影响')
-        window.__DSH_ICODE_BOOT_PROBLEM__ = '无法连接 DSH Desktop 本地服务（传输地址缺失或形状变化）；已返回 DSH 原标签。'
+        note('desktop.transport',tr('k0027'))
+        window.__DSH_ICODE_BOOT_PROBLEM__ = tr('k0028')
         return
       }
       streamBase = host.origin + '/'
@@ -130,13 +147,13 @@
       if (typeof picker?.pick === 'function') {
         window.__DSH_DIRECTORY_PICKER__ = { pick:() => selected() ? picker.pick() : Promise.resolve(null) }
       } else {
-        note('desktop.directoryPicker','DSH Desktop 目录选择全局缺失或形状不兼容；iCode 的目录选择委托已关闭，请在 DSH 原标签使用目录选择')
+        note('desktop.directoryPicker',tr('k0029'))
       }
       const hostPaths = parent.__DSH_HOST_PATHS__
       if (typeof hostPaths?.pathFor === 'function') {
         window.__DSH_HOST_PATHS__ = { pathFor:file => selected() ? hostPaths.pathFor(file) : '' }
       } else {
-        note('desktop.hostPaths','DSH Desktop 宿主路径全局缺失或形状不兼容；iCode 的宿主路径解析已关闭，请在 DSH 原标签使用')
+        note('desktop.hostPaths',tr('k0030'))
       }
       // Use DSH's own Desktop layout, including the caption sidebar toggle
       // and collapsed New Session button. The native menu lives outside #root.
@@ -146,7 +163,7 @@
       const hasShortcutBridge = typeof parent.dshIcode?.shortcutConfig==='function' &&
         typeof shortcutBridge?.keyboard?.subscribe==='function' && typeof shortcutBridge?.shortcuts?.subscribe==='function'
       if (shell.dataset.platform && !hasShortcutBridge) {
-        note('desktop.shortcuts','DSH Desktop 快捷键父桥缺失或形状不兼容（需要 dshIcode.shortcutConfig 与 dshDesktop.keyboard/shortcuts.subscribe）；iCode 快捷键转发已关闭，原生快捷键与 iCode 菜单仍可用')
+        note('desktop.shortcuts',tr('k0031'))
       }
       if (shell.dataset.platform && hasShortcutBridge) {
         doc.dataset.platform = shell.dataset.platform
@@ -259,7 +276,7 @@
           if(url.pathname===exportPath.pathname){
             const response=await Reflect.apply(nativeFetch,window,[exportUrl(url),init])
             if(!response.ok){
-              const message='iCode 导出下载失败（HTTP '+response.status+'）；导出入口仍可用，可复制导出链接或重试'
+              const message=tr('k0032')+response.status+tr('k0033')
               note('download.export',message)
               try{notice(message)}catch{}
             }
@@ -269,7 +286,7 @@
             let text
             try { text=await request('session/export',{sessionId:url.searchParams.get('sessionId')}) }
             catch(error){
-              const message='iCode Markdown 导出失败：'+(error?.message||error)+'；请在 DSH 标签导出或重试'
+              const message=tr('k0034')+(error?.message||error)+tr('k0035')
               note('download.markdown',message)
               try{notice(message)}catch{}
               throw error
@@ -286,7 +303,7 @@
     const anchorProto=window.HTMLAnchorElement?.prototype
     const clickNative=typeof anchorProto?.click==='function' ? anchorProto.click : null
     if (!anchorProto || !clickNative) {
-      note('download.anchor','原生 HTMLAnchorElement.click 缺失或形状不兼容；iCode 导出链接改道下载已关闭，请复制导出链接或使用面板')
+      note('download.anchor',tr('k0036'))
     }
     if (anchorProto) {
       const override=function(){
@@ -294,11 +311,11 @@
         if(!exportLink) return clickNative ? clickNative.call(this) : undefined
         this.href=exportUrl(this)
         if(!clickNative){
-          try{notice('iCode 导出下载无法启动：浏览器原生锚点点击接口不可用，请复制链接重试')}catch{}
+          try{notice(tr('k0037'))}catch{}
           return
         }
         try{return clickNative.call(this)}catch(error){
-          const message='iCode 导出下载失败：'+(error?.message||error)+'；导出入口仍可用，可复制导出链接或重试'
+          const message=tr('k0038')+(error?.message||error)+tr('k0039')
           note('download.anchor',message)
           try{notice(message)}catch{}
         }
@@ -307,9 +324,9 @@
         anchorProto.click=override
         if(anchorProto.click!==override){
           Object.defineProperty(anchorProto,'click',{configurable:true,writable:true,value:override})
-          if(anchorProto.click!==override) note('download.anchor','无法接管 HTMLAnchorElement.click（属性只读）；iCode 导出下载改道已关闭，DSH 原链接行为未改')
+          if(anchorProto.click!==override) note('download.anchor',tr('k0040'))
         }
-      }catch(error){ note('download.anchor','无法接管 HTMLAnchorElement.click：'+(error?.message||error)+'；iCode 导出下载改道已关闭，DSH 原链接行为未改') }
+      }catch(error){ note('download.anchor',tr('k0041')+(error?.message||error)+tr('k0042')) }
     }
     // The native web client indexes its current session under fixed keys.
     // Scope storage in this one browsing context, leaving the outer app alone;
@@ -333,7 +350,7 @@
       clear() { const keys=backingKeys(); storageMemory.clear(); if(raw){try{for(const k of keys) raw.removeItem(k)}catch{raw=null;storageNote()}} },
     }
     try{ Object.defineProperty(window, 'localStorage', { configurable: true, value: storage }) }
-    catch(error){ note('storage','无法隔离当前文档的 localStorage：'+(error?.message||error)+'；DSH 外壳的存储未被改写，iCode 偏好持久化可能不可用') }
+    catch(error){ note('storage',tr('k0043')+(error?.message||error)+tr('k0044')) }
     if (Object.getOwnPropertyDescriptor(window,'localStorage')?.value === storage) storageIsolation.localStorage='prefixed'
     // sessionStorage: namespace every iCode public key; only the original
     // preferenceSource above shares dsh-icode.active with the outer shell.
@@ -342,18 +359,18 @@
       function sessionRaw(){ return rawSession }
       function sessionKeys(){
         try{return Object.keys(sessionRaw()).filter(k=>k.startsWith(prefix))}
-        catch{ rawSession=null; note('storage.sessionStorage','当前文档 sessionStorage 读取被拒绝；已切换为仅本次页面有效的内存存储，DSH 原标签不受影响'); return [...memory.keys()] }
+        catch{ rawSession=null; note('storage.sessionStorage',tr('k0045')); return [...memory.keys()] }
       }
       const sessionStore={
-        getItem:name=>{ const k=prefixedKey(name); try{return sessionRaw()?.getItem(k) ?? null}catch{rawSession=null;note('storage.sessionStorage','当前文档 sessionStorage 读取被拒绝；已切换为内存存储，DSH 原标签不受影响');return memory.has(k)?memory.get(k):null} },
-        setItem:(name,value)=>{ const k=prefixedKey(name),v=String(value); memory.set(k,v); try{sessionRaw()?.setItem(k,v)}catch{rawSession=null;note('storage.sessionStorage','当前文档 sessionStorage 写入被拒绝；已切换为内存存储，DSH 原标签不受影响')} },
-        removeItem:name=>{ const k=prefixedKey(name); memory.delete(k); try{sessionRaw()?.removeItem(k)}catch{rawSession=null;note('storage.sessionStorage','当前文档 sessionStorage 删除被拒绝；已切换为内存存储，DSH 原标签不受影响')} },
+        getItem:name=>{ const k=prefixedKey(name); try{return sessionRaw()?.getItem(k) ?? null}catch{rawSession=null;note('storage.sessionStorage',tr('k0046'));return memory.has(k)?memory.get(k):null} },
+        setItem:(name,value)=>{ const k=prefixedKey(name),v=String(value); memory.set(k,v); try{sessionRaw()?.setItem(k,v)}catch{rawSession=null;note('storage.sessionStorage',tr('k0047'))} },
+        removeItem:name=>{ const k=prefixedKey(name); memory.delete(k); try{sessionRaw()?.removeItem(k)}catch{rawSession=null;note('storage.sessionStorage',tr('k0048'))} },
         key:i=>{ const keys=sessionKeys(); return keys[i]?.slice(prefix.length)??null },
         get length(){ return sessionKeys().length },
-        clear(){ const keys=sessionKeys(); memory.clear(); try{for(const k of keys)sessionRaw()?.removeItem(k)}catch{rawSession=null;note('storage.sessionStorage','当前文档 sessionStorage 清理被拒绝；已切换为内存存储，DSH 原标签不受影响')} },
+        clear(){ const keys=sessionKeys(); memory.clear(); try{for(const k of keys)sessionRaw()?.removeItem(k)}catch{rawSession=null;note('storage.sessionStorage',tr('k0049'))} },
       }
       try{ Object.defineProperty(window,'sessionStorage',{configurable:true,value:sessionStore}); if(Object.getOwnPropertyDescriptor(window,'sessionStorage')?.value===sessionStore)storageIsolation.sessionStorage='prefixed' }
-      catch(error){ note('storage.sessionStorage','无法隔离当前文档的 sessionStorage：'+(error?.message||error)+'；DSH 外壳的存储未被改写') }
+      catch(error){ note('storage.sessionStorage',tr('k0050')+(error?.message||error)+tr('k0051')) }
     }
     // IndexedDB: namespace database names so outer DSH databases never collide
     // with the iCode shell's inner client. Proxy preserves IDBFactory identity.
@@ -370,7 +387,7 @@
         Object.defineProperty(window,'indexedDB',{configurable:true,value:scopedIdb})
         if(Object.getOwnPropertyDescriptor(window,'indexedDB')?.value===scopedIdb)storageIsolation.indexedDB='prefixed'
       }else storageIsolation.indexedDB='not-available'
-    }catch(error){ storageIsolation.indexedDB='unavailable'; note('storage.indexedDB','无法隔离当前文档的 IndexedDB：'+(error?.message||error)+'；依赖 IndexedDB 的能力可能降级，DSH 原标签不受影响') }
+    }catch(error){ storageIsolation.indexedDB='unavailable'; note('storage.indexedDB',tr('k0052')+(error?.message||error)+tr('k0053')) }
     // Cookies: hide outer DSH cookies and prefix iCode-set cookie names. The
     // network cookie jar itself is a browser boundary (functional isolation,
     // not a security boundary), same as the localStorage namespace.
@@ -383,25 +400,25 @@
         })
         storageIsolation.cookies='prefixed'
       }else storageIsolation.cookies='not-available'
-    }catch(error){ storageIsolation.cookies='unavailable'; note('storage.cookies','无法隔离当前文档的 Cookie：'+(error?.message||error)+'；DSH 原 Cookie 未被改写') }
+    }catch(error){ storageIsolation.cookies='unavailable'; note('storage.cookies',tr('k0054')+(error?.message||error)+tr('k0055')) }
     // Service Worker registration could share the outer DSH scope. iCode owns
     // none; explicitly disable registration and hide outer registrations in
     // this document, with a readable refusal instead of a fake success.
     try{
       const sw=window.navigator?.serviceWorker
       if(sw&&typeof sw.register==='function'){
-        const refuse=async()=>{ throw new DOMException('iCode 标签已禁用 Service Worker 注册；请在 DSH 原标签使用，DSH 原注册不受影响','NotSupportedError') }
+        const refuse=async()=>{ throw new DOMException(tr('k0056'),'NotSupportedError') }
         Object.defineProperty(sw,'register',{configurable:true,writable:false,value:refuse})
         try{Object.defineProperty(sw,'getRegistrations',{configurable:true,value:async()=>[]})}catch{}
         try{Object.defineProperty(sw,'getRegistration',{configurable:true,value:async()=>undefined})}catch{}
         storageIsolation.serviceWorker='registration-disabled'
       }else storageIsolation.serviceWorker='not-available'
-    }catch(error){ storageIsolation.serviceWorker='unavailable'; note('storage.serviceWorker','无法限制当前文档的 Service Worker：'+(error?.message||error)+'；DSH 原注册未受影响') }
+    }catch(error){ storageIsolation.serviceWorker='unavailable'; note('storage.serviceWorker',tr('k0057')+(error?.message||error)+tr('k0058')) }
     const uploadBridge = {
       async fetch(input, init) {
         const query = new URL(input,document.baseURI).searchParams
         const blob = init.body instanceof Blob ? init.body : await new Response(init.body).blob()
-        if (blob.size > 16*1024*1024) throw new Error('附件超过 16 MiB')
+        if (blob.size > 16*1024*1024) throw new Error(tr('k0059'))
         const data = await new Promise((resolve,reject) => {
           const reader = new FileReader()
           reader.onload = () => resolve(reader.result.split(',')[1])
@@ -409,7 +426,7 @@
           reader.readAsDataURL(blob)
         })
         init.signal?.throwIfAborted()
-        const args = {sessionId:query.get('sessionId'), name:query.get('name'), mediaType:query.get('mediaType'), data}
+        const args = {sessionId:query.get('sessionId'), name:query.get('name'), mediaType:query.get('mediaType'), data, locale:backendLocale()}
         const response = await fetch('icode/rpc', {
           method:'POST', headers:{'Content-Type':'application/json'}, signal:init.signal,
           body:JSON.stringify({type:'client-request',rpcId:crypto.randomUUID(), method:'session/upload',payload:{args}}),
@@ -430,27 +447,27 @@
     const nativeConditional = new Map(contractValid ? transportContract.nativeConditional
       .filter(rule => rule && typeof rule.path === 'string' && Array.isArray(rule.namespaces))
       .map(rule => [rule.path, new Set(rule.namespaces)]) : [])
-    if (!contractValid) note('transport.contract', 'DSH iframe 传输允许清单缺失或形状不兼容；所有外壳 RPC 已在 iCode 标签显式停用，DSH 原标签不受影响')
+    if (!contractValid) note('transport.contract', tr('k0060'))
     // DSH-native shell features that the iCode backend does not emulate:
     // classify them by method/prefix and fail readably in this document instead
     // of sending them to the iCode worker. `shared` methods above still go to
     // the real Host API; iCode's own settings/usage/model RPCs use `config/*`,
     // `icode/*` and the dedicated worker methods, never these DSH shell paths.
-    const dshOnlyFeature = path => path.startsWith('pluginManager/') ? '插件管理'
-      : path.startsWith('settings/') ? 'DSH 设置'
-      : path.startsWith('remoteConnection/') ? '远程连接'
-      : path.startsWith('connectors/') || path.startsWith('mcpManager/') ? '连接器/自定义服务器'
-      : path.startsWith('account/') ? '账号'
-      : path.startsWith('connectorAccounts/') ? '连接器账号'
-      : path.startsWith('cuaAccess/') ? 'CUA 与电脑操作'
-      : path.startsWith('deviceHub/') ? '设备中心'
-      : path.startsWith('schedule/') ? '计划任务'
-      : path.startsWith('automation/') ? '自动化任务' : '此 DSH 功能'
+    const dshOnlyFeature = path => path.startsWith('pluginManager/') ? tr('k0061')
+      : path.startsWith('settings/') ? tr('k0062')
+      : path.startsWith('remoteConnection/') ? tr('k0063')
+      : path.startsWith('connectors/') || path.startsWith('mcpManager/') ? tr('k0064')
+      : path.startsWith('account/') ? tr('k0065')
+      : path.startsWith('connectorAccounts/') ? tr('k0066')
+      : path.startsWith('cuaAccess/') ? tr('k0067')
+      : path.startsWith('deviceHub/') ? tr('k0068')
+      : path.startsWith('schedule/') ? tr('k0069')
+      : path.startsWith('automation/') ? tr('k0070') : tr('k0071')
     const deniedNotices = new Set()
     const denyUnlisted = (path, rpcId) => {
       const feature = dshOnlyFeature(path)
-      const message = `请在 DSH 标签使用${feature}（iCode 标签未提供 ${path}；DSH 原标签不受影响）`
-      window.dshIcode.reportCapability?.('transport.denied', path + ' 未在 iCode 标签中实现；' + message)
+      const message = tr('t0001',{p0:(feature),p1:(path)})
+      window.dshIcode.reportCapability?.('transport.denied', path + tr('k0072') + message)
       // Settings/remote/plugin-manager views often replace the gateway error
       // with their own generic retry copy. Surface the same truthful guidance
       // once per affected category in iCode's visible notice strip. Never shown
@@ -472,16 +489,16 @@
           if(!selected()){
             const {rpcId}=JSON.parse(init.body)
             return Response.json({type:'server-response',rpcId,result:{ok:false,
-              error:{code:'gateway/internal',message:'请先切换到 iCode。',details:{}}}})
+              error:{code:'gateway/internal',message:tr('k0073'),details:{}}}})
           }
-          if(path==='session/prompt')return window.dshIcode.sendPrompt(init)
+          if(path==='session/prompt')return window.dshIcode.sendPrompt(localeInit(init))
           if(path==='commands/execute'){
             // DSH's permission selector calls live.command directly, which
             // skips the composer's command/executed event. The caller owns
             // the confirmation, so never broadcast it to other browsers.
             const args=JSON.parse(init.body).payload.args
             if(/^\/permission(?:\s|$)/.test((args.request||args).line) && workerAllowed.has(path)){
-              return fetch('icode/rpc',init).then(async response=>{
+              return fetch('icode/rpc',localeInit(init)).then(async response=>{
                 if(response.ok){
                   const {result}=await response.clone().json()
                   if(result.ok)void window.dshIcode.panel.handle(result.value.result)
@@ -494,7 +511,7 @@
         if (path==='pluginManager/listBundles' && workerAllowed.has(path)){
           const body=JSON.parse(init.body)
           body.payload.args.sessionId=window.dshIcode.panel?.current()
-          return fetch('icode/rpc',{...init,body:JSON.stringify(body)})
+          return fetch('icode/rpc',localeInit({...init,body:JSON.stringify(body)}))
         }
         if (path==='settings/mutate') {
           let body
@@ -504,7 +521,7 @@
           return denyUnlisted(path, body?.rpcId || '')
         }
         if (shared.has(path)) return fetch(input, init)
-        if (workerAllowed.has(path)) return fetch('icode/rpc', init)
+        if (workerAllowed.has(path)) return fetch('icode/rpc', localeInit(init))
         let rpcId=''
         try { rpcId=JSON.parse(init.body).rpcId || '' } catch { rpcId='' }
         return denyUnlisted(path,rpcId)
@@ -516,22 +533,22 @@
   // A terminal iCode instance may have registered a workspace or saved a
   // chat while this document was hidden. Keep its UI and in-flight run alive.
   async function request(method, args={}) {
-    if((method==='commands/execute'||method==='session/prompt')&&!selected())throw new Error('请先切换到 iCode。')
+    if((method==='commands/execute'||method==='session/prompt')&&!selected())throw new Error(tr('k0073'))
     // iCode can spend 60 s inspecting a workflow before resolving its
     // profiles. Be explicit when the UI stops waiting for a long operation.
     const long=/^(?:workflow\/(?:preview|validate|start|rollback)|manage\/(?:run|plugin)|config\/(?:discoverModels|checkConnection)|icode\/migration)$/.test(method)
     const response = await fetch('icode/rpc', {
       method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({type:'client-request',rpcId:crypto.randomUUID(),method,payload:{args}}),
+      body: JSON.stringify({type:'client-request',rpcId:crypto.randomUUID(),method,payload:{args:localeArgs(args)}}),
       // iCode's buddy reply already observes the selected model's timeout.
       signal:method==='icode/buddy'&&args.args==='pet'?undefined:AbortSignal.timeout(long ? 120000 : 45000),
     }).catch(err=>{
-      if(err.name==='TimeoutError')throw new Error('等待 iCode 响应超时。操作可能仍在执行，请刷新状态后再试。')
+      if(err.name==='TimeoutError')throw new Error(tr('k0074'))
       throw err
     })
-    if (!response.ok) throw new Error('iCode 连接失败，请在 DSH 本机窗口重试。')
+    if (!response.ok) throw new Error(tr('k0075'))
     const {result} = await response.json()
-    if (!result?.ok) throw new Error(result?.error?.message || 'iCode 后端不可用')
+    if (!result?.ok) throw new Error(result?.error?.message || tr('k0076'))
     return result.value
   }
 
@@ -542,7 +559,7 @@
     box.textContent = message
     if (!loading) {
       const close = document.createElement('button')
-      close.textContent = '关闭'
+      close.textContent = tr('k0077')
       close.onclick = () => box.remove()
       box.append(close)
     }
@@ -567,7 +584,7 @@
     }
     if (!panel && show) {
       if (switching) return
-      const status = switching = notice('正在连接 iCode…', true)
+      const status = switching = notice(tr('k0078'), true)
       let sandbox
       try {
         // Fail back to the working DSH document when iCode isn't installed.
@@ -583,7 +600,7 @@
         if(switching===status)switching=undefined
       }
       panel = document.createElement('iframe')
-      panel.title = 'iCode 后端视图'
+      panel.title = tr('k0079')
       panel.id = 'dsh-icode-view'
       if (desktop && window.dshIcode.shortcutConfig) {
         panel.name = 'dsh-icode-' + crypto.randomUUID()
@@ -597,14 +614,14 @@
           panel?.remove()
           panel = undefined
           activate('dsh')
-          notice(problem || (desktop ? 'iCode 界面加载失败。请确认 DSH Desktop 已启用插件，然后重试。'
-            : 'DSH 外壳未能在隔离文档中启动；iCode 视图已关闭，请重试或继续使用 DSH 原标签。'))
+          notice(problem || (desktop ? tr('k0080')
+            : tr('k0081')))
           return
         }
         if (desktop) panel.contentWindow.dispatchEvent(new Event(panel.hidden?'icode:hide':'icode:show'))
         activity(running)
         if(sandbox?.requested&&sandbox.state!=='active')
-          panel.contentWindow?.dshIcode?.notice('iCode 文件沙箱未完全生效。请查看 /sandbox。')
+          panel.contentWindow?.dshIcode?.notice(tr('k0082'))
       })
       document.body.append(panel)
     }
@@ -626,7 +643,7 @@
     const registry = shortcuts.registry
     if (typeof registry?.dispatch !== 'function' || typeof registry.invoke !== 'function' ||
         !Object.isExtensible(registry) || !shortcuts.config?.getSnapshot){
-      window.dshIcode.reportCapability?.('shortcuts.registry','DSH 快捷键内部注册表不可用/被冻结；Desktop 快捷键转发已关闭，原生快捷键与 iCode 菜单仍可用')
+      window.dshIcode.reportCapability?.('shortcuts.registry',tr('k0083'))
       return
     }
     const {dispatch,invoke} = registry

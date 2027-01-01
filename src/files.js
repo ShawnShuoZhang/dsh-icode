@@ -1,3 +1,5 @@
+import './i18n.js'
+const tr=globalThis.__DSH_ICODE_I18N__.t
 import {realpath} from 'node:fs/promises'
 import {dirname, isAbsolute, join, relative, resolve, sep} from 'node:path'
 
@@ -11,13 +13,13 @@ const contains = (root, file) => {
 export async function fileScope(worker, args) {
   const sessionId = args.workspaceFileScopeId
   const location = args.location
-  if (!sessionId || !location?.path || location.hostId) throw new Error('仅支持本机 iCode 工作区')
+  if (!sessionId || !location?.path || location.hostId) throw new Error(tr('k0479'))
   const paths = await worker.call('session/roots', {sessionId})
   const roots = paths.map(rootDir => ({host:{kind:'local'}, rootDir}))
   const base = args.options?.baseFile
-  if (base && !isAbsolute(base)) throw new Error('预览文件路径无效')
+  if (base && !isAbsolute(base)) throw new Error(tr('k0480'))
   const path = base ? resolve(dirname(base),location.path) : location.path
-  if (!isAbsolute(path)) throw new Error('需要工作区内文件的绝对路径')
+  if (!isAbsolute(path)) throw new Error(tr('k0481'))
   // Only look up files under an authorized directory. Reject links leaving it.
   const candidates = paths.filter(p=>contains(p,path))
   if (candidates.length) {
@@ -26,12 +28,12 @@ export async function fileScope(worker, args) {
       if (contains(await realpath(dir),actual)) return {scope:{sessionId,roots}, location:{path}}
     }
   }
-  throw new Error('文件位于当前 iCode 工作区之外')
+  throw new Error(tr('k0482'))
 }
 
 export async function fileRpc(ctx, worker, method, args, signal) {
   const files = ctx.get('workspaceFiles')
-  if (!files) throw new Error('请在 DSH 中启用工作区文件插件')
+  if (!files) throw new Error(tr('k0234'))
   if (method==='fileReferences/list') return fileReferences(ctx,worker,args,signal)
   const {scope,location} = await fileScope(worker,args)
   signal.throwIfAborted()
@@ -42,7 +44,7 @@ export async function fileRpc(ctx, worker, method, args, signal) {
     case 'workspaceFiles/stat': return files.stat(scope,location,signal)
     case 'workspaceFiles/readBytes':
       return files.readBytes(scope,location,{range:args.options?.range},signal)
-    default: throw new Error('当前 iCode 文件面板仅支持浏览和预览')
+    default: throw new Error(tr('k0483'))
   }
 }
 
@@ -91,7 +93,7 @@ export function watchFiles(ctx, worker, args, sinks) {
   async function watch() {
     const {scope,location} = await fileScope(worker,args)
     const files = ctx.get('workspaceFiles')
-    if (!files) throw new Error('工作区文件插件不可用')
+    if (!files) throw new Error(tr('k0484'))
     if (signal.aborted) return
     for await (const frame of files.changes(scope,location,signal)) {
       if (signal.aborted) return

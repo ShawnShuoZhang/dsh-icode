@@ -10,6 +10,7 @@ import {runInNewContext} from 'node:vm'
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 const source = readFileSync(new URL('../../src/client.js', import.meta.url), 'utf8')
+const i18nSource = readFileSync(new URL('../../src/i18n.js', import.meta.url), 'utf8')
 
 function loadClient({primitives = null, loader = {load(def) { this.definition = def }}} = {}) {
   const issues = []
@@ -37,7 +38,7 @@ function loadClient({primitives = null, loader = {load(def) { this.definition = 
   }
   class CustomEvent { constructor(type, init = {}) { this.type = type; this.detail = init.detail } }
   class Event { constructor(type) { this.type = type } }
-  runInNewContext(source, {window, console: {warn() {}, log() {}, error() {}}, navigator: {}, CustomEvent, Event})
+  runInNewContext(i18nSource+'\n;\n'+source, {window, console: {warn() {}, log() {}, error() {}}, navigator: {}, CustomEvent, Event})
   const module = loader.definition.factory(name => {
     if (name === 'react') return react
     if (name === '@deepseek-ai/dsh-client-ui-primitives/client') return realPrimitives
@@ -51,6 +52,15 @@ function optionalServices() {
   const cleanup = () => {}
   return {
     remote: {handlers: {}, $on(event, handler) { this.handlers[event] = handler }},
+    locale: {
+      getSnapshot: () => ({active: 'zh', locales: [{id: 'zh', label: '中文', fallback: 'en'}, {id: 'en', label: 'English'}], revision: 1}),
+      subscribe: () => cleanup,
+      register(ns, dicts) { this.dicts = dicts; return cleanup },
+      bind(ns) { return (key, params) => {
+        const template = this.dicts?.zh?.[key] ?? this.dicts?.en?.[key] ?? key
+        return params ? template.replace(/\{(\w+)\}/g, (m, name) => name in params ? String(params[name]) : m) : template
+      } },
+    },
     slots: {
       inject(name, callback) { callback() },
       register() { return cleanup },
@@ -243,7 +253,7 @@ test('QA P1/DSH-INT-05: missing or malformed __ModuleLoader__ is diagnosed inste
       dshIcode: {isIcode: false, reportCapability() {}, panel: {}},
     }
     let thrown
-    try { runInNewContext(source, {window, console: {warn() {}, log() {}, error() {}}, navigator: {}}) }
+    try { runInNewContext(i18nSource+'\n;\n'+source, {window, console: {warn() {}, log() {}, error() {}}, navigator: {}}) }
     catch (error) { thrown = error }
     assert.equal(thrown, undefined, 'client.js threw while loading with malformed loader: ' + thrown?.message)
   }

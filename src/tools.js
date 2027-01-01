@@ -1,3 +1,5 @@
+import './i18n.js'
+const tr=globalThis.__DSH_ICODE_I18N__.t
 import {createHash, randomUUID} from 'node:crypto'
 import {appendFileSync, chmodSync, lstatSync, realpathSync} from 'node:fs'
 import {tmpdir} from 'node:os'
@@ -38,8 +40,10 @@ function sharedStateTool(name) {
 // the tool call has no Agent. The bridge intentionally uses standalone
 // registry.execute, so explain that boundary instead of making it look like an
 // iCode approval or a DSH user rejection.
-const AGENTLESS_ASK_GUIDANCE = '无 Agent 时不支持 DSH each-ask：当前 iCode 工具桥为独立调用，DSH 返回 APPROVAL_UNAVAILABLE 并拒绝，工具未执行；请在 DSH 原标签使用需要 each-ask 审批的工具（或改用 DSH 支持的无 each-ask 策略）。'
-export const SAFE_MODE_GUIDANCE = '安全模式已启用：DSH 工具桥因 DSH_ICODE_SAFE_MODE=1 强制关闭（非 config.tools.enabled 配置）；DSH 工具共享、面板终端与 Desktop 快捷键转发已关闭；iCode 原生对话、双后端切换与 DSH 原标签仍可用'
+// Read at call time: Host requests switch i18n active locale per browser, so a
+// module-load-time string would freeze Chinese into English diagnostics.
+export const agentlessAskGuidance = () => tr('k1270')
+export const safeModeGuidance = () => tr('k1271')
 
 // Evidence trace privacy (W1-R-07). DSH_ICODE_BRIDGE_TRACE is test-only and
 // must point at a regular file created by this process under the canonical OS
@@ -111,14 +115,14 @@ export class DshTools {
     this.enabled = !this.safeMode && options.enabled !== false
     this.allow = Array.isArray(options.allow) ? new Set(options.allow) : null
     this.deny = new Set(options.deny || [])
-    this.problem = this.safeMode ? SAFE_MODE_GUIDANCE : ''
+    this.problem = this.safeMode ? safeModeGuidance() : ''
     this.mode = this.safeMode ? 'safe-mode' : this.allow ? 'explicit-allow' : 'default-closed'
     this.askUnavailableNoted = false
   }
 
   note(message) {
     this.problem = message
-    this.logger?.warn?.('[dsh-icode] DSH 工具桥：' + message)
+    this.logger?.warn?.(tr('k1272') + message)
   }
 
   // Optional evidence trace for real-host probes. Never affects authorization
@@ -143,14 +147,14 @@ export class DshTools {
   status() {
     return {
       enabled: this.enabled, mode: this.safeMode ? 'safe-mode' : this.mode, allow: this.allow ? [...this.allow] : null,
-      deny: [...this.deny], problem: this.safeMode ? SAFE_MODE_GUIDANCE : this.problem,
+    deny: [...this.deny], problem: this.safeMode ? safeModeGuidance() : this.problem,
       source: this.safeMode ? 'DSH_ICODE_SAFE_MODE=1' : 'dsh-icode config.tools',
-      approval: {agentless:true, eachAsk:'unsupported-without-agent', code:'APPROVAL_UNAVAILABLE', message:AGENTLESS_ASK_GUIDANCE},
-      summary: this.safeMode ? '安全模式已启用：DSH 工具桥已关闭（由 DSH_ICODE_SAFE_MODE=1 强制安全模式，非 config 配置）；iCode 原生对话、双后端切换与 DSH 原标签仍可用'
-        : !this.enabled ? 'DSH 工具桥已关闭（config.tools.enabled=false）'
-        : this.problem ? ('DSH 工具桥不可用：' + this.problem + '；iCode 原生功能仍可用')
-        : this.allow ? '仅显式 allow 列表可用；'+AGENTLESS_ASK_GUIDANCE
-        : '默认不暴露任何 DSH 工具（未知/第三方工具即使自报 independent 也不自动授权，已知共享/会话状态族（如 team_task_*）同样默认隐藏）；需在 config.tools.allow 显式授权；'+AGENTLESS_ASK_GUIDANCE,
+    approval: {agentless:true, eachAsk:'unsupported-without-agent', code:'APPROVAL_UNAVAILABLE', message:agentlessAskGuidance()},
+      summary: this.safeMode ? tr('k1273')
+        : !this.enabled ? tr('k1274')
+        : this.problem ? (tr('k1275') + this.problem + tr('k1276'))
+    : this.allow ? tr('k1277')+agentlessAskGuidance()
+    : tr('k1278')+agentlessAskGuidance(),
     }
   }
 
@@ -158,7 +162,7 @@ export class DshTools {
     if (this.safeMode) {
       // Safety mode is a runtime decision, not a transient registry problem:
       // catalog() must never erase its explanation from status().
-      this.problem = SAFE_MODE_GUIDANCE
+    this.problem = safeModeGuidance()
       return []
     }
     this.problem = ''
@@ -176,9 +180,9 @@ export class DshTools {
     signal.throwIfAborted()
     let definition
     try { definition = this.registry.get(name) } catch (e) {
-      throw new Error('DSH 工具服务不可用：' + (e?.message || String(e)).slice(0, 300))
+      throw new Error(tr('k1279') + (e?.message || String(e)).slice(0, 300))
     }
-    if (!this.allowed(definition)) throw new Error('DSH 工具不可用或未授权')
+    if (!this.allowed(definition)) throw new Error(tr('k1280'))
     this.trace({phase:'execute-start', name, args})
     const calls = [{ type:'tool-call', id:randomUUID(), name, arguments: JSON.stringify(args) }]
     const { results } = await this.registry.execute({calls, signal})
@@ -194,11 +198,11 @@ export class DshTools {
       if (result.error?.info?.code === 'APPROVAL_UNAVAILABLE') {
         if (!this.askUnavailableNoted) {
           this.askUnavailableNoted = true
-          this.logger?.warn?.('[dsh-icode] DSH 工具桥：' + AGENTLESS_ASK_GUIDANCE)
+    this.logger?.warn?.(tr('k1272') + agentlessAskGuidance())
         }
         const original = text || result.error?.message || result.error?.info?.reason || ''
-        this.trace({phase:'agentless-ask', name, code:'APPROVAL_UNAVAILABLE', guidance:AGENTLESS_ASK_GUIDANCE, original})
-        throw new Error(AGENTLESS_ASK_GUIDANCE + (original ? '（DSH 原错误：' + original + '）' : ''))
+    this.trace({phase:'agentless-ask', name, code:'APPROVAL_UNAVAILABLE', guidance:agentlessAskGuidance(), original})
+    throw new Error(agentlessAskGuidance() + (original ? tr('k1281') + original + tr('k0283') : ''))
       }
       throw new Error(text || detail || 'DSH tool failed')
     }
@@ -207,8 +211,8 @@ export class DshTools {
     for(const part of result.content){
       if(part.type==='text'){content.push({type:'text',text:part.text});continue}
       if(!['image','file'].includes(part.type))continue
-      if(!this.attachments) throw new Error('DSH 附件服务不可用，无法回传 '+part.type+' 内容；请启用 attachments 后重试')
-      if(!part.attachment) throw new Error('DSH '+part.type+' 内容缺少附件引用，拒绝把丢失字节当成功')
+      if(!this.attachments) throw new Error(tr('k1282')+part.type+tr('k1283'))
+      if(!part.attachment) throw new Error('DSH '+part.type+tr('k1284'))
       const ref=part.attachment
       const isImage=part.type==='image'
       if(isImage&&!part.offloaded&&ref.bytes<=remaining){
@@ -227,7 +231,7 @@ export class DshTools {
         const chunks=[]
         for await(const chunk of this.attachments.readFileStream(ref,signal)){
           remaining-=chunk.byteLength
-          if(remaining<0)throw new Error('DSH 文件超过传输上限')
+          if(remaining<0)throw new Error(tr('k1285'))
           chunks.push(chunk)
         }
         this.trace({phase:'attachment', method:'readFileStream', bytes:chunks.reduce((n,c)=>n+c.byteLength,0), name:ref.name})

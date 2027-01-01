@@ -1,10 +1,11 @@
 // Dispatch only command strokes to iCode. Leave composition, normal typing,
 // paste and browser selection in the textarea whenever the current mode permits.
 (() => {
+  const tr=globalThis.__DSH_ICODE_I18N__.t
   const api=window.dshIcode
   if(!api?.isIcode)return
   const {select,row,small,code,close,error}=api.panel
-  const modes=[['standard','标准'],['emacs','Emacs'],['vim','Vim']]
+  const modes=[['standard',tr('k0473')],['emacs','Emacs'],['vim','Vim']]
   const emacs=new Set(('ctrl+b ctrl+f ctrl+p ctrl+n ctrl+a ctrl+e alt+b alt+f alt+< alt+> ctrl+v alt+v '+
     'ctrl+/ ctrl+_ ctrl+space ctrl+@ ctrl+g ctrl+h ctrl+d alt+d alt+w ctrl+w ctrl+k ctrl+y backspace').split(' '))
   const names={ArrowLeft:'left',ArrowRight:'right',ArrowDown:'down',ArrowUp:'up',' ':'space'}
@@ -19,7 +20,7 @@
   let preferred
   api.panel.editorKeys=async({text,slots,save,update,call,signal,live})=>{
     const mode=select(modes)
-    mode.setAttribute('aria-label','编辑键位')
+    mode.setAttribute('aria-label',tr('k0474'))
     const status=code(''),hint=small('')
     const rpc=params=>call('icode/editor',params)
     const markers=slots.map(s=>s.marker)
@@ -36,8 +37,8 @@
       text.readOnly=result.acceptsText===false
       text.dataset.keymap=result.mode
       text.dataset.state=result.state||''
-      hint.textContent=result.mode==='vim'?'i 插入 · Esc 普通 · :wq 更新草稿':
-        result.mode==='emacs'?'Ctrl+A / E 行首末 · Ctrl+K 剪切 · Ctrl+Y 粘贴':'F3 切换键位'
+      hint.textContent=result.mode==='vim'?tr('k0475'):
+        result.mode==='emacs'?tr('k0476'):tr('k0477')
       if(result.text!=null){text.value=result.text;update()}
       last=text.value
       block=null
@@ -82,7 +83,7 @@
             // build), rebuild the same keymap/cursor once instead of dropping
             // this key batch and forcing the textarea back to standard.
             const message=firstError?.message||String(firstError)
-            if(!live()||!params.token||!/过期/.test(message))throw firstError
+            if(!live()||!params.token||!new RegExp('\\u8fc7\\u671f|expired','i').test(message))throw firstError
             const retry={...params,mode:params.mode||state.mode||preferred||'standard',
               text:text.value,markers}
             delete retry.token
@@ -91,7 +92,7 @@
           if(!live()){release(result.token);return}
           if(before!==text.value){
             release(result.token)
-            throw new Error('草稿已变化，已保留浏览器中的内容。请重新选择键位。')
+            throw new Error(tr('k0478'))
           }
           if(next||result.mode!==state.mode)preferred=result.mode
           apply(result)

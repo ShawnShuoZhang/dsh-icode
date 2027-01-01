@@ -70,12 +70,13 @@ test('Desktop only renders a fresh same-origin Host document for a live owner',a
 
 test('client adapter probes every primitives export and falls back without crashing when exports are missing',()=>{
   const source=readFileSync(new URL('../src/client.js',import.meta.url),'utf8')
+  const i18nSource=readFileSync(new URL('../src/i18n.js',import.meta.url),'utf8')
   const run=(primitives)=>{
     let loaded
     const issues=[]
     const react={createElement:()=>({}),useState:v=>[v,()=>{}],useRef:()=>({current:null}),useEffect(){},useLayoutEffect(){}}
     const window={dshIcode:{isIcode:true,reportCapability:(feature,message)=>issues.push({feature,message}),panel:{}},__ModuleLoader__:{load:def=>{loaded=def}}}
-    runInNewContext(source,{window,console:{warn(){},log(){},error(){}},navigator:{}})
+    runInNewContext(i18nSource+'\n;\n'+source,{window,console:{warn(){},log(){},error(){}},navigator:{}})
     const module=loaded.factory(name=>{
       if(name==='react')return react
       if(name==='@deepseek-ai/dsh-client-ui-primitives/client')return primitives

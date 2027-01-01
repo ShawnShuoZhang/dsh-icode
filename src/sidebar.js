@@ -1,5 +1,6 @@
 // Publish iCode's session-scoped activity through DSH's existing panel.
 (() => {
+  const tr=globalThis.__DSH_ICODE_I18N__.t
   const api=window.dshIcode
   if(!api?.isIcode)return
   const {open,request}=api.panel
@@ -25,7 +26,7 @@
         const states={pending:'waiting',in_progress:'running',completed:'done'}
         rows=todos.map((t,i)=>({id:'todo-'+i,text:t.content,status:states[t.status]||'waiting',
           time:null,action,details:{statusText:t.status==='in_progress'?t.active_form:undefined}}))
-        if(paused.length)rows.unshift({id:'paused',text:paused.length+' 个子 Agent 等待处理',status:'attention',time:null,action})
+        if(paused.length)rows.unshift({id:'paused',text:paused.length+tr('k1125'),status:'attention',time:null,action})
         for(const fn of subs)fn()
       }catch{ /* A closing draft or connection may have gone away. */ }
       finally{
