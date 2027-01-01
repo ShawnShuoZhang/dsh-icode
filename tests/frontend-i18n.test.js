@@ -1,8 +1,12 @@
 // Frontend i18n ownership and completeness (RM-F04-I18N-01 M1/M2/M4).
 import assert from 'node:assert/strict'
-import {readFileSync,readdirSync} from 'node:fs'
+import {spawnSync} from 'node:child_process'
+import {mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
+import {tmpdir} from 'node:os'
 import test from 'node:test'
+import {pathToFileURL} from 'node:url'
+import vm from 'node:vm'
 import '../src/i18n.js'
 import {root} from '../scripts/dsh.js'
 
@@ -82,4 +86,272 @@ test('t49 M1/M2/M4: official DSH locale register/bind drives the same dictionari
   assert.ok(detail.length>8000,'English detail must be a substantive guide, got '+detail.length)
   assert.doesNotMatch(detail,CJK,'English detail resource must not contain Chinese')
   assert.doesNotMatch(detail,/[\u3000-\u303f\uff01-\uff60\uffe0-\uffef]/,'English detail must not use CJK/fullwidth punctuation')
+})
+
+// t52: Node 24 has a built-in navigator.language even outside a browser. A
+// hosted Linux runner reports en-US there, which must not pick the provisional
+// English dictionary before DSH's official locale service has bound. These
+// tests force that exact environment in a child process and exercise the real
+// Host modules, not a mocked translator.
+const NODE_CJK=/[\u3000-\u303f\u3400-\u9fff\uff01-\uff60\uffe0-\uffef]/
+
+test('t52 Node regression: pure Node keeps Chinese baseline even when navigator is forced to en-US, then explicit en/zh switches all user-facing Host guidance',()=>{
+  const temp=mkdtempSync(join(tmpdir(),'dsh-icode-t52-'))
+  try{
+    const preload=join(temp,'navigator-en.mjs')
+    writeFileSync(preload,[
+      'Object.defineProperty(globalThis,"navigator",{value:{language:"en-US",languages:["en-US"]},configurable:true});',
+      '',
+    ].join('\n'))
+    const url=name=>JSON.stringify(pathToFileURL(join(root,'src',name)).href)
+    const terminalAnchor=JSON.stringify(join(root,'tests','fixtures','missing-terminal-modules','anchor.js'))
+    const childScript=`
+import {resolve} from 'node:path'
+import ${url('i18n.js')}
+import {DshTools,safeModeGuidance} from ${url('tools.js')}
+import {backendCompatibilityProblem} from ${url('worker.js')}
+import {normalizedConfig,validateConfig} from ${url('config-schema.js')}
+import {fileScope} from ${url('files.js')}
+import {resolveTerminalModules} from ${url('terminal.js')}
+const i=globalThis.__DSH_ICODE_I18N__
+const plain={name:'demo',description:'Example',parameters:{type:'object'},host:'independent'}
+const imageResult=()=>({isError:false,content:[{type:'text',text:'public'},{type:'image',data:'x'}]})
+function registry(result,onExecute){
+  return {
+    get:()=>plain,
+    getAll:()=>[plain],
+    execute:async()=>{onExecute?.();return {results:[{result:result()}]}},
+  }
+}
+async function snapshot(locale){
+  if(locale)i.setActive(locale)
+  const sig=new AbortController().signal
+  const defaultTools=new DshTools(registry(imageResult))
+  const catalog=defaultTools.catalog()
+  const defaultStatus=defaultTools.status()
+  let denied=''
+  try{await defaultTools.execute('demo',{},sig)}catch(error){denied=error.message}
+  const allowed=new DshTools(registry(imageResult),{allow:['demo']})
+  let missingAttachment=''
+  try{await allowed.execute('demo',{},sig)}catch(error){missingAttachment=error.message}
+  const unavailableRegistry={
+    get:()=>{throw new Error('ToolRegistryUnavailableError: root unloaded')},
+    getAll:()=>[plain],
+  }
+  const unavailable=new DshTools(unavailableRegistry,{allow:['demo']},{},{warn(){}})
+  let serviceError=''
+  try{await unavailable.execute('demo',{},sig)}catch(error){serviceError=error.message}
+  const degraded=new DshTools({
+    get:()=>plain,
+    getAll:()=>{throw new Error('ToolCompositionError: duplicate tool name')},
+  },undefined,{}, {warn(){}})
+  const degradedCatalog=degraded.catalog()
+  const degradedStatus=degraded.status()
+  const originalToolFailure='approval policy denied'
+  const failedTool=new DshTools(registry(()=>({isError:true,
+    error:{message:'',info:{code:'DENIED',reason:originalToolFailure}},content:[]})),{allow:['demo']})
+  let propagatedToolError=''
+  try{await failedTool.execute('demo',{},sig)}catch(error){propagatedToolError=error.message}
+  let executeCalls=0
+  const askError='tool "demo" requires approval, but the call has no agent to route it through'
+  const askTools=new DshTools(registry(()=>({isError:true,error:{message:askError,info:{code:'APPROVAL_UNAVAILABLE'}},
+    content:[{type:'text',text:askError}]})),{allow:['demo']},{},{warn(){}})
+  const askStatus=askTools.status()
+  let agentlessError=''
+  try{await askTools.execute('demo',{},sig)}catch(error){agentlessError=error.message}
+  const safeTools=new DshTools(registry(imageResult),{enabled:true,allow:['demo'],safeMode:true})
+  const safeCatalog=safeTools.catalog()
+  const safeStatus=safeTools.status()
+  const compat=backendCompatibilityProblem('backend/info',{compatibility:{ok:false}})
+  const compatOriginal=backendCompatibilityProblem('backend/info',{compatibility:{ok:false,message:'version mismatch: custom'}})
+  const configIssue=validateConfig({tools:{allow:'bad'}}).issues[0].message
+  let normalizedConfigError=''
+  try{normalizedConfig({tools:{allow:'bad'}})}catch(error){normalizedConfigError=error.message}
+  let fileOutside=''
+  try{await fileScope({call:async()=>[resolve('/allowed-workspace')]},
+    {workspaceFileScopeId:'session-1',location:{path:resolve('/outside-workspace/file.txt')}})}catch(error){fileOutside=error.message}
+  let terminalError=''
+  try{resolveTerminalModules([${terminalAnchor}])}catch(error){terminalError=error.message}
+  return {
+    active:i.active,native:i.native,rendered:i.rendered,bound:i.bound,
+    catalog:catalog.length,defaultStatus,denied,missingAttachment,serviceError,
+    degradedCatalog:degradedCatalog.length,degradedStatus,
+    propagatedToolError,askStatus,agentlessError,executeCalls,
+    safeGuidance:safeModeGuidance(),safeCatalog:safeCatalog.length,safeStatus,
+    compat,compatOriginal,configIssue,normalizedConfigError,fileOutside,terminalError,
+  }
+}
+const initial=await snapshot(null)
+const en=await snapshot('en')
+const zhAgain=await snapshot('zh')
+console.log(JSON.stringify({
+  navigator:globalThis.navigator?.language,
+  nodeGlobals:{window:typeof globalThis.window,document:typeof globalThis.document},
+  initial,en,zhAgain,
+}))
+`
+    const env={...process.env,LANG:'en_US.UTF-8',LC_ALL:'en_US.UTF-8'}
+    const run=spawnSync(process.execPath,['--import',pathToFileURL(preload).href,'--input-type=module','-e',childScript],
+      {encoding:'utf8',timeout:30000,env,maxBuffer:4*1024*1024})
+    assert.equal(run.status,0,'forced-en Node child failed: '+(run.error?.message||run.stderr||run.stdout))
+    let observed
+    try{observed=JSON.parse(run.stdout.trim())}catch(error){
+      assert.fail('forced-en Node child must emit one JSON observation: '+error.message+' stdout='+run.stdout+' stderr='+run.stderr)
+    }
+    assert.equal(observed.navigator,'en-US','preload must actually replace Node 24 built-in navigator')
+    assert.deepEqual(observed.nodeGlobals,{window:'undefined',document:'undefined'},
+      'pure Node has no browser window/document; navigator alone must not be treated as a browser')
+
+    const initial=observed.initial
+    assert.equal(initial.active,'zh','pure Node without hints must start in the conservative Chinese baseline')
+    assert.equal(initial.native,'zh-Hans')
+    assert.equal(initial.rendered,'zh')
+    assert.equal(initial.bound,false)
+    assert.equal(initial.catalog,0)
+    assert.equal(initial.defaultStatus.mode,'default-closed')
+    assert.match(initial.defaultStatus.summary,/默认不暴露任何 DSH 工具/)
+    assert.match(initial.defaultStatus.approval.message,/^无 Agent 时不支持 DSH each-ask/)
+    assert.match(initial.denied,/^DSH 工具不可用或未授权$/)
+    assert.match(initial.missingAttachment,/^DSH 附件服务不可用，无法回传 image 内容/)
+    assert.match(initial.serviceError,/^DSH 工具服务不可用：ToolRegistryUnavailableError: root unloaded$/)
+    assert.equal(initial.degradedCatalog,0)
+    assert.match(initial.degradedStatus.problem,/duplicate tool name/)
+    assert.match(initial.degradedStatus.summary,/iCode 原生功能仍可用/)
+    assert.equal(initial.propagatedToolError,'approval policy denied','original tool error data is propagated verbatim, not translated')
+    assert.match(initial.askStatus.approval.message,/^无 Agent 时不支持 DSH each-ask/)
+    assert.match(initial.agentlessError,/^无 Agent 时不支持 DSH each-ask/)
+    assert.equal(initial.executeCalls,0,'an agentless each-ask rejection must never execute the tool body')
+    assert.equal(initial.safeCatalog,0)
+    assert.equal(initial.safeStatus.mode,'safe-mode')
+    assert.match(initial.safeGuidance,/^安全模式已启用/)
+    assert.equal(initial.safeStatus.problem,initial.safeGuidance)
+    assert.match(initial.safeStatus.summary,/^安全模式已启用/)
+    assert.equal(initial.compat,'当前 iCode 的私有 API 契约不满足，已停用 iCode 后端。')
+    assert.equal(initial.compatOriginal,'version mismatch: custom','backend compatibility message supplied by backend stays verbatim')
+    assert.match(initial.configIssue,/^tools\.allow 必须是字符串数组/)
+    assert.match(initial.normalizedConfigError,/^dsh-icode 配置无效：/)
+    assert.match(initial.fileOutside,/^文件位于当前 iCode 工作区之外$/)
+    assert.match(initial.terminalError,/^DSH 终端依赖不可用（node-pty \/ @xterm）/)
+
+    const en=observed.en
+    assert.equal(en.active,'en')
+    assert.equal(en.native,'en')
+    assert.equal(en.rendered,'zh','rendered tracks the document bootstrap locale; setActive is a runtime translation override in Node')
+    assert.equal(en.catalog,0)
+    assert.equal(en.defaultStatus.mode,'default-closed')
+    assert.match(en.defaultStatus.summary,/^No DSH tools are exposed by default/)
+    assert.match(en.defaultStatus.summary,/DSH each-ask is unavailable without an Agent/)
+    assert.match(en.defaultStatus.summary,/explicitly authorize in config\.tools\.allow/)
+    assert.match(en.askStatus.approval.message,/^DSH each-ask is unavailable without an Agent/)
+    assert.match(en.askStatus.approval.message,/APPROVAL_UNAVAILABLE/)
+    assert.match(en.askStatus.approval.message,/original DSH tab/)
+    assert.equal(en.denied,'DSH tool unavailable or not authorized')
+    assert.equal(en.missingAttachment,'DSH attachments service unavailable; cannot return image content; enable attachments and retry')
+    assert.equal(en.serviceError,'DSH tool service unavailable: ToolRegistryUnavailableError: root unloaded')
+    assert.equal(en.degradedCatalog,0)
+    assert.match(en.degradedStatus.problem,/duplicate tool name/)
+    assert.match(en.degradedStatus.summary,/^DSH tool bridge unavailable: .*duplicate tool name.*; native iCode features remain available$/)
+    assert.equal(en.propagatedToolError,'approval policy denied')
+    assert.match(en.agentlessError,/^DSH each-ask is unavailable without an Agent: /)
+    assert.match(en.agentlessError,/APPROVAL_UNAVAILABLE/)
+    assert.match(en.agentlessError,/original DSH error: tool "demo" requires approval, but the call has no agent to route it through\)$/)
+    assert.equal(en.executeCalls,0)
+    assert.equal(en.safeCatalog,0)
+    assert.equal(en.safeStatus.mode,'safe-mode')
+    assert.match(en.safeGuidance,/^Safe mode enabled: .*DSH_ICODE_SAFE_MODE=1/)
+    assert.equal(en.safeStatus.problem,en.safeGuidance)
+    assert.match(en.safeStatus.summary,/^Safe mode enabled: DSH tool bridge disabled/)
+    assert.doesNotMatch(en.safeStatus.summary,/config\.tools\.enabled=false/)
+    assert.equal(en.compat,'The current iCode private API contract is not satisfied; the iCode backend is disabled.')
+    assert.equal(en.compatOriginal,'version mismatch: custom')
+    assert.match(en.configIssue,/^tools\.allow must be an array of strings/)
+    assert.match(en.normalizedConfigError,/^Invalid dsh-icode configuration:\n/)
+    assert.match(en.normalizedConfigError,/tools\.allow must be an array of strings/)
+    assert.equal(en.fileOutside,'File is outside the current iCode workspace')
+    assert.match(en.terminalError,/^DSH terminal dependencies unavailable \(node-pty \/ @xterm\); iCode's own terminal entry is disabled/)
+
+    // Every generated user-facing field must be genuinely English, not merely
+    // a partially translated wrapper with Chinese punctuation or fallback text.
+    const generatedEn={
+      defaultSummary:en.defaultStatus.summary,denial:en.denied,attachment:en.missingAttachment,
+      serviceError:en.serviceError,degradedProblem:en.degradedStatus.problem,degradedSummary:en.degradedStatus.summary,
+      approval:en.askStatus.approval.message,agentlessError:en.agentlessError,
+      safeGuidance:en.safeGuidance,safeProblem:en.safeStatus.problem,safeSummary:en.safeStatus.summary,
+      compatibilityFallback:en.compat,configIssue:en.configIssue,normalizedConfigError:en.normalizedConfigError,
+      fileOutside:en.fileOutside,terminalError:en.terminalError,
+    }
+    for(const [field,text] of Object.entries(generatedEn)){
+      assert.equal(typeof text,'string',field+' must produce text')
+      assert.ok(text.length>0,field+' must not be empty')
+      assert.doesNotMatch(text,NODE_CJK,field+' English output leaked CJK: '+JSON.stringify(text))
+    }
+
+    // Setting zh back restores every generated message exactly; the switch is
+    // runtime state, not a one-way environment guess.
+    const zhAgain=observed.zhAgain
+    assert.equal(zhAgain.active,'zh')
+    assert.equal(zhAgain.native,'zh-Hans')
+    assert.equal(zhAgain.rendered,'zh')
+    assert.deepEqual(zhAgain,initial,'explicit setActive("zh") must restore the exact Chinese baseline after English')
+  }finally{
+    rmSync(temp,{recursive:true,force:true})
+  }
+})
+
+test('t52 browser provisional locale: only browser-shaped globals read document.lang/navigator; official binding and explicit switches still win',()=>{
+  const source=readFileSync(join(root,'src/i18n.js'),'utf8')
+  const runBrowser=(documentLang,navigatorLanguage='en-US',storedLocale)=>{
+    const values=storedLocale===undefined?{}:{'dsh-icode:i18n-locale':storedLocale}
+    const storage={getItem:key=>Object.hasOwn(values,key)?values[key]:null}
+    const context={
+      window:{},
+      document:{documentElement:{lang:documentLang}},
+      navigator:{language:navigatorLanguage,languages:[navigatorLanguage]},
+      localStorage:storage,sessionStorage:storage,
+    }
+    vm.runInNewContext(source,context,{filename:join(root,'src','i18n.js')})
+    return context.__DSH_ICODE_I18N__
+  }
+
+  const en=runBrowser('en-US')
+  assert.equal(en.active,'en','browser document/navigator en-US must keep the provisional English dictionary before official binding')
+  assert.equal(en.native,'en')
+  assert.equal(en.rendered,'en')
+  assert.equal(en.bound,false)
+  assert.equal(en.t('k0116'),'iCode Settings')
+  en.setActive('zh')
+  assert.equal(en.active,'zh');assert.equal(en.native,'zh-Hans')
+  assert.equal(en.t('k0116'),'iCode 设置')
+  en.setActive('en')
+  assert.equal(en.t('k0116'),'iCode Settings')
+  const official=(key)=>'official:'+key
+  en.bindOfficial(official,'zh')
+  assert.equal(en.bound,true);assert.equal(en.active,'zh');assert.equal(en.native,'zh-Hans')
+  assert.equal(en.t('k0116'),'official:k0116','official DSH translator overrides local dictionary once bound')
+  const other=runBrowser('en-US')
+  other.bindOfficial(official,'ja')
+  assert.equal(other.active,'en','non-Chinese official locales fall back to English dictionary')
+  assert.equal(other.native,'en');assert.equal(other.bound,true)
+  assert.equal(other.t('k1279'),'official:k1279')
+  assert.equal(other.translate('ja','k1279'),'DSH tool service unavailable: ')
+
+  const zh=runBrowser('zh-CN')
+  assert.equal(zh.active,'zh','browser document.lang zh-CN still derives Chinese provisional dictionary')
+  assert.equal(zh.native,'zh-Hans')
+  assert.equal(zh.t('k0116'),'iCode 设置')
+  zh.bindOfficial(official,'en')
+  assert.equal(zh.active,'en');assert.equal(zh.t('k0116'),'official:k0116')
+
+  const navigatorOnly=runBrowser('', 'en-US')
+  assert.equal(navigatorOnly.active,'en','a real browser document with no lang keeps navigator fallback')
+  const zhNavigator=runBrowser('', 'zh-CN')
+  assert.equal(zhNavigator.active,'zh')
+  const hintWins=runBrowser('zh-CN','zh-CN','en')
+  assert.equal(hintWins.active,'en','explicit stored locale hint still has priority over browser language')
+
+  // The parent test process is pure Node (no window/document); even if its
+  // navigator reports en-US, the imported runtime must remain on zh.
+  assert.equal(typeof globalThis.window,'undefined')
+  assert.equal(typeof globalThis.document,'undefined')
+  assert.equal(i18n.active,'zh','pure Node process with imported runtime must keep zh baseline regardless of navigator')
 })

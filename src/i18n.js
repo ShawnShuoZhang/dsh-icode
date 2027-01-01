@@ -3514,10 +3514,17 @@
     if(typeof root.localStorage!=='undefined'){
       try{const hint=root.localStorage.getItem(HINT);if(hint)return normalize(hint)}catch{}
     }
-    try{const lang=root.document?.documentElement?.lang;if(lang)return normalize(lang)}catch{}
-    try{const nav=root.navigator?.languages?.[0]||root.navigator?.language;if(nav)return normalize(nav)}catch{}
-    // Node/unit callers keep the conservative Chinese baseline until a Host
-    // or caller explicitly selects another locale.
+    // Node 24 exposes a built-in navigator.language (en-US on Linux CI) even
+    // though there is no browser document. Only a real browser-shaped global
+    // (both window and document objects) may derive a provisional locale from
+    // documentElement.lang/navigator. Pure Node/module callers keep the
+    // conservative Chinese baseline until a Host or caller explicitly selects
+    // another locale through bindOfficial()/setActive() or storage hints.
+    const browser=!!(root.window&&root.document&&typeof root.window==='object'&&typeof root.document==='object')
+    if(browser){
+      try{const lang=root.document.documentElement?.lang;if(lang)return normalize(lang)}catch{}
+      try{const nav=root.navigator?.languages?.[0]||root.navigator?.language;if(nav)return normalize(nav)}catch{}
+    }
     return 'zh'
   }
   active=detect()
