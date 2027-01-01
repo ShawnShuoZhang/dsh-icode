@@ -1,5 +1,5 @@
 // Only the CLI shipped with DeepSeek Harness Desktop owns its plugin profile.
-import {existsSync, realpathSync} from 'node:fs'
+import {existsSync, lstatSync, realpathSync, unlinkSync} from 'node:fs'
 import {spawn,spawnSync} from 'node:child_process'
 import {once} from 'node:events'
 import {dirname,isAbsolute,join,relative,resolve,sep} from 'node:path'
@@ -70,6 +70,24 @@ function linkedHere(profile) {
   } catch { return false }
 }
 
+// DSH 0.4's `plugin remove` clears the profile manifest/dependency but can
+// leave the profile-local `node_modules/dsh-icode` junction behind. Remove it
+// only after the manifest no longer includes the plugin, and only when it is a
+// link/junction (never delete a real directory or plugin source).
+export function cleanupStaleProfileLink(profile) {
+  const link = join(dirname(profile), 'node_modules', 'dsh-icode')
+  try {
+    const stats = lstatSync(link)
+    if (!stats.isSymbolicLink()) return {removed:false, reason:'not-a-link'}
+    unlinkSync(link)
+    if (existsSync(link)) return {removed:false, reason:'still-present'}
+    return {removed:true, path:link}
+  } catch (error) {
+    if (error?.code === 'ENOENT') return {removed:false, reason:'absent'}
+    throw new Error('Desktop 移除后残留 profile node_modules/dsh-icode 链接无法清理：' + (error?.message || error) + '。请从完全退出的 Desktop 或手动检查该隔离 profile。')
+  }
+}
+
 async function launch({exe},wait) {
   const env = {...process.env}
   delete env.ELECTRON_RUN_AS_NODE
@@ -94,6 +112,8 @@ export async function desktop(action) {
   if (action === 'remove') {
     if (!installed) return console.log('Desktop 未安装 dsh-icode。')
     manage(findDesktop(),false)
+    if (isInstalled('desktop')) throw new Error('Desktop 移除后 profile 仍声明 dsh-icode，已停止清理残留链接。')
+    cleanupStaleProfileLink(profile)
     return console.log('已从 Desktop 移除 dsh-icode。')
   }
   const runtime = findDesktop()

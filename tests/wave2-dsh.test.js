@@ -12,6 +12,7 @@ import {apply as applyHost} from '../src/index.js'
 import {Terminals} from '../src/terminal.js'
 import {workingDirectory,pythonPath} from '../src/worker.js'
 import {resolveProfileName,requireLaunchProfile,profileFile,root} from '../scripts/dsh.js'
+import {cleanupStaleProfileLink} from '../scripts/desktop.js'
 import {platformSupport} from '../scripts/runtime.js'
 
 test('W2/P2-01 DSH-INT-09: exported Config is a synchronous Standard Schema; valid tools normalize, invalid types/keys reject readably', () => {
@@ -223,4 +224,17 @@ test('W2/P2-07: Host safe mode disables tool bridge, reports readable degradatio
   } finally {
     process.env = old
   }
+})
+
+test('t42/F-03 DSH-OPS-02: stale profile link cleanup removes only links (real junction in probe) and never deletes a real directory', () => {
+  const base=mkdtempSync(join(tmpdir(),'t42-link-clean-'))
+  try{
+    const profile=join(base,'profiles','desktop','package.json')
+    mkdirSync(join(base,'profiles','desktop'),{recursive:true})
+    assert.deepEqual(cleanupStaleProfileLink(profile),{removed:false,reason:'absent'})
+    const realDir=join(base,'profiles','desktop','node_modules','dsh-icode')
+    mkdirSync(realDir,{recursive:true});writeFileSync(join(realDir,'package.json'),'{"name":"dsh-icode"}')
+    assert.deepEqual(cleanupStaleProfileLink(profile),{removed:false,reason:'not-a-link'})
+    assert.ok(existsSync(join(realDir,'package.json')),'real plugin directory must never be deleted by stale-link cleanup')
+  }finally{rmSync(base,{recursive:true,force:true})}
 })

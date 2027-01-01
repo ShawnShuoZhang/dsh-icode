@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {join} from 'node:path'
 import test from 'node:test'
-import {DshTools} from '../src/tools.js'
+import {DshTools,SAFE_MODE_GUIDANCE} from '../src/tools.js'
 import {fileScope} from '../src/files.js'
 import {resolveTerminalModules} from '../src/terminal.js'
 
@@ -147,6 +147,28 @@ test('agentless DSH each-ask is documented in status/UI data and fails closed wi
   assert.equal(bodyCalls,0,'policy-denied each-ask must never execute the tool body')
   assert.equal(warnings.length,1,'agentless each-ask boundary diagnostic is logged once, not per call')
   assert.equal(tools.status().problem,'','a policy denial is not a registry failure')
+})
+
+test('safe mode keeps its explanation/mode/summary after a real catalog read even when explicit allow is configured', () => {
+  const reg=registry()
+  const warnings=[]
+  const tools=new DshTools(reg,{enabled:true,allow:['demo'],safeMode:true},undefined,{warn:m=>warnings.push(String(m))})
+  tools.note(SAFE_MODE_GUIDANCE)
+  assert.deepEqual(tools.catalog(),[],'safe mode must not expose catalog entries even with explicit allow')
+  const status=tools.status()
+  assert.equal(status.enabled,false)
+  assert.equal(status.mode,'safe-mode')
+  assert.equal(status.problem,SAFE_MODE_GUIDANCE)
+  assert.match(status.problem,/安全模式已启用/)
+  assert.match(status.problem,/DSH_ICODE_SAFE_MODE=1/)
+  assert.match(status.problem,/非 config\.tools\.enabled 配置/)
+  assert.match(status.summary,/DSH 工具桥已关闭/)
+  assert.match(status.summary,/DSH_ICODE_SAFE_MODE=1/)
+  assert.doesNotMatch(status.summary,/config\.tools\.enabled=false/)
+  assert.deepEqual(status.allow,['demo'],'configured allow is reported but not applied under safe mode')
+  assert.deepEqual(status.deny,[])
+  assert.equal(tools.allowed(reg.get('demo')),false)
+  assert.ok(warnings.some(line=>line.includes('安全模式已启用')),'Host diagnostic must be logged')
 })
 
 test('native workspace roots are authoritative for the file panel', async () => {

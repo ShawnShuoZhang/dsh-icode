@@ -39,6 +39,7 @@ function sharedStateTool(name) {
 // registry.execute, so explain that boundary instead of making it look like an
 // iCode approval or a DSH user rejection.
 const AGENTLESS_ASK_GUIDANCE = '无 Agent 时不支持 DSH each-ask：当前 iCode 工具桥为独立调用，DSH 返回 APPROVAL_UNAVAILABLE 并拒绝，工具未执行；请在 DSH 原标签使用需要 each-ask 审批的工具（或改用 DSH 支持的无 each-ask 策略）。'
+export const SAFE_MODE_GUIDANCE = '安全模式已启用：DSH 工具桥因 DSH_ICODE_SAFE_MODE=1 强制关闭（非 config.tools.enabled 配置）；DSH 工具共享、面板终端与 Desktop 快捷键转发已关闭；iCode 原生对话、双后端切换与 DSH 原标签仍可用'
 
 // Evidence trace privacy (W1-R-07). DSH_ICODE_BRIDGE_TRACE is test-only and
 // must point at a regular file created by this process under the canonical OS
@@ -106,11 +107,12 @@ export class DshTools {
     this.registry = registry
     this.attachments = attachments
     this.logger = logger
-    this.enabled = options.enabled !== false
+    this.safeMode = options.safeMode === true
+    this.enabled = !this.safeMode && options.enabled !== false
     this.allow = Array.isArray(options.allow) ? new Set(options.allow) : null
     this.deny = new Set(options.deny || [])
-    this.problem = ''
-    this.mode = this.allow ? 'explicit-allow' : 'default-closed'
+    this.problem = this.safeMode ? SAFE_MODE_GUIDANCE : ''
+    this.mode = this.safeMode ? 'safe-mode' : this.allow ? 'explicit-allow' : 'default-closed'
     this.askUnavailableNoted = false
   }
 
@@ -140,10 +142,11 @@ export class DshTools {
 
   status() {
     return {
-      enabled: this.enabled, mode: this.mode, allow: this.allow ? [...this.allow] : null,
-      deny: [...this.deny], problem: this.problem,
+      enabled: this.enabled, mode: this.safeMode ? 'safe-mode' : this.mode, allow: this.allow ? [...this.allow] : null,
+      deny: [...this.deny], problem: this.safeMode ? SAFE_MODE_GUIDANCE : this.problem,
       approval: {agentless:true, eachAsk:'unsupported-without-agent', code:'APPROVAL_UNAVAILABLE', message:AGENTLESS_ASK_GUIDANCE},
-      summary: !this.enabled ? 'DSH 工具桥已关闭（config.tools.enabled=false）'
+      summary: this.safeMode ? '安全模式已启用：DSH 工具桥已关闭（由 DSH_ICODE_SAFE_MODE=1 强制安全模式，非 config 配置）；iCode 原生对话、双后端切换与 DSH 原标签仍可用'
+        : !this.enabled ? 'DSH 工具桥已关闭（config.tools.enabled=false）'
         : this.problem ? ('DSH 工具桥不可用：' + this.problem + '；iCode 原生功能仍可用')
         : this.allow ? '仅显式 allow 列表可用；'+AGENTLESS_ASK_GUIDANCE
         : '默认不暴露任何 DSH 工具（未知/第三方工具即使自报 independent 也不自动授权，已知共享/会话状态族（如 team_task_*）同样默认隐藏）；需在 config.tools.allow 显式授权；'+AGENTLESS_ASK_GUIDANCE,
@@ -151,6 +154,12 @@ export class DshTools {
   }
 
   catalog() {
+    if (this.safeMode) {
+      // Safety mode is a runtime decision, not a transient registry problem:
+      // catalog() must never erase its explanation from status().
+      this.problem = SAFE_MODE_GUIDANCE
+      return []
+    }
     this.problem = ''
     if (!this.enabled) return []
     let all

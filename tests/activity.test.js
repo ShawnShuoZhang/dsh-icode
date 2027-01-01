@@ -299,8 +299,16 @@ test('iCode native command registry, aliases, runtime, buddy, usage and five tra
   assert.equal(commands.length,28)
   const lines=(await invoke('commands/list')).map(i=>i.name)
   for(const c of commands) {
-    assert.ok(c.body)
+    // Whitespace-only "\n" is truthy; require real readable content.
+    assert.ok(c.body.trim().length>0, c.name+' manual body must not be empty/whitespace')
     for(const name of [c.name,...c.aliases])assert.ok(lines.includes(name),name)
+  }
+  for(const name of ['workflow','help']) {
+    const row=commands.find(c=>c.name===name)
+    assert.ok(row,'native command '+name+' must remain in the 28-row list')
+    assert.match(row.body, new RegExp('^/'+name+' — '), name+' must explain its localized description')
+    assert.match(row.body, /用法：\//, name+' must include a readable usage line')
+    assert.match(row.body, /原生命令元数据/, name+' fallback must disclose its metadata source')
   }
   assert.ok(Object.keys(extra).every(k=>lines.includes(k)))
   const cmd=async line=>{

@@ -63,8 +63,10 @@
     other?.document.documentElement?.toggleAttribute('data-di-other-running',busy)
   }
   const prefix = 'dsh-icode:'
+  const storageIsolation={localStorage:'unknown',sessionStorage:'unknown',indexedDB:'unknown',cookies:'unknown',serviceWorker:'unknown'}
   const preferenceMemory = new Map()
   let raw
+  let rawSession
   function storageAvailable(source){
     return !!source && typeof source.getItem==='function' && typeof source.setItem==='function' && typeof source.removeItem==='function'
   }
@@ -76,8 +78,16 @@
     if (storageAvailable(candidate)) raw = candidate
     else storageNote()
   } catch { storageNote() }
+  try {
+    const candidate = window.sessionStorage
+    if (storageAvailable(candidate)) rawSession = candidate
+    else storageNote()
+  } catch { storageNote() }
   let preferenceSource
-  try { preferenceSource = desktop ? raw : window.sessionStorage } catch { preferenceSource = null; storageNote() }
+  // Web preference intentionally shares only `dsh-icode.active` with the outer
+  // shell through the ORIGINAL sessionStorage object; the iframe-public
+  // sessionStorage below is namespaced for every other key.
+  preferenceSource = desktop ? raw : rawSession
   if (preferenceSource !== null && !storageAvailable(preferenceSource)) { preferenceSource = null; storageNote() }
   const preference = {
     getItem(name) {
@@ -315,6 +325,69 @@
     }
     try{ Object.defineProperty(window, 'localStorage', { configurable: true, value: storage }) }
     catch(error){ note('storage','无法隔离当前文档的 localStorage：'+(error?.message||error)+'；DSH 外壳的存储未被改写，iCode 偏好持久化可能不可用') }
+    if (Object.getOwnPropertyDescriptor(window,'localStorage')?.value === storage) storageIsolation.localStorage='prefixed'
+    // sessionStorage: namespace every iCode public key; only the original
+    // preferenceSource above shares dsh-icode.active with the outer shell.
+    if(rawSession){
+      const memory=new Map()
+      function sessionRaw(){ return rawSession }
+      function sessionKeys(){
+        try{return Object.keys(sessionRaw()).filter(k=>k.startsWith(prefix))}
+        catch{ rawSession=null; note('storage.sessionStorage','当前文档 sessionStorage 读取被拒绝；已切换为仅本次页面有效的内存存储，DSH 原标签不受影响'); return [...memory.keys()] }
+      }
+      const sessionStore={
+        getItem:name=>{ const k=prefixedKey(name); try{return sessionRaw()?.getItem(k) ?? null}catch{rawSession=null;note('storage.sessionStorage','当前文档 sessionStorage 读取被拒绝；已切换为内存存储，DSH 原标签不受影响');return memory.has(k)?memory.get(k):null} },
+        setItem:(name,value)=>{ const k=prefixedKey(name),v=String(value); memory.set(k,v); try{sessionRaw()?.setItem(k,v)}catch{rawSession=null;note('storage.sessionStorage','当前文档 sessionStorage 写入被拒绝；已切换为内存存储，DSH 原标签不受影响')} },
+        removeItem:name=>{ const k=prefixedKey(name); memory.delete(k); try{sessionRaw()?.removeItem(k)}catch{rawSession=null;note('storage.sessionStorage','当前文档 sessionStorage 删除被拒绝；已切换为内存存储，DSH 原标签不受影响')} },
+        key:i=>{ const keys=sessionKeys(); return keys[i]?.slice(prefix.length)??null },
+        get length(){ return sessionKeys().length },
+        clear(){ const keys=sessionKeys(); memory.clear(); try{for(const k of keys)sessionRaw()?.removeItem(k)}catch{rawSession=null;note('storage.sessionStorage','当前文档 sessionStorage 清理被拒绝；已切换为内存存储，DSH 原标签不受影响')} },
+      }
+      try{ Object.defineProperty(window,'sessionStorage',{configurable:true,value:sessionStore}); if(Object.getOwnPropertyDescriptor(window,'sessionStorage')?.value===sessionStore)storageIsolation.sessionStorage='prefixed' }
+      catch(error){ note('storage.sessionStorage','无法隔离当前文档的 sessionStorage：'+(error?.message||error)+'；DSH 外壳的存储未被改写') }
+    }
+    // IndexedDB: namespace database names so outer DSH databases never collide
+    // with the iCode shell's inner client. Proxy preserves IDBFactory identity.
+    try{
+      const idb=window.indexedDB
+      if(idb&&typeof idb.open==='function'){
+        const scopedIdb=new Proxy(idb,{get(target,prop){
+          if(prop==='open')return (name,...rest)=>target.open(prefix+String(name),...rest)
+          if(prop==='deleteDatabase')return name=>target.deleteDatabase(prefix+String(name))
+          if(prop==='databases')return typeof target.databases==='function'?async()=>((await target.databases()).filter(d=>String(d.name).startsWith(prefix)).map(d=>({...d,name:String(d.name).slice(prefix.length)}))):undefined
+          const value=Reflect.get(target,prop,target)
+          return typeof value==='function'?value.bind(target):value
+        }})
+        Object.defineProperty(window,'indexedDB',{configurable:true,value:scopedIdb})
+        if(Object.getOwnPropertyDescriptor(window,'indexedDB')?.value===scopedIdb)storageIsolation.indexedDB='prefixed'
+      }else storageIsolation.indexedDB='not-available'
+    }catch(error){ storageIsolation.indexedDB='unavailable'; note('storage.indexedDB','无法隔离当前文档的 IndexedDB：'+(error?.message||error)+'；依赖 IndexedDB 的能力可能降级，DSH 原标签不受影响') }
+    // Cookies: hide outer DSH cookies and prefix iCode-set cookie names. The
+    // network cookie jar itself is a browser boundary (functional isolation,
+    // not a security boundary), same as the localStorage namespace.
+    try{
+      const descriptor=window.Document?.prototype?Object.getOwnPropertyDescriptor(window.Document.prototype,'cookie'):null
+      if(descriptor?.get&&descriptor?.set){
+        Object.defineProperty(document,'cookie',{configurable:true,enumerable:true,
+          get(){ const rawCookie=descriptor.get.call(document)||''; return rawCookie.split(/;\s*/).filter(Boolean).map(part=>{const eq=part.indexOf('='); if(eq<0)return null; const name=part.slice(0,eq); if(!name.startsWith(prefix))return null; return name.slice(prefix.length)+part.slice(eq)}).filter(Boolean).join('; ') },
+          set(value){ const text=String(value),semi=text.indexOf(';'),pair=semi<0?text:text.slice(0,semi),tail=semi<0?'':text.slice(semi),eq=pair.indexOf('='); if(eq<=0)return; const name=pair.slice(0,eq).trim(); if(!name)return; descriptor.set.call(document,prefix+name+pair.slice(eq)+tail) },
+        })
+        storageIsolation.cookies='prefixed'
+      }else storageIsolation.cookies='not-available'
+    }catch(error){ storageIsolation.cookies='unavailable'; note('storage.cookies','无法隔离当前文档的 Cookie：'+(error?.message||error)+'；DSH 原 Cookie 未被改写') }
+    // Service Worker registration could share the outer DSH scope. iCode owns
+    // none; explicitly disable registration and hide outer registrations in
+    // this document, with a readable refusal instead of a fake success.
+    try{
+      const sw=window.navigator?.serviceWorker
+      if(sw&&typeof sw.register==='function'){
+        const refuse=async()=>{ throw new DOMException('iCode 标签已禁用 Service Worker 注册；请在 DSH 原标签使用，DSH 原注册不受影响','NotSupportedError') }
+        Object.defineProperty(sw,'register',{configurable:true,writable:false,value:refuse})
+        try{Object.defineProperty(sw,'getRegistrations',{configurable:true,value:async()=>[]})}catch{}
+        try{Object.defineProperty(sw,'getRegistration',{configurable:true,value:async()=>undefined})}catch{}
+        storageIsolation.serviceWorker='registration-disabled'
+      }else storageIsolation.serviceWorker='not-available'
+    }catch(error){ storageIsolation.serviceWorker='unavailable'; note('storage.serviceWorker','无法限制当前文档的 Service Worker：'+(error?.message||error)+'；DSH 原注册未受影响') }
     const uploadBridge = {
       async fetch(input, init) {
         const query = new URL(input,document.baseURI).searchParams
@@ -537,7 +610,7 @@
     if (show) panel.focus()
     else document.querySelector('[data-backend="dsh"]')?.focus()
   }
-  window.dshIcode = { isIcode, selected, activate, notice, activity, reportCapability:note, clearCapability:resolveCapability, integration:()=>integration.slice() }
+  window.dshIcode = { isIcode, selected, activate, notice, activity, reportCapability:note, clearCapability:resolveCapability, integration:()=>integration.slice(), storageIsolation }
   if (desktop && !isIcode) window.dshIcode.bindShortcuts = shortcuts => {
     // DSH forwards embedded-frame chords to the outer registry as well as
     // the focused frame. Only the visible client should resolve the action.

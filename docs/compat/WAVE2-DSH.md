@@ -86,3 +86,67 @@
 | 最终提交 clean detached worktree（仅最终提交+已提交父，排除未提交文件/缓存）`offline` / `wave1` | **0 / 0** | offline：passed 8 / failed 0 / warnings 1（node-policy 显式）/ skipped 0；static-js93、static-python40、**259 ZIP / 258 tgz**、可重复摘要一致、tests-core16/16、tests-ci9/9。wave1：passed 13 / failed 0 / warnings 1 / skipped 0；client-guards13、platform8、icode-native5、evidence10、transport-faults18、离线9项全 PASS。临时 worktree 随后删除。 |
 
 本轮未改合同/矩阵/路线/旧审计/README/CHANGELOG/.github/dist；未发布 Release；未重跑完整 `verify full`/Node26/托管 CI（最终门禁归 t12/t15），历史 t40/t10 全量数据不作为本轮当前代码新证据。最终提交 SHA、变更路径与 clean 快照实测数字见完成报告。
+
+## 11. t42 repair-round-2：对 t12 最终验证 findings 的修复与残余
+
+日期：2027-01-01。输入：captain 推送的 `181ba3b` `docs/compat/VERIFICATION-FINAL.md`。基线为 t11 本地提交 `b196abc` 之后的当前工作树；不改合同/矩阵/路线/旧报告。本节逐 finding 记录实际修复、真实复跑与未由本任务冒充关闭的残余。
+
+### 11.1 F-01 high — `/man workflow`、`/man help` 空正文（已关闭）
+
+- 根因：真实 iCode 0.43 `MainSlashCommandRegistry` 的 `workflow`/`help` 原生 `man_page` 为空，`backend/commands.py::manuals()` 用 `"\n".join(...)` 只产生 `"\n"`；旧 `tests/activity.test.js` `assert.ok(c.body)` 把纯换行当真值。
+- 修复 `backend/commands.py`：保留有原生正文的 26 条与 `options_help` 输出不变；仅当组合正文 `strip()` 为空时生成可读本地化 fallback：`/<name> — <本地化描述>`、`用法：<synopsis或/name>`、可选别名、以及“iCode 未提供更详细的命令手册正文；以上说明与用法来自原生命令元数据。”；仍返回 28 行同顺序、不删除任何别名/额外命令。
+- 回归 `tests/activity.test.js`：改为 `c.body.trim().length>0`，并额外断言 workflow/help 含定位描述、用法和元数据来源说明；不放宽旧断言，修为非空白强断言。
+- 真实复跑（Node24.22.3 + 真实 iCode0.43）：`tests/activity.test.js` **10/10 exit0**（75.9s，含真实 `/man`、别名、运行态、五类轨迹）；QA 独立 `wave2-final-regression.test.js` 的 `FINAL-W2-Manual REPRO IC-CAP-02/IC-CMD-28` **1/1 pass**（真实 28 行全部非空白）；`verify --suite wave1` 由修复前 exit1 恢复为 **exit0 passed14 failed0 warnings1 skipped0**（`wave2-final-regression` **10/10**）。
+
+### 11.2 F-05 medium — 安全模式 bridge 原因被 catalog 清空/误归因（已关闭）
+
+- 根因：`src/index.js` 对 safe mode 以 `{enabled:false}` 构造 `DshTools` 并 `tools.note(...)` 写 `problem`；随后真实 `session/tools` 调 `catalog()` 无条件 `this.problem=''`，且 `status().mode` 仍为配置的 `explicit-allow`、summary 走 `!enabled` 分支谎称 `config.tools.enabled=false`。
+- 修复 `src/tools.js` + `src/index.js`：DshTools 构造接受 `safeMode:true` 时强制 `enabled=false`、`mode='safe-mode'`、`problem=SAFE_MODE_GUIDANCE`；`catalog()` 在 safe mode 立即保留/返回 `[]` 不清 problem；`status()` 保留 `problem`、`mode='safe-mode'`、可读 summary“安全模式已启用：DSH 工具桥已关闭（由 DSH_ICODE_SAFE_MODE=1 强制安全模式，非 config 配置）…”；配置的 `allow` 仍如实报告但 `allowed()` 始终 false；index 传 `safeMode:true` 并使用共享常量。安全检查未放宽（真实 catalog items/runtime/model dsh tools 仍全0）。
+- 回归 `tests/tools.test.js` 新增真实 catalog 后 status 测试：显式 allow 仍无条目、problem 保留安全原因、mode safe-mode、summary 含 DSH 工具桥已关闭且不含 `config.tools.enabled=false`、warn 可读；`tests/tools.test.js` **9/9 pass**。
+- QA 独立真实探针 `node tests/compat/probe-real-safe-mode.mjs`（Node24.22.3+真实 DSH Web/iCode/Chrome）由 exit1 修复为 **exit0**（14.5s）：`REAL_SAFE_MODE_OK` bridgeEnabled=false、bridgeMode=`safe-mode`、bridgeProblem 保留“安全模式已启用…DSH_ICODE_SAFE_MODE=1…非 config.tools.enabled 配置”、bridgeSummary 可读；DSH原Agent/iCode原生对话仍成功、零工具泄漏、终端可读拒绝。
+
+### 11.3 F-03 P1 — DSH-OPS-02 旧已 link 目录升级/移除残留、DSH-OPS-08 真多客户端
+
+- **DSH-OPS-02 真实隔离升级探针 `tests/compat/probe-real-profile-upgrade.mjs`**（Node24.22.3 + 真实 bundled DSH CLI0.4.0-rc.2 + 真实 Desktop 可执行文件；仅 %TEMP% fixture，不碰真实 .dsh/安装）：
+  - 真实启动 Desktop 一次在隔离 `userData`/`DSH_HOME` 初始化 profile；用真实 bundled CLI `plugin --profile desktop add <old-plugin-dir>` 将一份旧目录插件副本 link 到 `profiles/desktop`（dependency `link:…/old-plugin-dir`、bundle 含 dsh-icode、junction 指向旧目录）；在隔离 profile 写 `cordis.patch.yml` 标记及原生数据文件哈希。
+  - 运行产品 `scripts/desktop.js install` 从当前 checkout 升级：旧 junction 被移除，dependency 变为 `link:D:/dsh-icode` 且解析到当前 checkout，bundle 中 dsh-icode 仅 1 次，profile `pnpm-lock.yaml`/`node_modules/.pnpm/lock.yaml` 无 `old-plugin-dir` 旧引用，用户 patch 标记逐字节保留，原生数据哈希不变。
+  - **真实发现并修复残留缺陷**：首次实测 DSH0.4 CLI `plugin remove` 清掉 manifest dependency/bundle/lock 但遗留 `profiles/desktop/node_modules/dsh-icode` 真实 Junction；新加 `scripts/desktop.js::cleanupStaleProfileLink(profile)` 仅在 manifest 已不再声明 dsh-icode 后清理 profile node_modules 中的 symlink/junction，拒绝删除真实目录或源目录。修复后真实 remove：manifest 无 bundle/dependency、旧 junction 不存在、lock 无插件条目、用户 patch 标记与原生数据哈希保持；第二次 remove exit0 且输出“Desktop 未安装 dsh-icode。”幂等；旧/新源目录均保留。探针 `REAL_PROFILE_UPGRADE_OK` **exit0**（约15s）；`tests/wave2-dsh.test.js` 增加 cleanup 不删真实目录单测。
+  - **限定边界**：真实 Desktop GUI 完整启动后的升级重载仍由真实 Desktop E2E（t36 `tests/desktop.js`）覆盖；本探针真实验证的是 bundled CLI/profile/junction/残留与产品脚本升级，隔离 userData 不触碰实际安装。
+- **DSH-OPS-08 真两 OS 进程多客户端探针 `tests/compat/probe-real-multiclient.mjs`**（Node24.22.3 + 真实 iCode0.43，两个独立 `src/worker.js` Python 进程，同一 fixture 原生数据目录；非单进程 viewlock 单测）：
+  - 两个真实不同 PID（如 41000/24840，每次随机）；进程1完成真实热身后请求 `queued-first` held stream，`session/monitor.running=true`；进程2 `backend/refresh` 看到同一 nativeId 的会话（自己的 icode id 别名不同，nativeId 相同），真实 `interactive:true` prompt 返回 **`{accepted:false,inUse:true}`**，并发模型调用数0，无静默入队/丢任务。
+  - 进程1释放模型流并完成后显式 `session/release` 返回 `{released:nativeId}`；进程2随后 `interactive:true` 新 prompt 被接受、到达模型1次并正常完成，持久化会话/历史可恢复；`MULTICLIENT_RECONNECT_OK`。
+  - 两进程同时真实写 `view.json`（进程1 `workspace/pinSession`、进程2 `workspace/archiveSession`）：两调用各自成功，跨进程锁串行化原子 owner-only 替换，最终 `view.json` 仍是有效 typed JSON；本次最后写者快照包含 pin 完整结果、archive 因旧内存快照 last-writer-wins 被覆盖（`bothPersisted:false`）**明确记录为受控限制**，不谎称合并事务。真实探针 `REAL_MULTICLIENT_OK exit0`（12.6s）。
+  - **残余**：未在本任务启动真实 Desktop+Web 两 GUI Host 同会话并发，也未将 Host 插件层终端/队列跨两浏览器上下文端到端（终端状态在各 Host 实例独立；原生 inUse/交接/队列本轮以两 OS backend 真测；host-evidence/ownership/Desktop 真实终端/交接回归保持）。DSH-OPS-08 的完整 GUI 双 Host 证据仍属合同严格残余，不自行 mark pass；需 QA/t14/t15 决定是否接受此两进程核心证据+受控边界。OPS-02 已获真实脚本级升级/残留闭环。
+
+### 11.4 F-06 medium — 非 localStorage 存储隔离（实现并真实跨写验证，功能边界非安全边界）
+
+- `src/boot.js` 在真实 iCode iframe 增加：
+  - `sessionStorage`：公开 iCode sessionStorage 全 key 加 `dsh-icode:` 前缀并独立内存降级；Web 偏好仅用原始 sessionStorage 共享设计键 `dsh-icode.active` 给外层 switcher，其它 iCode key 不污染 outer DSH；能力读取失败可读 note 降级。
+  - `IndexedDB`：以 Proxy 包真实 IDBFactory（保持 instanceof/方法），`open`/`deleteDatabase` 名加 `dsh-icode:` 前缀，`databases()` 仅返回本前缀并剥离显示；外层原始 DB 与 iCode 同名 DB 为两个独立库。
+  - `document.cookie`：iframe 内 getter 只返回 `dsh-icode:` 前缀 cookie 且剥离前缀，setter 将 iCode cookie 名加前缀；外层 DSH cookie 在 iCode 内不可见，外层原生 cookie 未被改写（浏览器 raw cookie jar 仍共享，故是命名空间功能隔离而非安全沙箱）。
+  - Service Worker：iframe `navigator.serviceWorker.register` 显式以 `NotSupportedError` 拒绝并给可读“iCode 标签已禁用 Service Worker 注册；请在 DSH 原标签使用，DSH 原注册不受影响”，`getRegistrations()=[]`、`getRegistration=undefined`；外层 DSH ServiceWorkerContainer 保持原生。
+  - 暴露 `window.dshIcode.storageIsolation` 仅用于自检：真实 healthy 基线 localStorage/sessionStorage/indexedDB/cookies=`prefixed`、serviceWorker=`registration-disabled`；安装失败才 note 可读，不在正常基线制造虚假降级噪声。
+- 真实浏览器探针 `tests/compat/probe-real-storage-isolation.mjs`（Node24.22.3 + 真实 DSH Web/iCode + Chrome）：**exit0**（11.6s）`REAL_STORAGE_ISOLATION_OK`。真实跨写：outer `t42_outer_key` 保持、inner public `t42_inner_key` 读取正常而 outer 原始仅见 `dsh-icode:t42_inner_key`；inner cookie getter 隐藏 outer cookie、设置 inner cookie 后 raw jar 为 `t42_outer_cookie` 与 `dsh-icode:t42_inner_cookie`；outer raw IndexedDB names 含 `t42_outer_db` 与 `dsh-icode:t42_outer_db`，inner 同名 DB upgrade 为独立空 store `inner_scope` 且 proxy `databases()` 只列自身名；inner SW register 实际 `NotSupportedError` 文案可读、outer register 未被 patch；pageErrors0。真实 `tests/web.js` standard 回归 exit0 27.8s（新 sessionStorage/IndexedDB/cookie/SW 包装不破坏双后端/CLI/reload）。
+- 说明：隔离均为同源命名空间/功能边界，不是安全隔离（恶意外层同源脚本仍可直接操作原生 API/带前缀数据）；实现未改 DSH 原存储/DB/cookie/SW，且真实跨写对照通过。矩阵 notes 更新归 t14；本报告提供实现与真实证据。
+
+### 11.5 F-02/F-04/F-07 残余（不冒充关闭）
+
+- **F-02 P1/P0 托管门禁**：本任务不改 `.github`、不派发 GitHub hosted run；release-ops 在本最终 commit 推送后以最终 SHA 重派并核对 native completed/success、full13/13 日志；本报告不声称托管通过。
+- **F-04 英文全 UI/文档口径**：英文全 UI 本轮未实现（仍为 zh-Hans 大量硬编码；en 元数据+fallback 声明如实保留）。t44 负责用户文档/最终计数与 SHA 同步；合同是否接受英文回退边界由 compat-architect/t14 决定，不默认标 pass。当前实际实现测试计数 npm104（由 t12 full 记录）/离线最终见 completion report，用户 README 仍旧85 属 t44。
+- **F-07 证据缺口**：OS 弹窗/TUI 交接实机、`cordis_inspect Config.listConfigs`/真实配置页、完整浅深×字号×宽度视觉矩阵、真实 DSH hooks/skills 与 iCode 双向资源、双窗口恢复/发送前草稿/sessionStorage 迁移探针归后续专门任务；本任务仅补 F-06 存储隔离真实对照，不将这些 blocked 项写成通过。
+
+### 11.6 t42 实际验证命令与结果
+
+| 命令 | 退出码 | 结果 |
+| --- | ---: | --- |
+| Node24.22.3 `node --test tests/activity.test.js`（真实 iCode0.43） | **0** | 10/10 pass 75.9s；含非空白 `/man` 与 28 条原生命令回归。 |
+| Node24.22.3 `node --test --test-name-pattern=FINAL-W2-Manual tests/compat/wave2-final-regression.test.js` | **0** | 1/1 pass；QA 独立非空白检查通过（保留原严格断言未改 QA 文件）。 |
+| Node24.22.3 `node tests/compat/probe-real-safe-mode.mjs` | **0** | REAL_SAFE_MODE_OK；bridge mode safe-mode/problem/summary 正确，终端拒绝，工具零泄漏，DSH/iCode 原生聊天可用。 |
+| Node24.22.3 `node tests/compat/probe-real-profile-upgrade.mjs`（需 DSH_DESKTOP_EXE/Playwright；隔离 fixture） | **0** | 旧目录 link 安装→真实 `desktop install` 升级当前目录、lock/patch/native 检查→remove 清 junction、残留无、重复 remove 幂等。 |
+| Node24.22.3 `node tests/compat/probe-real-multiclient.mjs`（真实两 OS backend PID） | **0** | inUse `{accepted:false,inUse:true}` 拒绝/并发模型0 → session/release → 第二进程接受并模型1次 → view 并行写有效 JSON、最后写者完整、覆盖丢失明确记录。 |
+| Node24.22.3 `node tests/compat/probe-real-storage-isolation.mjs`（真实 Chrome/DSH Web/iCode） | **0** | REAL_STORAGE_ISOLATION_OK；sessionStorage/IndexedDB/cookies 真跨写命名空间隔离，SW 注册拒绝，outer DSH 原 API 未改，pageErrors0。 |
+| Node24.22.3 `node tests/web.js` standard | **0** | exit0 27.8s；真实 DSH Web 双后端、审批拒绝、reload、CLI 续聊回归。 |
+| Node24.22.3 `node --test tests/tools.test.js tests/compat/wave1-transport-faults.test.js` | **0** | tools 9/9（含 safe-mode catalog后status）+ transport 18/18 全过。 |
+| `node scripts/ci/verify.mjs --suite wave1`（系统 Node24.12 仅诊断） | **0** | passed 14 failed 0 warnings 1(node-policy显式WARN) skipped0；offline9项全 PASS（static-js98/static-python40/package265 ZIP264 tgz/tests-core17 tests-ci9）；client-guards13、platform8、icode-native5、evidence10、transport18、**wave2-final-regression10/10 修复 QA F-01**。 |
+| 最终提交 clean detached worktree（仅最终提交+父181ba3b，排除未提交/缓存）：必跑 `npm ci --ignore-scripts --no-audit --no-fund && node scripts/ci/verify.mjs --suite offline`（系统Node24.12诊断） | **0** | passed8 failed0 warnings1(node-policy显式WARN) skipped0；static-js98/static-python40/**265 ZIP/264 tgz**两次SHA-256一致/tests-core17/17/tests-ci9/9。 |
+| 同一 clean worktree：Node24.22.3 `node scripts/ci/verify.mjs --suite wave1 --require-supported-node` | **0** | **passed15 failed0 warnings0 skipped/blocked0**；offline9项全PASS（265 ZIP/264 tgz）；client-guards13/platform8/真实icode-native5/evidence10/transport-faults18/**wave2-final-regression10/10**。临时worktree随后删除；本任务不改合同/矩阵、不重派托管；F-02由release-ops最终SHA重派、F-04文档t44、F-07后续专门任务保留残余。 |

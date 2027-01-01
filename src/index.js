@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { WebSocketServer, WebSocket } from 'ws'
 import { Worker } from './worker.js'
-import { DshTools } from './tools.js'
+import { DshTools, SAFE_MODE_GUIDANCE } from './tools.js'
 import {Config, normalizedConfig} from './config-schema.js'
 import { Terminals } from './terminal.js'
 import {fileRpc, watchFiles, binaryResponse} from './files.js'
@@ -148,8 +148,8 @@ function streams(ws, peer, worker, ctx, instanceId, terminals, tools) {
 export function apply(ctx, rawConfig = {}) {
   const config = normalizedConfig(rawConfig)
   const safeMode = process.env.DSH_ICODE_SAFE_MODE === '1'
-  const tools = new DshTools(ctx.get('tools'), safeMode ? {...config.tools, enabled:false} : config.tools, ctx.get('attachments'), ctx.logger)
-  if (safeMode) tools.note('安全模式已启用：DSH 工具共享、面板终端与 Desktop 快捷键转发已关闭；iCode 原生对话、双后端切换与 DSH 原标签仍可用')
+  const tools = new DshTools(ctx.get('tools'), safeMode ? {...config.tools, enabled:false, safeMode:true} : config.tools, ctx.get('attachments'), ctx.logger)
+  if (safeMode) tools.note(SAFE_MODE_GUIDANCE)
   // Optional route API shapes are guarded per registration: a missing/changed
   // webServer method must not abort plugin activation or take down DSH's own
   // pages. Each degraded capability is logged once with its exact feature.

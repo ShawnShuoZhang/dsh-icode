@@ -120,10 +120,20 @@ def manuals():
         blocks = item.man_page if isinstance(item.man_page, tuple) else (item.man_page,)
         description = (BUILTINS.get(item.name) or NAMES.get(item.name) or
                        (getattr(item, "description", "") or "iCode 原生命令", ""))[0]
+        usage = item.synopsis or "/" + item.name
+        body = "\n".join(render(b) for b in blocks if b) + "\n" + \
+               "\n".join(k + format_message(v) for k, v in item.options_help or ())
+        if not body.strip():
+            # Some native 0.43 commands (workflow/help) have no man_page blocks.
+            # Keep their localized metadata in a readable non-whitespace body
+            # instead of returning only a bare newline.
+            lines = ["/" + item.name + " — " + description, "用法：" + usage]
+            if item.aliases:
+                lines.append("别名：" + "、".join("/" + alias for alias in item.aliases))
+            lines.append("iCode 未提供更详细的命令手册正文；以上说明与用法来自原生命令元数据。")
+            body = "\n".join(lines) + "\n"
         rows.append({"name": item.name, "description": description,
-                     "aliases": item.aliases, "usage": item.synopsis or "/" + item.name,
-                     "body": "\n".join(render(b) for b in blocks if b) + "\n" +
-                             "\n".join(k + format_message(v) for k, v in item.options_help or ())})
+                     "aliases": item.aliases, "usage": usage, "body": body})
     return rows
 
 
