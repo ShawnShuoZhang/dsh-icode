@@ -882,10 +882,10 @@
         "evidence": "A：activity:285 面板；configuration 设置持久化；真实 DSH+iCode 语言切换效果仅 D"
       },
       "status": "partial",
-      "targetBehavior": "/language 打开语言面板并持久化 ui.locale；iCode 界面、错误、帮助与 DSH 外壳语言按选择切换并保持一致。",
-      "acceptanceTest": "`node --test tests/activity.test.js tests/configuration.test.js` 面板/持久化断言通过；IC-CAP-26 的 E2E 切中文/英文后逐页检查 iCode 界面/错误/详情与 DSH 外壳一致且刷新后保持。",
+      "targetBehavior": "/language 打开语言面板并持久化 ui.locale；iCode 0.43 原生支持 en 与 zh-Hans（英语源 fallback + zh-Hans catalog），故命令选择必须驱动：① 插件自有 Web UI 全部用户可见文案在 en 与 zh-Hans 下正确切换；② iCode 原生后端消息/man/guide/错误按所选 locale 本地化（不再硬编码 zh-Hans 或绕过 Localizer）；③ 与 DSH 活动 locale 一致且不强行改写 DSH 外壳语言，刷新后持久保持。仅持久化数值或仅 en 元数据/zh-Hans 回退不构成本命令完成；显式 zh-Hans 回退只作未实现前临时残余。",
+      "acceptanceTest": "`node --test tests/activity.test.js tests/configuration.test.js` 面板/持久化断言保持通过；COMPAT-I18N-01 与语言切换 E2E（真实 Desktop/Web）：切 en 与 zh-Hans，`/language` 面板与 ui.locale 持久化、刷新/重启后保持；逐页检查插件 Web UI 文案、iCode 原生命令输出/man/guide/错误随 locale 为 en 或 zh-Hans（en 下无未本地化中文、zh-Hans 不回归），DSH 外壳语言未被强行改写且与选择一致可解释；静态扫描用户可见字面量均有 en/zh 字典或原生本地化；当前仅面板/持久化与元数据/zh-Hans 回退有证据（t12 F-04 fail），未达本验收；实现后由 QA 独立复验通过才可判 pass/verified。",
       "ownerRole": "icode-specialist",
-      "notes": "入口/持久化 A；视觉语言切换 D（并见 DSH-OPS-11）。"
+      "notes": "P2 Round5 F-04 裁决（contract §7 #26；ROUND5-DECISIONS.md）：iCode 0.43 原生 Localizer 支持 en（英文源 fallback，2041 msg defs）与 zh-Hans（3376 MO 条），guides 提供 en/zh 各 39 篇；DSH 0.4 Locale 支持插件 zh/en 字典/绑定。当前 `/language` 面板与 ui.locale 持久化通过，但插件 Web UI 仍为约 13,398 汉字硬编码、无 ctx.locale.register/bind；backend/configuration.py:102、draft_keys.py:125、reports.py:187,319 硬编码 Localizer('zh-Hans')，commands.py:102-112 用 format_message 取英语 fallback 未按 locale；en 下实际仍中文/混合，仅 en 元数据+zh-Hans 回退；t12 F-04 fail。裁决：语言切换/英文 UI 可达且必须实现（最小面见 DSH-OPS-11 与 ROUND5-DECISIONS §2），不接受仅回退为完成；status 保持 partial 不预升 verified；核心功能/安全/审批/数据边界不降格、不因 i18n 阻塞或放宽；iCode 原生 TUI 终端自身 locale 独立切换仍属原生设计边界。"
     },
     {
       "id": "IC-CMD-11",
@@ -2546,10 +2546,10 @@
         "evidence": "实测：locale/en.json 仍只有 meta.title/description、无 detail；zh.json detail=docs/DETAIL.md；README 中文；src/*.js 中文硬编码未变（静态约 1107 处中文行）；DSH 英文 locale 下 iCode UI/详情不一致"
       },
       "status": "gap",
-      "targetBehavior": "iCode 可见 UI 文案/错误/对话框/帮助/设置接入中英字典与 DSH locale；英文 DSH locale 下 iCode 界面、错误、插件详情页可读完整，中文不回归；locale/en.json 增 meta.detail 指向英文详情或明确回退说明；DSH 外壳与 iCode 语言选择一致。",
-      "acceptanceTest": "COMPAT-I18N-01：真实 Desktop/Web 切 en 与 zh，逐页检查 iCode 标题/按钮/错误/对话框/设置/帮助/Plugin Manager 详情页；新增文案覆盖静态检查（无裸硬编码中文遗漏或明确的 iCode 自有语言例外）；两语言完整且中文不回归；IC-CAP-26 截图。",
+      "targetBehavior": "英文 UI 为可达且必须实现的合同能力（Round5 F-04 裁决；真实 iCode 0.43 原生支持 en/zh-Hans）：① DSH 外显面：iCode 切换入口/菜单/按钮/aria/tooltips；Plugin Manager 元数据与英文详情页（locale/en.json 的 meta.title/description 英文且 meta.detail 指向真实英文详情资源、英文页无中文正文）；Config schema 描述/校验错误；启动/安全模式/能力探测诊断在 DSH 英文 locale 下完整英文、无中文泄漏。② 插件自有 Web UI 的全部用户可见文案（标题、按钮、菜单、面板、对话框、设置、帮助/指南、通知、错误）接入中英字典（zh 与 en 基线，按 DSH locale 或统一 `/language` 选择驱动），en 下无未本地化中文、zh-Hans 不回归。③ 后端对 iCode 原生消息/man/guide/错误的本地化按所选 locale 使用原生 Localizer（en 英语源 fallback / zh-Hans catalog）正确渲染，不再硬编码 zh-Hans 或绕过本地化；DSH 外壳语言不由插件强行改写，DSH 活动 locale 与 iCode 选择一致可解释。显式 zh-Hans 回退仅是未实现前的如实临时行为/残余，不是本目标的完成；不伪称英文全 UI 完成。",
+      "acceptanceTest": "COMPAT-I18N-01（Round5 F-04 裁决，contract §7 #26）：① 静态：locale/en.json 的 meta.title/description 英文且 meta.detail 指向实际存在的英文详情资源（Plugin Manager en 页无中文正文）；扫描插件自有 src/*-ui.js、client/views/panel/composer/settings/management/support/reports/trajectory/workflow/boot 等及 backend 用户可见消息，en 路径无未本地化裸中文（注释/上游资源名/外部数据除外），存在完整 en+zh 字典注册（DSH `ctx.locale.register(ns,{zh,en})`/bind 或等价）并与 DSH locale 对齐；② 后端本地化：真实 iCode 0.43 原生 Localizer 支持 en（英语源 fallback）与 zh-Hans（3376 条 MO、guides en 39/zh-Hans 39）；不得硬编码 `Localizer('zh-Hans')`（当前 configuration.py:102、draft_keys.py:125、reports.py:187,319）或以 format_message 绕过 locale（commands.py:102-112）；真实后端在 en 与 zh-Hans 下返回对应语言；③ 真实 Desktop/Web E2E：切 en 与 zh-Hans（DSH 其它已支持 locale 按 DSH fallback 可解释），逐页检查入口/菜单/按钮/错误/对话框/设置/帮助/Plugin Manager 详情/Config 诊断/safe-mode/能力探测，en 完整英文、zh-Hans 不回归，刷新后保持；`/language` 与 DSH 活动 locale 一致且不强行改写 DSH 外壳；④ 证据：静态扫描+单元+真实 Desktop/Web E2E 日志/截图；当前仅 en 元数据+显式 zh-Hans 回退，未达本验收（t12 F-04 fail）；完成实现后由 QA 独立复验通过才可判 pass/verified。",
       "ownerRole": "dsh-specialist",
-      "notes": "P2-03 仍成立；不影响功能但影响英文生态；iCode 终端 locale 独立属设计边界，需在文档说明。"
+      "notes": "P2 Round5 F-04 裁决（contract §7 #26；ROUND5-DECISIONS.md）：只读实测 iCode 0.43 原生已具备完整 en/zh-Hans i18n（SUPPORTED_LOCALES=('en','zh-Hans')，DEFAULT_LOCALE='system'；2041 个 msg 定义均带英语 fallback；zh-Hans MO 3376 条/295,589B；guides en 39 篇与 zh-Hans 39 篇；Localizer en/zh-Hans 均有效无 warning）；DSH 0.4.0-rc.2 dsh-client-locale 支持 8 种发行 locale 与插件 `ctx.locale.register(ns,{zh,en,...})`/`bind`/`resolveText`（zh/en 基线必需）。故“完整英文 UI”是可达且应实现的兼容合同，不是超出上游的自拟要求；t12 F-04 fail 不是误判，也不接受 zh-Hans 回退作为完成。当前实现仅 en.json meta（title/description 英文、detail=docs/DETAIL.md 中文、fallback=zh-Hans）；src/*.js 去注释前粗略约 13,398 个汉字（t12 分文件：boot751/client1279/views1918/support-ui581/management-ui742/panel362 等），无 UI 字典/ctx.locale.register；backend 多处硬编码 Localizer('zh-Hans') 且 commands.py 直接 format_message（英语 fallback）不随 locale；`/language` 仅持久化 ui.locale。显式 zh-Hans 回退只可作诚实临时边界/残余并要求文档/UI 明示，不能宣称英文 UI 完成；最小必须实现面与后续路线项 `RM-F04-I18N-01` 见 ROUND5-DECISIONS §2/§3 与 roadmap §2.2。status 保持 gap 不预升 verified；核心对话/审批/沙箱/数据边界不降格。IC-ENV-01 文档计数由 t44 单独刷新，不在本行放行。"
     },
     {
       "id": "DSH-OPS-12",

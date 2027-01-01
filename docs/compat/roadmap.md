@@ -37,6 +37,14 @@
 - **DSH-GAP-P0-04（DSH-INT-32）**：验收按 D3 执行——真实可注入故障（parent `__DSH_TRANSPORT__` 移除/改形、缺 `dshIcode.shortcutConfig`、输出桥写入拦截修复/冻结、不可配占用退避、发布后篡改阻断、晚移除 loader）+ Electron 冻结父桥（picker/hostPaths/dshDesktop）真实形状/冻结/受阻证据 + 基于真实源码 VM 的缺/畸形降级分支覆盖；VM 只记边界覆盖、不冒充真实注入；真实预加载 loader 移除/畸形仍为残余，若父桥未来不再冻结须重跑真实注入；不得据此直接升 status。
 - **DSH-GAP-P1-03 / RM-W1-DSH-E2E（DSH-INT-19、DSH-INT-27）**：原 acceptanceTest 不放宽；t30 修复后由 QA t33 按原验收独立复验，t34 不宣布通过；t31 观察到的 20 条迟到 `slot.*` 警告仅为残余 UI noise 记录给后续（建议 t30 follow-up 消除瞬时假告警），不纳入本裁决放行，也不作为 DSH-INT-27 通过条件。
 
+### 2.2 Round5 F-04 英文 UI/i18n 裁决执行标注（2027-01-01，t46；不改 154 项/status）
+
+> 按 `contract.md` §7 #26–#27 与 `ROUND5-DECISIONS.md`：只读实测真实 iCode 0.43 原生具备 en/zh-Hans i18n、DSH 0.4.0-rc.2 Locale 支持插件 zh/en 字典，故**完整英文 UI 是可达且必须实现的合同能力**；**不接受仅 zh-Hans 回退为完成**。当前 DSH-OPS-11（gap）/IC-CMD-10（partial）保持未 pass/不预升 verified；`IC-ENV-01` 文档计数由 t44 刷新，不与本裁决混同；核心功能/安全/审批/数据边界不因 i18n 降低或放宽。
+
+- **既有路线项收紧执行**：`DSH-GAP-P2-03`（DSH-OPS-11、DSH-INT-02）与 `RM-W2A-POLISH`（IC-CMD-10）的已报告实现只保留为当前实现事实（en 元数据 title/description/fallback 声明；`/language` 面板/持久化 A），**不再以 zh-Hans 回退视为完整英文 UI 完成**；t12 F-04 fail 保持，相关行在完整英文 UI 实现并独立复验前不得判 pass/verified。
+- **新增后续路线项 `RM-F04-I18N-01`（P2/F-04 后续；不改 154 项/ID/优先级/status；由 captain 在最终发布前派发；owner `dsh-specialist` + `icode-specialist`；QA 独立复验）**：按 ROUND5-DECISIONS §2 最小必须实现面落地英文 UI/i18n 并以真实 Desktop/Web E2E 验收——(1) en.meta.detail 指向实际英文详情资源，Plugin Manager en 页无中文正文；(2) DSH 外显面（切换入口/菜单/按钮/aria/tooltips、Config schema 描述/校验错误、启动/安全模式/能力探测诊断）英文完整无中文泄漏；(3) 插件 Web UI 全部用户可见文案（标题/按钮/菜单/面板/对话框/设置/帮助/指南/通知/错误）接入完整 zh/en 字典（DSH `ctx.locale.register`/bind 或等价）并由 DSH locale 驱动；(4) 后端移除硬编码 `Localizer('zh-Hans')` 与 `format_message` 绕过，iCode 原生消息/man/guide/错误按所选 locale 用原生 Localizer 输出；(5) `/language` 与 DSH 活动 locale 一致且不强行改写 DSH 外壳，刷新/重启保持；zh-Hans 不回归；(6) 静态扫描+单元+真实 Desktop/Web E2E 证据与日志。**完成并经 QA 独立复验前 DSH-OPS-11/IC-CMD-10 保持未关闭，不得以“回退已声明”替代实现；若 t15 发布前未完成，则 F-04 继续阻塞最终发布门禁（BASE-09 不通过），不得声称可发布/完美兼容。**
+- **IC-ENV-01 文档计数（t44/最终发布准备）**：按最终真实数字刷新用户文档并保留旧 Round5 段落为历史（t12 full 记录 npm 104/104；最终文件集离线 262 ZIP/261 tgz、static-js 95、static-python 40、tests-core 16 等；以 t44 最终复核为准）；未刷新前 IC-ENV-01 不 pass，本裁决不修改其 status。
+
 ## 3. Wave 1A — DSH 生态与运行时硬化（t6，`dsh-specialist`）
 
 | 路线项 | 标题 | 任务 / 负责人 | 覆盖矩阵 ID | 依赖 | 验收证据（可执行） | 退出条件 |
