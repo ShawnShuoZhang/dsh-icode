@@ -16,6 +16,19 @@ import {cleanupStaleProfileLink} from '../scripts/desktop.js'
 import {platformSupport} from '../scripts/runtime.js'
 
 test('W2/P2-01 DSH-INT-09: exported Config is a synchronous Standard Schema; valid tools normalize, invalid types/keys reject readably', () => {
+  // t48: DSH 0.4 Config.listConfigs recognizes only the native Schemastery
+  // graph (symbol marker, type/meta/dict, toJSON), not a bare Standard Schema.
+  assert.equal(Reflect.get(Config, Symbol.for('schemastery')), true)
+  assert.equal(Config.type, 'object')
+  assert.equal(Config.meta.default && typeof Config.meta.default, 'object')
+  assert.equal(typeof Config.toJSON, 'function')
+  assert.equal(Config.dict.tools.type, 'object')
+  assert.equal(Config.dict.tools.meta.volatile, true)
+  assert.equal(Config.dict.tools.dict.enabled.type, 'boolean')
+  assert.equal(Config.dict.tools.dict.allow.type, 'array')
+  assert.equal(Config.dict.tools.dict.allow.inner.type, 'string')
+  assert.equal(Config.dict.tools.dict.deny.type, 'array')
+  assert.ok(JSON.stringify(Config.toJSON()).includes('"volatile":true'))
   assert.equal(typeof Config['~standard'].validate, 'function')
   assert.equal(Config['~standard'].vendor, 'dsh-icode')
   assert.deepEqual(Config['~standard'].validate(undefined), {value:{tools:{}}})

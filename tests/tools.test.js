@@ -53,6 +53,9 @@ test('default catalog is closed: even independent metadata from unknown/demo too
   assert.deepEqual(tools.catalog(),[])
   const summary=tools.status().summary
   assert.equal(tools.status().mode,'default-closed')
+  assert.equal(tools.status().source,'dsh-icode config.tools')
+  assert.equal(tools.status().allow,null)
+  assert.deepEqual(tools.status().deny,[])
   assert.match(summary,/默认不暴露任何 DSH 工具/)
   assert.match(summary,/自报 independent/)
   assert.match(summary,/显式授权/)

@@ -1,0 +1,72 @@
+{
+  "node": "24.22.3",
+  "screens": [
+    "docs/compat/screens/dsh-int09-plugin-config-before.png",
+    "docs/compat/screens/dsh-int09-plugin-config-saved.png",
+    "docs/compat/screens/dsh-int09-plugin-config-invalid-restored.png",
+    "docs/compat/screens/dsh-int09-icode-tools-effective.png"
+  ],
+  "configList": {
+    "id": "include:dsh-icode",
+    "patchId": "dsh-icode",
+    "name": "dsh-icode",
+    "status": "schema",
+    "packageDir": "C:\\Users\\Shawn\\AppData\\Local\\Temp\\dsh-icode-test-UeS2nU\\dsh\\profiles\\web\\node_modules\\dsh-icode",
+    "acceptsMissing": true,
+    "limitations": [],
+    "schemaKeys": [
+      "$schema",
+      "$defs",
+      "description",
+      "default",
+      "anyOf"
+    ]
+  },
+  "initial": {
+    "enabled": true,
+    "allow": "test_echo\ntest_media\ntest_media_offload\ntest_fail",
+    "deny": "",
+    "current": "当前生效来源 · dsh-icode config.tools · enabled true · allow test_echo, test_media, test_media_offload, test_fail · deny （空）"
+  },
+  "validSave": {
+    "message": "已保存到 DSH profile patch；下一次模型请求生效。",
+    "current": "当前生效来源 · dsh-icode config.tools · enabled true · allow test_echo, test_media · deny test_media_offload",
+    "patch": "- id: dsh-icode\n  config:\n    tools:\n      allow:\n        - test_echo\n        - test_media\n      deny:\n        - test_media_offload"
+  },
+  "duplicate": {
+    "message": "保存失败：配置不合法（工具名必须非空、不重复）或已被其他窗口修改；已恢复上次生效值。",
+    "current": "当前生效来源 · dsh-icode config.tools · enabled true · allow test_echo, test_media · deny test_media_offload",
+    "patchUnchanged": true
+  },
+  "empty-item": {
+    "message": "保存失败：配置不合法（工具名必须非空、不重复）或已被其他窗口修改；已恢复上次生效值。",
+    "current": "当前生效来源 · dsh-icode config.tools · enabled true · allow test_echo, test_media · deny test_media_offload",
+    "patchUnchanged": true
+  },
+  "disabledSave": {
+    "current": "当前生效来源 · dsh-icode config.tools · enabled false · allow test_echo, test_media · deny test_media_offload",
+    "patch": "- id: dsh-icode\n  config:\n    tools:\n      allow:\n        - test_echo\n        - test_media\n      deny:\n        - test_media_offload\n      enabled: false"
+  },
+  "reenabledSave": {
+    "current": "当前生效来源 · dsh-icode config.tools · enabled true · allow test_echo, test_media · deny test_media_offload"
+  },
+  "policy": {
+    "items": [
+      "test_media",
+      "test_echo"
+    ],
+    "bridge": {
+      "enabled": true,
+      "mode": "explicit-allow",
+      "allow": [
+        "test_echo",
+        "test_media"
+      ],
+      "deny": [
+        "test_media_offload"
+      ],
+      "source": "dsh-icode config.tools"
+    }
+  },
+  "toolsUi": "DSH · 2 个工具 关闭共享 保存范围 自动共享 DSH 列表中的工具，包括后续新增工具 主会话选择保存在本机。子 Agent 默认关闭，交还终端或重启后需要重新开启。工作流每次运行单独确认。 仅显式 allow 列表可用；无 Agent 时不支持 DSH each-ask：当前 iCode 工具桥为独立调用，DSH 返回 APPROVAL_UNAVAILABLE 并拒绝，工具未执行；请在 DSH 原标签使用需要 each-ask 审批的工具（或改用 DSH 支持的无 each-ask 策略）。 生效来源 · dsh-icode config.tools · 模式 explicit-allow · enabled true 生效 allow · test_echo, test_media · deny · test_media_offload 无 Agent 时不支持 DSH each-ask：当前 iCode 工具桥为独立调用，DSH 返回 APPROVAL_UNAVAILABLE 并拒绝，工具未执行；请在 DSH 原标签使用需要 each-ask 审批的工具（或改用 DSH 支持的无 each-ask 策略）。 dsh_test_media 主会话 子 Agent Return a single pixel with a text label and a file. dsh_test_echo 主会话 子 Agent Return a fresh verification receipt for the provided text. Only use this if requested."
+}

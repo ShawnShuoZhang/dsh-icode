@@ -358,6 +358,74 @@
           onClick:()=>api.panel.open('rollback',{sessionId,messageId})},
           h(Icon,{path:'M4 10h10a6 6 0 0 1 0 12h-4M9 5l-5 5 5 5'})))
     }
+    // DSH plugin-manager configuration page for this row. The DSH settings
+    // service derives form snapshots from our native Schemastery Config;
+    // saving writes tools.* into the active DSH profile patch.
+    function ToolsConfigPage(props){
+      const form=props?.form
+      const state=form?.state
+      const tools=state?.value&&typeof state.value==='object'&&state.value.tools&&typeof state.value.tools==='object'?state.value.tools:{}
+      const currentEnabled=tools.enabled!==false
+      const allow=Array.isArray(tools.allow)?tools.allow:[]
+      const deny=Array.isArray(tools.deny)?tools.deny:[]
+      const [enabled,setEnabled]=useState(currentEnabled)
+      const [allowDraft,setAllowDraft]=useState(allow.join('\n'))
+      const [denyDraft,setDenyDraft]=useState(deny.join('\n'))
+      const [saving,setSaving]=useState(false)
+      const [message,setMessage]=useState('')
+      const revision=state?.revision
+      useEffect(()=>{
+        setEnabled(tools.enabled!==false)
+        setAllowDraft(allow.join('\n'))
+        setDenyDraft(deny.join('\n'))
+      },[revision])
+      if(props?.view==='summary')return h('span',null,'配置 DSH 工具桥的 enabled / allow / deny（仅影响 iCode 标签）')
+      const writable=state?.writable!==false&&!!form
+      const parseList=text=>text.split(/[\n,]/).map(item=>item.trim())
+      const save=async()=>{
+        if(!form||saving)return
+        const ops=[]
+        if(enabled!==currentEnabled)ops.push({op:'set',path:['tools','enabled'],value:enabled})
+        if(allowDraft!==allow.join('\n')){
+          if(allowDraft.trim()==='')ops.push({op:'unset',path:['tools','allow']})
+          else ops.push({op:'set',path:['tools','allow'],value:parseList(allowDraft)})
+        }
+        if(denyDraft!==deny.join('\n')){
+          if(denyDraft.trim()==='')ops.push({op:'unset',path:['tools','deny']})
+          else ops.push({op:'set',path:['tools','deny'],value:parseList(denyDraft)})
+        }
+        if(!ops.length){setMessage('没有需要保存的更改。');return}
+        setSaving(true);setMessage('')
+        try{
+          const ok=await form.mutate(ops,state?.revision)
+          if(ok)setMessage('已保存到 DSH profile patch；下一次模型请求生效。')
+          else{
+            setEnabled(currentEnabled);setAllowDraft(allow.join('\n'));setDenyDraft(deny.join('\n'))
+            setMessage('保存失败：配置不合法（工具名必须非空、不重复）或已被其他窗口修改；已恢复上次生效值。')
+          }
+        }catch(error){setEnabled(currentEnabled);setAllowDraft(allow.join('\n'));setDenyDraft(deny.join('\n'));setMessage('保存失败：'+(error?.message||error))}
+        finally{setSaving(false)}
+      }
+      const currentAllow=allow.length?allow.join(', '):'未配置（默认关闭，不授权任何工具）'
+      const currentDeny=deny.length?deny.join(', '):'（空）'
+      return h('div',{'data-dsh-tools-config':'',className:'di-dsh-tools-config',
+        style:{display:'grid',gap:'10px',maxWidth:'620px',padding:'10px 0',fontSize:'13px',lineHeight:'1.5'}},
+        h('p',{style:{margin:0}},'配置保存在 DSH profile patch 的 dsh-icode 行；仅影响 iCode 标签的 DSH 工具共享，不改变 DSH 原标签。'),
+        h('label',{style:{display:'flex',gap:'8px',alignItems:'center'}},
+          h('input',{type:'checkbox','data-config-enabled':'',checked:enabled,disabled:!writable||saving,onChange:e=>setEnabled(!!e.target.checked)}),
+          '启用 DSH 工具桥（关闭后不会向 iCode 模型提供任何 DSH 工具）'),
+        h('label',{style:{display:'grid',gap:'4px'}},'显式 allow 工具名（每行或逗号分隔；留空保存会清除 allow，回到默认关闭）',
+          h('textarea',{'data-config-allow':'',rows:3,value:allowDraft,disabled:!writable||saving,spellCheck:false,
+            onChange:e=>setAllowDraft(e.target.value),style:{width:'100%',fontFamily:'monospace'}})),
+        h('label',{style:{display:'grid',gap:'4px'}},'显式 deny 工具名（deny 始终优先于 allow；留空保存会清除 deny）',
+          h('textarea',{'data-config-deny':'',rows:2,value:denyDraft,disabled:!writable||saving,spellCheck:false,
+            onChange:e=>setDenyDraft(e.target.value),style:{width:'100%',fontFamily:'monospace'}})),
+        h('div',{style:{display:'flex',gap:'10px',alignItems:'center'}},
+          h('button',{type:'button','data-config-save':'',disabled:!writable||saving,onClick:save},saving?'保存中…':'保存'),
+          h('span',{'data-config-message':'','aria-live':'polite'},message)),
+        h('p',{'data-config-current':'',style:{margin:0,opacity:.82}},
+          '当前生效来源 · dsh-icode config.tools · enabled '+String(currentEnabled)+' · allow '+currentAllow+' · deny '+currentDeny))
+    }
     return {
       inject: ['slots','remote'],
       apply(ctx) {
@@ -449,6 +517,9 @@
         if(safeMode) report('safeMode','安全模式已启用：DSH 工具共享、面板终端与 Desktop 快捷键转发已关闭；iCode 原生对话、双后端切换与 DSH 原标签仍可用')
         if (api.bindShortcuts && !safeMode) ctx.inject(['shortcuts'],scope=>scope.effect(
           ()=>api.bindShortcuts(scope.shortcuts),'dsh-icode: route Desktop shortcuts'))
+        if(!isIcode) injectSlot('plugins.row.config',()=>ctx.slots.register({
+          name:'plugins.row.config',key:'dsh-icode#dsh-icode',
+        },ToolsConfigPage))
         ctx.inject(['configForms'],scope=>{
           const forms=scope.configForms
           if(typeof forms?.describe!=='function'||typeof forms?.get!=='function'||!forms?.developerTools?.enabled){

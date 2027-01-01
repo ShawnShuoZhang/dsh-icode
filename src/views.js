@@ -360,6 +360,9 @@
       button('关闭共享',()=>{toggle(false);all.box.checked=false}),primary('保存范围',save)),
       all.node,small('主会话选择保存在本机。子 Agent 默认关闭，交还终端或重启后需要重新开启。工作流每次运行单独确认。'),
       data.bridge?.summary?small((data.bridge.problem?'⚠ ':'')+data.bridge.summary):null,
+      data.bridge?small('生效来源 · '+(data.bridge.source||'dsh-icode config.tools')+' · 模式 '+data.bridge.mode+' · enabled '+String(data.bridge.enabled)):null,
+      data.bridge?small('生效 allow · '+(Array.isArray(data.bridge.allow)?(data.bridge.allow.length?data.bridge.allow.join(', '):'（空列表，不授权任何工具）'):'未配置（默认关闭，不授权任何工具）')+' · deny · '+(data.bridge.deny?.length?data.bridge.deny.join(', '):'（空）')):null,
+      data.bridge&&!data.bridge.allow&&data.bridge.mode==='explicit-allow'?small('注意 · 空 allow 列表仍为显式模式，但不会授权任何工具；要启用工具请列出明确名称。'):null,
       data.bridge?.approval?.agentless?warn(data.bridge.approval.message):null,
       data.items.length?query:empty('当前没有已授权的 DSH 工具：默认关闭，不能在此面板自助开启。请由管理员在 dsh-icode 的 tools.yml / DSH 配置补丁中设置 tools.allow 显式列出工具名，然后刷新或重启；DSH 原标签不受影响。'),list)
   }

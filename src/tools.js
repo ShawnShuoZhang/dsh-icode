@@ -144,6 +144,7 @@ export class DshTools {
     return {
       enabled: this.enabled, mode: this.safeMode ? 'safe-mode' : this.mode, allow: this.allow ? [...this.allow] : null,
       deny: [...this.deny], problem: this.safeMode ? SAFE_MODE_GUIDANCE : this.problem,
+      source: this.safeMode ? 'DSH_ICODE_SAFE_MODE=1' : 'dsh-icode config.tools',
       approval: {agentless:true, eachAsk:'unsupported-without-agent', code:'APPROVAL_UNAVAILABLE', message:AGENTLESS_ASK_GUIDANCE},
       summary: this.safeMode ? '安全模式已启用：DSH 工具桥已关闭（由 DSH_ICODE_SAFE_MODE=1 强制安全模式，非 config 配置）；iCode 原生对话、双后端切换与 DSH 原标签仍可用'
         : !this.enabled ? 'DSH 工具桥已关闭（config.tools.enabled=false）'

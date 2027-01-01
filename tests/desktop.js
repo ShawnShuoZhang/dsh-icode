@@ -32,6 +32,8 @@ const env={...fx.env,LOCALAPPDATA:join(fx.dir,'local'),DSH_DESKTOP_EXE:exe,
 for(const name of Object.keys(env)){
   if(/^(DEEPSEEK|OPENAI|ANTHROPIC|AZURE_|GEMINI|DSH_CLI$|DSH_ICODE_WORKDIR|DSH_TOKEN|DSH_API|ELECTRON_RUN_AS_NODE)/i.test(name))delete env[name]
 }
+// A test launched from inside a DSH host shell must not let ambient profile/session anchors override its isolated DSH_HOME.
+for(const name of ['DSH_PROFILE','DSH_PROFILE_DIR','DSH_SHELL','DSH_SESSION_ID','DSH_WEB_URL','DSH_NODE_EXECUTABLE','DSH_INSTALL_DIR'])delete env[name]
 const read=file=>JSON.parse(readFileSync(file,'utf8'))
 const installed=()=>existsSync(manifest)&&read(manifest).dsh.profile.bundles.includes('dsh-icode')
 const receipts=()=>existsSync(env.DSH_ICODE_RECEIPTS)?readFileSync(env.DSH_ICODE_RECEIPTS,'utf8').trim().split('\n'):[]

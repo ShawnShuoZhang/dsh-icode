@@ -198,11 +198,19 @@
           },
         }
       }
-      if (shell.hasAttribute('data-windows-titlebar')) {
-        doc.toggleAttribute('data-windows-titlebar',true)
-        doc.style.setProperty('--dsh-windows-titlebar-height',
-          getComputedStyle(shell).getPropertyValue('--dsh-windows-titlebar-height'))
+      // The inner view boots before the outer Desktop shell may have applied
+      // its theme/titlebar CSS variables; mirror both presence and the current
+      // computed height again on show/RAF/resize so the notice offset never
+      // silently falls back to 0px while the native caption exists.
+      const syncTitlebar = () => {
+        const present = shell.hasAttribute('data-windows-titlebar')
+        doc.toggleAttribute('data-windows-titlebar', present)
+        const height = present ? getComputedStyle(shell).getPropertyValue('--dsh-windows-titlebar-height').trim() : ''
+        if (height) doc.style.setProperty('--dsh-windows-titlebar-height', height)
+        else doc.style.removeProperty('--dsh-windows-titlebar-height')
       }
+      syncTitlebar()
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => { if (selected()) syncTitlebar() })
       const originalCaptionStart = shell.style.getPropertyValue('--di-caption-start')
       const outerCollapsed = () => !!parent.document.querySelector('#root [data-sidebar-collapsed="true"]') ||
         !!parent.document.querySelector('[data-sidebar-collapsed="true"]')
@@ -225,8 +233,9 @@
       const caption = new MutationObserver(syncCaption)
       caption.observe(shell,{attributeFilter:['data-fullscreen']})
       caption.observe(doc,{subtree:true,attributeFilter:['data-sidebar-collapsed']})
-      window.addEventListener('icode:show',syncCaption)
+      window.addEventListener('icode:show',() => { syncTitlebar(); syncCaption() })
       window.addEventListener('icode:hide',syncCaption)
+      window.addEventListener('resize',syncTitlebar)
       window.addEventListener('pagehide',()=>caption.disconnect(),{once:true})
       syncCaption()
     }

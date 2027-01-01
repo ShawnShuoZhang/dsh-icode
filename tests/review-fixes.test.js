@@ -123,6 +123,12 @@ test('W2-R-01/P2-16: default-closed tools panel explains admin opt-in instead of
   const boot = readFileSync(new URL('../src/boot.js', import.meta.url), 'utf8')
   assert.match(views, /当前没有已授权的 DSH 工具：默认关闭，不能在此面板自助开启/)
   assert.match(views, /tools\.yml \/ DSH 配置补丁中设置 tools\.allow 显式列出工具名/)
+  // t48: /tools reports effective allow/deny/source; Desktop inner document mirrors current titlebar height.
+  assert.match(views, /生效来源 · /)
+  assert.match(views, /data\.bridge\.source/)
+  assert.match(views, /生效 allow · /)
+  assert.match(boot, /const syncTitlebar = \(\) =>/)
+  assert.match(boot, /doc\.style\.setProperty\('--dsh-windows-titlebar-height', height\)/)
   assert.ok(!client.includes("aria-label':'Agent backend'"), 'mixed English aria-label must not remain')
   assert.match(client, /'aria-label':'Agent 后端切换'/)
   assert.match(boot, /panel\.title = 'iCode 后端视图'/)

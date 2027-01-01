@@ -1,0 +1,1029 @@
+{
+  "node": "24.22.3",
+  "states": [
+    {
+      "theme": "light",
+      "fontSize": 14,
+      "width": 320,
+      "height": 568,
+      "screenshot": "docs/compat/screens/web-light-14-320.png",
+      "themeReported": "light",
+      "fontReported": 14,
+      "contentFontVar": "14px",
+      "contentFontDelta": "calc(14px - 14px)",
+      "activeTabFont": "14px",
+      "activeTabFontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif",
+      "activeTabColor": "rgb(17, 88, 199)",
+      "activeTabBg": "rgb(255, 255, 255)",
+      "contrastActiveTab": 6.47,
+      "contrastBody": 18.9,
+      "bodyBg": "rgb(255, 255, 255)",
+      "viewport": {
+        "width": 320,
+        "height": 568
+      },
+      "html": {
+        "clientWidth": 320,
+        "scrollWidth": 320
+      },
+      "body": {
+        "clientWidth": 320,
+        "scrollWidth": 320
+      },
+      "rects": {
+        "tabs": {
+          "x": -252.7,
+          "y": 66,
+          "width": 248,
+          "height": 35,
+          "right": -4.7,
+          "bottom": 101
+        },
+        "nav": {
+          "x": -252.7,
+          "y": 159,
+          "width": 248,
+          "height": 69,
+          "right": -4.7,
+          "bottom": 228
+        },
+        "stack": {
+          "x": -252.7,
+          "y": 66,
+          "width": 248,
+          "height": 162,
+          "right": -4.7,
+          "bottom": 228
+        },
+        "composer": {
+          "x": 16,
+          "y": 254,
+          "width": 281,
+          "height": 160,
+          "right": 297,
+          "bottom": 414
+        },
+        "footer": {
+          "x": -256.7,
+          "y": 530,
+          "width": 256,
+          "height": 32,
+          "right": -0.7,
+          "bottom": 562
+        }
+      },
+      "notice": {
+        "x": 80,
+        "y": 14,
+        "width": 160,
+        "height": 87,
+        "right": 240,
+        "bottom": 101
+      },
+      "titlebarAttr": false,
+      "titlebarHeight": "",
+      "captionStart": ""
+    },
+    {
+      "theme": "light",
+      "fontSize": 14,
+      "width": 390,
+      "height": 844,
+      "screenshot": "docs/compat/screens/web-light-14-390.png",
+      "themeReported": "light",
+      "fontReported": 14,
+      "contentFontVar": "14px",
+      "contentFontDelta": "calc(14px - 14px)",
+      "activeTabFont": "14px",
+      "activeTabFontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif",
+      "activeTabColor": "rgb(17, 88, 199)",
+      "activeTabBg": "rgb(255, 255, 255)",
+      "contrastActiveTab": 6.47,
+      "contrastBody": 18.9,
+      "bodyBg": "rgb(255, 255, 255)",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "html": {
+        "clientWidth": 390,
+        "scrollWidth": 390
+      },
+      "body": {
+        "clientWidth": 390,
+        "scrollWidth": 390
+      },
+      "rects": {
+        "tabs": {
+          "x": -268,
+          "y": 66,
+          "width": 256,
+          "height": 35,
+          "right": -12,
+          "bottom": 101
+        },
+        "nav": {
+          "x": -268,
+          "y": 159,
+          "width": 256,
+          "height": 69,
+          "right": -12,
+          "bottom": 228
+        },
+        "stack": {
+          "x": -268,
+          "y": 66,
+          "width": 256,
+          "height": 162,
+          "right": -12,
+          "bottom": 228
+        },
+        "composer": {
+          "x": 16,
+          "y": 414,
+          "width": 351,
+          "height": 116,
+          "right": 367,
+          "bottom": 530
+        },
+        "footer": {
+          "x": -272,
+          "y": 806,
+          "width": 264,
+          "height": 32,
+          "right": -8,
+          "bottom": 838
+        }
+      },
+      "notice": {
+        "x": 97.5,
+        "y": 14,
+        "width": 195,
+        "height": 66,
+        "right": 292.5,
+        "bottom": 80
+      },
+      "titlebarAttr": false,
+      "titlebarHeight": "",
+      "captionStart": ""
+    },
+    {
+      "theme": "light",
+      "fontSize": 14,
+      "width": 1380,
+      "height": 865,
+      "screenshot": "docs/compat/screens/web-light-14-1380.png",
+      "themeReported": "light",
+      "fontReported": 14,
+      "contentFontVar": "14px",
+      "contentFontDelta": "calc(14px - 14px)",
+      "activeTabFont": "14px",
+      "activeTabFontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif",
+      "activeTabColor": "rgb(17, 88, 199)",
+      "activeTabBg": "rgb(255, 255, 255)",
+      "contrastActiveTab": 6.47,
+      "contrastBody": 18.9,
+      "bodyBg": "rgb(255, 255, 255)",
+      "viewport": {
+        "width": 1380,
+        "height": 865
+      },
+      "html": {
+        "clientWidth": 1380,
+        "scrollWidth": 1380
+      },
+      "body": {
+        "clientWidth": 1380,
+        "scrollWidth": 1380
+      },
+      "rects": {
+        "tabs": {
+          "x": 12,
+          "y": 66,
+          "width": 256,
+          "height": 35,
+          "right": 268,
+          "bottom": 101
+        },
+        "nav": {
+          "x": 12,
+          "y": 159,
+          "width": 256,
+          "height": 69,
+          "right": 268,
+          "bottom": 228
+        },
+        "stack": {
+          "x": 12,
+          "y": 66,
+          "width": 256,
+          "height": 162,
+          "right": 268,
+          "bottom": 228
+        },
+        "composer": {
+          "x": 458.5,
+          "y": 424.5,
+          "width": 736,
+          "height": 116,
+          "right": 1194.5,
+          "bottom": 540.5
+        },
+        "footer": {
+          "x": 8,
+          "y": 827,
+          "width": 264,
+          "height": 32,
+          "right": 272,
+          "bottom": 859
+        }
+      },
+      "notice": {
+        "x": 557.6,
+        "y": 14,
+        "width": 264.8,
+        "height": 45,
+        "right": 822.4,
+        "bottom": 59
+      },
+      "titlebarAttr": false,
+      "titlebarHeight": "",
+      "captionStart": ""
+    },
+    {
+      "theme": "light",
+      "fontSize": 16,
+      "width": 320,
+      "height": 568,
+      "screenshot": "docs/compat/screens/web-light-16-320.png",
+      "themeReported": "light",
+      "fontReported": 16,
+      "contentFontVar": "16px",
+      "contentFontDelta": "calc(16px - 14px)",
+      "activeTabFont": "14px",
+      "activeTabFontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif",
+      "activeTabColor": "rgb(17, 88, 199)",
+      "activeTabBg": "rgb(255, 255, 255)",
+      "contrastActiveTab": 6.47,
+      "contrastBody": 18.9,
+      "bodyBg": "rgb(255, 255, 255)",
+      "viewport": {
+        "width": 320,
+        "height": 568
+      },
+      "html": {
+        "clientWidth": 320,
+        "scrollWidth": 320
+      },
+      "body": {
+        "clientWidth": 320,
+        "scrollWidth": 320
+      },
+      "rects": {
+        "tabs": {
+          "x": -259.5,
+          "y": 66,
+          "width": 248,
+          "height": 35,
+          "right": -11.5,
+          "bottom": 101
+        },
+        "nav": {
+          "x": -259.5,
+          "y": 159,
+          "width": 248,
+          "height": 69,
+          "right": -11.5,
+          "bottom": 228
+        },
+        "stack": {
+          "x": -259.5,
+          "y": 66,
+          "width": 248,
+          "height": 162,
+          "right": -11.5,
+          "bottom": 228
+        },
+        "composer": {
+          "x": 16,
+          "y": 254,
+          "width": 281,
+          "height": 160,
+          "right": 297,
+          "bottom": 414
+        },
+        "footer": {
+          "x": -263.5,
+          "y": 530,
+          "width": 256,
+          "height": 32,
+          "right": -7.5,
+          "bottom": 562
+        }
+      },
+      "notice": {
+        "x": 80,
+        "y": 14,
+        "width": 160,
+        "height": 87,
+        "right": 240,
+        "bottom": 101
+      },
+      "titlebarAttr": false,
+      "titlebarHeight": "",
+      "captionStart": ""
+    },
+    {
+      "theme": "light",
+      "fontSize": 16,
+      "width": 390,
+      "height": 844,
+      "screenshot": "docs/compat/screens/web-light-16-390.png",
+      "themeReported": "light",
+      "fontReported": 16,
+      "contentFontVar": "16px",
+      "contentFontDelta": "calc(16px - 14px)",
+      "activeTabFont": "14px",
+      "activeTabFontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif",
+      "activeTabColor": "rgb(17, 88, 199)",
+      "activeTabBg": "rgb(255, 255, 255)",
+      "contrastActiveTab": 6.47,
+      "contrastBody": 18.9,
+      "bodyBg": "rgb(255, 255, 255)",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "html": {
+        "clientWidth": 390,
+        "scrollWidth": 390
+      },
+      "body": {
+        "clientWidth": 390,
+        "scrollWidth": 390
+      },
+      "rects": {
+        "tabs": {
+          "x": -268,
+          "y": 66,
+          "width": 256,
+          "height": 35,
+          "right": -12,
+          "bottom": 101
+        },
+        "nav": {
+          "x": -268,
+          "y": 159,
+          "width": 256,
+          "height": 69,
+          "right": -12,
+          "bottom": 228
+        },
+        "stack": {
+          "x": -268,
+          "y": 66,
+          "width": 256,
+          "height": 162,
+          "right": -12,
+          "bottom": 228
+        },
+        "composer": {
+          "x": 16,
+          "y": 414,
+          "width": 351,
+          "height": 116,
+          "right": 367,
+          "bottom": 530
+        },
+        "footer": {
+          "x": -272,
+          "y": 806,
+          "width": 264,
+          "height": 32,
+          "right": -8,
+          "bottom": 838
+        }
+      },
+      "notice": {
+        "x": 97.5,
+        "y": 14,
+        "width": 195,
+        "height": 66,
+        "right": 292.5,
+        "bottom": 80
+      },
+      "titlebarAttr": false,
+      "titlebarHeight": "",
+      "captionStart": ""
+    },
+    {
+      "theme": "light",
+      "fontSize": 16,
+      "width": 1380,
+      "height": 865,
+      "screenshot": "docs/compat/screens/web-light-16-1380.png",
+      "themeReported": "light",
+      "fontReported": 16,
+      "contentFontVar": "16px",
+      "contentFontDelta": "calc(16px - 14px)",
+      "activeTabFont": "14px",
+      "activeTabFontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif",
+      "activeTabColor": "rgb(17, 88, 199)",
+      "activeTabBg": "rgb(255, 255, 255)",
+      "contrastActiveTab": 6.47,
+      "contrastBody": 18.9,
+      "bodyBg": "rgb(255, 255, 255)",
+      "viewport": {
+        "width": 1380,
+        "height": 865
+      },
+      "html": {
+        "clientWidth": 1380,
+        "scrollWidth": 1380
+      },
+      "body": {
+        "clientWidth": 1380,
+        "scrollWidth": 1380
+      },
+      "rects": {
+        "tabs": {
+          "x": 12,
+          "y": 66,
+          "width": 256,
+          "height": 35,
+          "right": 268,
+          "bottom": 101
+        },
+        "nav": {
+          "x": 12,
+          "y": 159,
+          "width": 256,
+          "height": 69,
+          "right": 268,
+          "bottom": 228
+        },
+        "stack": {
+          "x": 12,
+          "y": 66,
+          "width": 256,
+          "height": 162,
+          "right": 268,
+          "bottom": 228
+        },
+        "composer": {
+          "x": 458.5,
+          "y": 424.5,
+          "width": 736,
+          "height": 116,
+          "right": 1194.5,
+          "bottom": 540.5
+        },
+        "footer": {
+          "x": 8,
+          "y": 827,
+          "width": 264,
+          "height": 32,
+          "right": 272,
+          "bottom": 859
+        }
+      },
+      "notice": {
+        "x": 557.6,
+        "y": 14,
+        "width": 264.8,
+        "height": 45,
+        "right": 822.4,
+        "bottom": 59
+      },
+      "titlebarAttr": false,
+      "titlebarHeight": "",
+      "captionStart": ""
+    },
+    {
+      "theme": "dark",
+      "fontSize": 14,
+      "width": 320,
+      "height": 568,
+      "screenshot": "docs/compat/screens/web-dark-14-320.png",
+      "themeReported": "dark",
+      "fontReported": 14,
+      "contentFontVar": "14px",
+      "contentFontDelta": "calc(14px - 14px)",
+      "activeTabFont": "14px",
+      "activeTabFontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif",
+      "activeTabColor": "rgb(136, 187, 255)",
+      "activeTabBg": "rgb(18, 18, 18)",
+      "contrastActiveTab": 9.46,
+      "contrastBody": 17.45,
+      "bodyBg": "rgb(21, 21, 23)",
+      "viewport": {
+        "width": 320,
+        "height": 568
+      },
+      "html": {
+        "clientWidth": 320,
+        "scrollWidth": 320
+      },
+      "body": {
+        "clientWidth": 320,
+        "scrollWidth": 320
+      },
+      "rects": {
+        "tabs": {
+          "x": -260,
+          "y": 66,
+          "width": 248,
+          "height": 35,
+          "right": -12,
+          "bottom": 101
+        },
+        "nav": {
+          "x": -260,
+          "y": 159,
+          "width": 248,
+          "height": 69,
+          "right": -12,
+          "bottom": 228
+        },
+        "stack": {
+          "x": -260,
+          "y": 66,
+          "width": 248,
+          "height": 162,
+          "right": -12,
+          "bottom": 228
+        },
+        "composer": {
+          "x": 16,
+          "y": 254,
+          "width": 281,
+          "height": 160,
+          "right": 297,
+          "bottom": 414
+        },
+        "footer": {
+          "x": -264,
+          "y": 530,
+          "width": 256,
+          "height": 32,
+          "right": -8,
+          "bottom": 562
+        }
+      },
+      "notice": {
+        "x": 80,
+        "y": 14,
+        "width": 160,
+        "height": 87,
+        "right": 240,
+        "bottom": 101
+      },
+      "titlebarAttr": false,
+      "titlebarHeight": "",
+      "captionStart": ""
+    },
+    {
+      "theme": "dark",
+      "fontSize": 14,
+      "width": 390,
+      "height": 844,
+      "screenshot": "docs/compat/screens/web-dark-14-390.png",
+      "themeReported": "dark",
+      "fontReported": 14,
+      "contentFontVar": "14px",
+      "contentFontDelta": "calc(14px - 14px)",
+      "activeTabFont": "14px",
+      "activeTabFontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif",
+      "activeTabColor": "rgb(136, 187, 255)",
+      "activeTabBg": "rgb(18, 18, 18)",
+      "contrastActiveTab": 9.46,
+      "contrastBody": 17.45,
+      "bodyBg": "rgb(21, 21, 23)",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "html": {
+        "clientWidth": 390,
+        "scrollWidth": 390
+      },
+      "body": {
+        "clientWidth": 390,
+        "scrollWidth": 390
+      },
+      "rects": {
+        "tabs": {
+          "x": -268,
+          "y": 66,
+          "width": 256,
+          "height": 35,
+          "right": -12,
+          "bottom": 101
+        },
+        "nav": {
+          "x": -268,
+          "y": 159,
+          "width": 256,
+          "height": 69,
+          "right": -12,
+          "bottom": 228
+        },
+        "stack": {
+          "x": -268,
+          "y": 66,
+          "width": 256,
+          "height": 162,
+          "right": -12,
+          "bottom": 228
+        },
+        "composer": {
+          "x": 16,
+          "y": 414,
+          "width": 351,
+          "height": 116,
+          "right": 367,
+          "bottom": 530
+        },
+        "footer": {
+          "x": -272,
+          "y": 806,
+          "width": 264,
+          "height": 32,
+          "right": -8,
+          "bottom": 838
+        }
+      },
+      "notice": {
+        "x": 97.5,
+        "y": 14,
+        "width": 195,
+        "height": 66,
+        "right": 292.5,
+        "bottom": 80
+      },
+      "titlebarAttr": false,
+      "titlebarHeight": "",
+      "captionStart": ""
+    },
+    {
+      "theme": "dark",
+      "fontSize": 14,
+      "width": 1380,
+      "height": 865,
+      "screenshot": "docs/compat/screens/web-dark-14-1380.png",
+      "themeReported": "dark",
+      "fontReported": 14,
+      "contentFontVar": "14px",
+      "contentFontDelta": "calc(14px - 14px)",
+      "activeTabFont": "14px",
+      "activeTabFontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif",
+      "activeTabColor": "rgb(136, 187, 255)",
+      "activeTabBg": "rgb(18, 18, 18)",
+      "contrastActiveTab": 9.46,
+      "contrastBody": 17.45,
+      "bodyBg": "rgb(21, 21, 23)",
+      "viewport": {
+        "width": 1380,
+        "height": 865
+      },
+      "html": {
+        "clientWidth": 1380,
+        "scrollWidth": 1380
+      },
+      "body": {
+        "clientWidth": 1380,
+        "scrollWidth": 1380
+      },
+      "rects": {
+        "tabs": {
+          "x": 12,
+          "y": 66,
+          "width": 256,
+          "height": 35,
+          "right": 268,
+          "bottom": 101
+        },
+        "nav": {
+          "x": 12,
+          "y": 159,
+          "width": 256,
+          "height": 69,
+          "right": 268,
+          "bottom": 228
+        },
+        "stack": {
+          "x": 12,
+          "y": 66,
+          "width": 256,
+          "height": 162,
+          "right": 268,
+          "bottom": 228
+        },
+        "composer": {
+          "x": 458.5,
+          "y": 424.5,
+          "width": 736,
+          "height": 116,
+          "right": 1194.5,
+          "bottom": 540.5
+        },
+        "footer": {
+          "x": 8,
+          "y": 827,
+          "width": 264,
+          "height": 32,
+          "right": 272,
+          "bottom": 859
+        }
+      },
+      "notice": {
+        "x": 557.6,
+        "y": 14,
+        "width": 264.8,
+        "height": 45,
+        "right": 822.4,
+        "bottom": 59
+      },
+      "titlebarAttr": false,
+      "titlebarHeight": "",
+      "captionStart": ""
+    },
+    {
+      "theme": "dark",
+      "fontSize": 16,
+      "width": 320,
+      "height": 568,
+      "screenshot": "docs/compat/screens/web-dark-16-320.png",
+      "themeReported": "dark",
+      "fontReported": 16,
+      "contentFontVar": "16px",
+      "contentFontDelta": "calc(16px - 14px)",
+      "activeTabFont": "14px",
+      "activeTabFontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif",
+      "activeTabColor": "rgb(136, 187, 255)",
+      "activeTabBg": "rgb(18, 18, 18)",
+      "contrastActiveTab": 9.46,
+      "contrastBody": 17.45,
+      "bodyBg": "rgb(21, 21, 23)",
+      "viewport": {
+        "width": 320,
+        "height": 568
+      },
+      "html": {
+        "clientWidth": 320,
+        "scrollWidth": 320
+      },
+      "body": {
+        "clientWidth": 320,
+        "scrollWidth": 320
+      },
+      "rects": {
+        "tabs": {
+          "x": -260,
+          "y": 66,
+          "width": 248,
+          "height": 35,
+          "right": -12,
+          "bottom": 101
+        },
+        "nav": {
+          "x": -260,
+          "y": 159,
+          "width": 248,
+          "height": 69,
+          "right": -12,
+          "bottom": 228
+        },
+        "stack": {
+          "x": -260,
+          "y": 66,
+          "width": 248,
+          "height": 162,
+          "right": -12,
+          "bottom": 228
+        },
+        "composer": {
+          "x": 16,
+          "y": 254,
+          "width": 281,
+          "height": 160,
+          "right": 297,
+          "bottom": 414
+        },
+        "footer": {
+          "x": -264,
+          "y": 530,
+          "width": 256,
+          "height": 32,
+          "right": -8,
+          "bottom": 562
+        }
+      },
+      "notice": {
+        "x": 80,
+        "y": 14,
+        "width": 160,
+        "height": 87,
+        "right": 240,
+        "bottom": 101
+      },
+      "titlebarAttr": false,
+      "titlebarHeight": "",
+      "captionStart": ""
+    },
+    {
+      "theme": "dark",
+      "fontSize": 16,
+      "width": 390,
+      "height": 844,
+      "screenshot": "docs/compat/screens/web-dark-16-390.png",
+      "themeReported": "dark",
+      "fontReported": 16,
+      "contentFontVar": "16px",
+      "contentFontDelta": "calc(16px - 14px)",
+      "activeTabFont": "14px",
+      "activeTabFontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif",
+      "activeTabColor": "rgb(136, 187, 255)",
+      "activeTabBg": "rgb(18, 18, 18)",
+      "contrastActiveTab": 9.46,
+      "contrastBody": 17.45,
+      "bodyBg": "rgb(21, 21, 23)",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "html": {
+        "clientWidth": 390,
+        "scrollWidth": 390
+      },
+      "body": {
+        "clientWidth": 390,
+        "scrollWidth": 390
+      },
+      "rects": {
+        "tabs": {
+          "x": -268,
+          "y": 66,
+          "width": 256,
+          "height": 35,
+          "right": -12,
+          "bottom": 101
+        },
+        "nav": {
+          "x": -268,
+          "y": 159,
+          "width": 256,
+          "height": 69,
+          "right": -12,
+          "bottom": 228
+        },
+        "stack": {
+          "x": -268,
+          "y": 66,
+          "width": 256,
+          "height": 162,
+          "right": -12,
+          "bottom": 228
+        },
+        "composer": {
+          "x": 16,
+          "y": 414,
+          "width": 351,
+          "height": 116,
+          "right": 367,
+          "bottom": 530
+        },
+        "footer": {
+          "x": -272,
+          "y": 806,
+          "width": 264,
+          "height": 32,
+          "right": -8,
+          "bottom": 838
+        }
+      },
+      "notice": {
+        "x": 97.5,
+        "y": 14,
+        "width": 195,
+        "height": 66,
+        "right": 292.5,
+        "bottom": 80
+      },
+      "titlebarAttr": false,
+      "titlebarHeight": "",
+      "captionStart": ""
+    },
+    {
+      "theme": "dark",
+      "fontSize": 16,
+      "width": 1380,
+      "height": 865,
+      "screenshot": "docs/compat/screens/web-dark-16-1380.png",
+      "themeReported": "dark",
+      "fontReported": 16,
+      "contentFontVar": "16px",
+      "contentFontDelta": "calc(16px - 14px)",
+      "activeTabFont": "14px",
+      "activeTabFontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Helvetica Neue\", Helvetica, Arial, sans-serif",
+      "activeTabColor": "rgb(136, 187, 255)",
+      "activeTabBg": "rgb(18, 18, 18)",
+      "contrastActiveTab": 9.46,
+      "contrastBody": 17.45,
+      "bodyBg": "rgb(21, 21, 23)",
+      "viewport": {
+        "width": 1380,
+        "height": 865
+      },
+      "html": {
+        "clientWidth": 1380,
+        "scrollWidth": 1380
+      },
+      "body": {
+        "clientWidth": 1380,
+        "scrollWidth": 1380
+      },
+      "rects": {
+        "tabs": {
+          "x": 12,
+          "y": 66,
+          "width": 256,
+          "height": 35,
+          "right": 268,
+          "bottom": 101
+        },
+        "nav": {
+          "x": 12,
+          "y": 159,
+          "width": 256,
+          "height": 69,
+          "right": 268,
+          "bottom": 228
+        },
+        "stack": {
+          "x": 12,
+          "y": 66,
+          "width": 256,
+          "height": 162,
+          "right": 268,
+          "bottom": 228
+        },
+        "composer": {
+          "x": 458.5,
+          "y": 424.5,
+          "width": 736,
+          "height": 116,
+          "right": 1194.5,
+          "bottom": 540.5
+        },
+        "footer": {
+          "x": 8,
+          "y": 827,
+          "width": 264,
+          "height": 32,
+          "right": 272,
+          "bottom": 859
+        }
+      },
+      "notice": {
+        "x": 557.6,
+        "y": 14,
+        "width": 264.8,
+        "height": 45,
+        "right": 822.4,
+        "bottom": 59
+      },
+      "titlebarAttr": false,
+      "titlebarHeight": "",
+      "captionStart": ""
+    }
+  ],
+  "staticTokens": {
+    "privateVarReads": 66,
+    "withoutFallback": [],
+    "deadDataWindowsMenu": false,
+    "titlebarFallback": true,
+    "lightDark": true
+  },
+  "screens": [
+    "D:\\dsh-icode\\docs\\compat\\screens\\web-light-14-320.png",
+    "D:\\dsh-icode\\docs\\compat\\screens\\web-light-14-390.png",
+    "D:\\dsh-icode\\docs\\compat\\screens\\web-light-14-1380.png",
+    "D:\\dsh-icode\\docs\\compat\\screens\\web-light-16-320.png",
+    "D:\\dsh-icode\\docs\\compat\\screens\\web-light-16-390.png",
+    "D:\\dsh-icode\\docs\\compat\\screens\\web-light-16-1380.png",
+    "D:\\dsh-icode\\docs\\compat\\screens\\web-dark-14-320.png",
+    "D:\\dsh-icode\\docs\\compat\\screens\\web-dark-14-390.png",
+    "D:\\dsh-icode\\docs\\compat\\screens\\web-dark-14-1380.png",
+    "D:\\dsh-icode\\docs\\compat\\screens\\web-dark-16-320.png",
+    "D:\\dsh-icode\\docs\\compat\\screens\\web-dark-16-390.png",
+    "D:\\dsh-icode\\docs\\compat\\screens\\web-dark-16-1380.png",
+    "D:\\dsh-icode\\docs\\compat\\screens\\web-dark-16-1380-btw-aside.png",
+    "D:\\dsh-icode\\docs\\compat\\screens\\web-dark-14-1380-btw-aside.png"
+  ],
+  "asideFont": {
+    "size14": 14,
+    "size16": 16,
+    "rule": "var(--dsh-content-font-size,14px)"
+  }
+}

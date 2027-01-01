@@ -1,0 +1,63 @@
+{
+  "platform": "desktop",
+  "dsh": {
+    "skillFile": "C:\\Users\\Shawn\\AppData\\Local\\Temp\\dsh-icode-test-30qdpM\\dsh\\skills\\dsh-only-skill\\SKILL.md",
+    "skillDir": "C:\\Users\\Shawn\\AppData\\Local\\Temp\\dsh-icode-test-30qdpM\\dsh\\skills",
+    "hooksResource": "fixture tests/fixtures/echo/index.js DSH tools/pre-execute + guard + tools/execute/result observers",
+    "auditFile": "C:\\Users\\Shawn\\AppData\\Local\\Temp\\dsh-icode-test-30qdpM\\dsh-eco-audit.jsonl",
+    "auditEvents": [
+      "pre-execute",
+      "guard",
+      "execute-wrapper-before",
+      "body",
+      "execute-wrapper-after",
+      "result"
+    ],
+    "receipt": "DSH-ECO04-DSH-HOOK-596ae8fc",
+    "skillLoad": "tool result contains DSH_ONLY_SKILL_BODY_ECO04"
+  },
+  "icode": {
+    "skillPath": "C:\\Users\\Shawn\\AppData\\Local\\Temp\\dsh-icode-test-30qdpM\\appdata\\chrys\\skills\\icode-only-skill\\SKILL.md",
+    "skillRoot": {
+      "global": "C:\\Users\\Shawn\\AppData\\Local\\Temp\\dsh-icode-test-30qdpM\\appdata\\chrys\\skills",
+      "workdir": "C:\\Users\\Shawn\\AppData\\Local\\Temp\\dsh-icode-test-30qdpM\\Documents\\iCode\\.agents\\skills"
+    },
+    "skillList": [
+      "icode-only-skill"
+    ],
+    "hookRoots": {
+      "global": "C:\\Users\\Shawn\\AppData\\Local\\Temp\\dsh-icode-test-30qdpM\\appdata\\chrys\\hooks",
+      "workdir": "C:\\Users\\Shawn\\AppData\\Local\\Temp\\dsh-icode-test-30qdpM\\Documents\\iCode\\.chrys\\hooks"
+    },
+    "hookFiles": [
+      {
+        "scope": "global",
+        "path": "C:\\Users\\Shawn\\AppData\\Local\\Temp\\dsh-icode-test-30qdpM\\appdata\\chrys\\hooks\\hooks.yaml",
+        "count": 1,
+        "loaded": true,
+        "shadowed": [],
+        "items": [
+          {
+            "name": "t48-icode-hook",
+            "event": "user_prompt_submit",
+            "description": "",
+            "enabled": true,
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "hookLogRecords": 2,
+    "hookMarker": "C:\\Users\\Shawn\\AppData\\Local\\Temp\\dsh-icode-test-30qdpM\\t48-icode-hook-marker.txt",
+    "skillsUi": "新建技能 重载当前会话 路径和内联技能 项目技能开关 当前未启用项目技能自动发现。 /icode-only-skill 用户 iCode-only skill marker T48_ICODE_SKILL_c41e C:\\Users\\Shawn\\AppData\\Local\\Temp\\dsh-icode-test-30qdpM\\appdata\\chrys\\skills\\icode-only-skill 0 个资源 · 0 个脚本 使用 存放目录",
+    "hookUi": "重载当前会话 执行情况 项目 Hook 设置 当前配置未允许项目级 Hooks。 用户 Hooks 已加载 编辑 C:\\Users\\Shawn\\AppData\\Local\\Temp\\dsh-icode-test-30qdpM\\appdata\\chrys\\hooks\\hooks.yaml user_prompt_submit t48-icode-hook command · 已启用 项目 Hooks 未配置 新建 C:\\Users\\Shawn\\AppData\\Local\\Temp\\dsh-icode-test-30qdpM\\Documents\\iCode\\.chrys\\hooks 当前会话执行记录 当前进程中还没有执行记录。 原生检查 未报告配置错误。"
+  },
+  "isolation": {
+    "dshSkillAbsentFromIcodeList": true,
+    "dshSkillAbsentFromIcodeUi": true,
+    "dshHooksNotRunByIcodeNative": true,
+    "icodeSkillAbsentFromDshModel": true,
+    "icodeHookNotRunByDshOriginal": true,
+    "sharedToolsCarryNoSkillOrHook": true
+  }
+}

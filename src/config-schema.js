@@ -62,10 +62,26 @@ export function normalizedConfig(raw) {
   return checked.value
 }
 
-export const Config = Object.freeze({
-  '~standard': Object.freeze({
+// DSH 0.4 Config.listConfigs recognizes the native Schemastery graph protocol
+// (Symbol.for('schemastery') === true, type, meta, dict/inner, toJSON) and
+// DSH settings/plugin-manager rebuilds editable forms from that graph. A bare
+// Standard Schema object was reported as status:"unsupported". Build the
+// native graph with the MIT-licensed Schemastery runtime (vendored so the
+// package still has no new runtime dependency), while keeping our stricter
+// Standard Schema validator for Cordis resolveConfig and public API parity.
+import Schema from './vendor/schemastery.js'
+
+const toolsSchema = Schema.object({
+  enabled: Schema.boolean().default(true).description('是否启用 DSH 工具桥；仅显式 allow 列出的工具可被授权。'),
+  allow: Schema.array(Schema.string()).description('显式允许的 DSH 工具名（非空、不重复；默认未配置即全部隐藏）。'),
+  deny: Schema.array(Schema.string()).description('显式拒绝的 DSH 工具名；deny 始终优先于 allow。'),
+}).volatile().description('DSH 工具桥配置；改动由 DSH 配置页写入 dsh-icode 的 profile patch。')
+
+const standard = Object.freeze({
     version: 1,
     vendor: 'dsh-icode',
     validate: validateConfig,
-  }),
 })
+const nativeConfig = Schema.object({tools: toolsSchema}).description('dsh-icode：DSH/iCode 双后端切换与 DSH 工具桥配置。')
+Object.defineProperty(nativeConfig, '~standard', {value: standard, enumerable: true})
+export const Config = Object.freeze(nativeConfig)
