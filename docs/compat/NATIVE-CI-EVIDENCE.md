@@ -1,12 +1,31 @@
 # GitHub Actions 托管原生验收证据（NATIVE-CI-EVIDENCE）
 
-初版记录日期：2027-01-01（Asia/Shanghai）；t29 阶段更新：2027-01-01；**t37 最终成功更新：2027-01-01（Asia/Shanghai）**。本文件只报告真实 `workflow_dispatch` 的 GitHub 服务端事实与日志结论，不修改产品代码、不改既有测试断言、不降低 `verify.mjs` 的门禁，也不把部分通过或 `SKIP` 写成 native full 通过。
+初版记录日期：2027-01-01（Asia/Shanghai）；t29 阶段更新：2027-01-01；t37 Round5 成功更新；**t45 Wave2/t42 最终 HEAD 重跑更新：2027-01-01（Asia/Shanghai，本次为 failure）**。本文件只报告真实 `workflow_dispatch` 的 GitHub 服务端事实与日志结论，不修改产品代码、不改既有测试断言、不降低 `verify.mjs` 的门禁，也不把部分通过或 `SKIP` 写成 native full 通过。
 
-## 0. 现行结论（t37 最终稳定 HEAD 运行成功，优先阅读本节）
+## 0. 现行结论（t45：Wave2/t42 最终 HEAD `9d7e13e0` 的真实 hosted native 为 FAIL；当前代码的远端全量证据未闭合）
 
-> **口径**：§0 与 §10 是最终稳定 HEAD 的最新且现行结论。§0B/§9 是 `904ae3e2` 上的 t29 阶段记录（两次 failure），§1–§8 是 t26 在 `19bb6d6`、`76d78ea` 上的历史记录；这些旧章节全部保留用于追溯，**不得当作最新状态**。旧失败没有被删除或改写为通过。
+> **口径**：§0 与 §11 是刚完成的 t45（Wave2/t42 + t44 + t49/t50 后代码）最新实测，**现行结论为 failure**。§0A/§10 的 t37 全绿只绑定更早的 `0c3c8cc`，是历史里程碑成功，不能外推到 Wave2 之后的 SHA；§0B/§9 的 t29 与 §1–§8 的 t26 也都是历史。所有旧章节保留，不删除、不改写失败为通过。
 
-**最终结论：在最终稳定 HEAD `0c3c8ccdad66343a2184d580b570b7ca486050c8` 上，真实 GitHub 托管 native run 全绿；native full 证据缺口关闭，BASE-03/BASE-04 可按本节服务端证据关闭。最终成功不复用任何旧 SHA 的失败 run。**
+**现行结论：在 captain 确认的 Wave2/t42 最终代码 SHA `9d7e13e0bb1dc3e371e8f48114d0a8a090914d1d` 上，真实 GitHub hosted native run `53072737720` 明确 `failure`；四个 offline job 全失败，native job 也失败。t45 不关闭 BASE-03/BASE-04/BASE-09，不将旧 `0c3c8cc` 成功复用为 Wave2 最终代码的成功。**
+
+- **实际绑定与推送**：t45 开始时本地 `HEAD=9d7e13e0bb1dc3e371e8f48114d0a8a090914d1d`、工作树干净；远端 `origin/main=83d0ec8e`（已含 t48/t50 等），本地恰领先 t49 一笔。release-ops fast-forward `git push origin main` 成功（`83d0ec8..9d7e13e main -> main`，exit 0，未 force）；随后 `HEAD == origin/main == git ls-remote == 9d7e13e0...`。captain 来信确认最终代码 SHA 正是 `9d7e13e0...`。
+- **新 run（不是旧 run）**：<https://github.com/ShawnShuoZhang/dsh-icode/actions/runs/53072737720>，GitHub REST `workflow_dispatch`（`ref=main`, `native=true`, `native_runner=hosted`，HTTP 204）；API `run.head_sha=9d7e13e0bb1dc3e371e8f48114d0a8a090914d1d` 与最终代码 HEAD 相同；event `workflow_dispatch`；status `completed`，conclusion **`failure`**；created 01:59:45Z，updated 02:23:16Z。
+- **最终整体事实**：run 共 5 job，全部 `completed/failure`（四个 Offline + 一个 Native），没有任何 success job。Native job `164343819964` runner `GitHub Actions 1000001022`，started 01:59:48Z，completed 02:23:15Z，**completed/failure**；步骤 #1–#5 setup/checkout/node/python/npm-ci success；#6 Prepare real native prerequisites **success 164s**；#7 Full verification **completed/failure 1173s**；post Python/Node为条件 skipped，Post Checkout与Complete success。Native 失败不是因为缺少真实依赖，而是 committed 代码在干净英文 hosted 环境触发大量真实测试/UI失败。
+- **Offline 四 job 全 failure（同一 tests-core 回归）**：`Offline (ubuntu-latest, Node 24.22.3)` job `164343819894` runner `GitHub Actions 1000001024`（01:59:48→02:00:03Z）；`Offline (ubuntu-latest, Node 26.13.1)` `164343819960` runner `1000001025`（→02:00:07Z）；`Offline (windows-latest, Node 24.22.3)` `164343819682` runner `1000001021`（→02:00:20Z）；`Offline (windows-latest, Node 26.13.1)` `164343819922` runner `1000001023`（→02:00:27Z）。四者均仅步骤#6 offline verify `completed/failure`，其余 checkout/setup/npm-ci success。四份日志实测相同摘要：PASS 8 项为 node-policy、static-manifest、static-js（116）、static-python（42）、package-build（338 ZIP）、package-artifacts（337 tgz）、package-reproducible（摘要一致）、tests-ci（9）；唯一 FAIL `tests-core: node --test exited 1: tests 17, pass 7, fail 10, skipped 0`。offline Summary **`passed 8, failed 1, warnings 0, skipped/blocked 0`、`Result: FAIL`、exit1**。四 OS/Node 组合（ubuntu24/ubuntu26 为 Node v24.22.3/v26.13.1 linux x64；win24/win26 为 v24.22.3/v26.13.1 win32 x64）计数与失败标题清单一致。这证明不是单个 runner 噪点。
+- **Native `verify full` 逐项结果**：Summary **`passed 9, failed 4, warnings 0, skipped/blocked 0`、`Result: FAIL`、exit1**：
+  - PASS（9）：`node-policy`（Node v24.22.3）；`static-manifest`；`static-js` 116；`static-python` 42/Python3.14.9；`package-build` 338 ZIP；`package-artifacts` 337 tgz；`package-reproducible` 338 ZIP/337 tgz 摘要一致；`tests-ci` 9；`entry-tui` PASS 12537ms（真实 iCode `TUI reference complete`）。
+  - FAIL（4）：`tests-core` 同上 `tests 17, pass 7, fail 10, skipped 0`；`npm-test` FAIL（264590ms）：**`tests 111, pass 61, fail 50, skipped 0`**（Node `duration_ms 264171.6665`）；`entry-browser` FAIL 836744ms，**20/23 PASS，Failed: standard, blank, layout**；`entry-desktop` FAIL 45269ms，真实启动后第一场景 `PASS first-run profile and repeatable installation`、`Desktop test errors []`，随后在 `tests/desktop.js:259` 的 `chooseMore` 等待中文 `'DSH 工具'` 超时 exit1。
+- **首个 npm AssertionError 原文（first failing block，activity.test.js:119）**：`AssertionError [ERR_ASSERTION]: The input did not match the regular expression /休眠已结束/. Input: 'Error: This sleep has ended'`；位置 `tests/activity.test.js:139:3`（错误经 `src/worker.js:111` 转发原生后端）；`expected: /休眠已结束/`，`operator:'rejects'`。紧随其后第2个失败 `activity.test.js:177`：`The input did not match the regular expression /主会话命令/. Input: 'Error: No main-session command can be moved to the background'`。即真实 iCode 在 hosted 默认英文输出了正确的英文语义，而 committed tests 的旧正则仍只接受中文。
+- **npm 50 个失败分布（原生日志逐 `test at` 统计）**：activity 3、compat 1、configuration 6、i18n 1、native 5、ownership 4、refinements 5、review 1、support 4、tools 9、wave2-dsh 4、wave2-icode 3、workflow 4，共 50。代表原文：tools `default catalog...` 期望 `/默认不暴露任何 DSH 工具/`，实际英文 `'No DSH tools are exposed by default (... even if they claim independent ...)'`；workflow `native workflow validation...` 期望 `/确认/`，实际 `'Error: Confirm this operation first.'`；`tests/i18n.test.js:32` M3/M4 断言 `'en' !== 'zh-Hans'`（actual `'en'`，expected `'zh-Hans'`）。这些表明大量 Wave2/旧测试对默认语言的期望与 hosted 英文 locale 实际行为冲突，另有 UI 标签与后端消息混用，不能把 50 项笼统称为同一产品逻辑缺陷，也绝不能记成通过。
+- **浏览器 20/23 实际**：PASS 组 installed 43s、extended 41s、admin 63s、media 29s、activity 39s、surfaces 38s、navigation 42s、reports 52s、tools 25s、support 37s、editor 35s、review 31s、queue 37s、commands 43s、handoff 34s、entries 30s、side 33s、icons 30s、tabs 41s；FAIL 组 standard、blank、layout。`Browser suites passed 20/23`，`Failed: standard, blank, layout`。失败原文：`standard` 在 `tests/web-more.js:6` `chooseMore` 等待 `.di-more-list` 的 `getByText('DSH 工具',{exact:true})` 超时18s；`blank` 同处等待 `'iCode 设置'` 超时18s；`layout` `AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal: actual ['dark',16,'zh'] expected ['dark',16,'en']` at `tests/web-layout.js:132`。即 hosted 英文浏览器下默认 UI 文案/语言输出与旧中文定位器或该场景期望不一致。这次是新的确定性失败组（不是 t29/t37 的 timing flakiness 现象），旧 navigation/support 均 PASS。
+- **实际托管安装仍全部成功**：日志 `runtime: node=v24.22.3 npm=11.19.1`；`base python ... Python 3.14.9`；`iCode-TUI 0.43.0` + `icode --version => 0.43.0`；`@deepseek-ai/dsh@0.4.0-rc.2`；`pnpm 11.28.5`；node-pty `1.2.0-beta.15`/`@xterm/headless 6.0.0`/`addon-serialize 0.14.0` 实际加载；`playwright-core 1.66.1` loaded function/function；Chrome `159.0.8154.59`；官方 Desktop `deepseek-harness-0.4.0-rc.2-win-x64.exe` 313306880 bytes（本次日志下载 `elapsed=3.1s`）、SHA-512匹配、Authenticode `Valid`、`/S` exit0 **27.5s**、安装 exe FileVersion `0.4.0-rc.2` + bundled CLI存在。即失败不是环境缺依赖。
+- **根因边界与后续**：已确认不是本地 Windows 默认 zh-CN 环境的行为。t45 的 committed `9d7e13e` 在 GitHub 英文 locale runner 上，纯 Node 离线也因 `src/i18n.js detect()` 对 Node 24 内建全局 `navigator.language='en-US'` 误用而选择 `en`（本地 Windows Node24.12 `navigator.language='zh-CN'` 所以 offline17/17通过）；t50 后端在 hosted 默认还原生输出英文，导致依赖中文正则/标签的旧测试与 Wave2 测试期望不一致。t52 随后提交 `3a86ec303b295c6f4a5aa0dca9078f341cd82e4a` 只针对纯 Node 不读内置 navigator + frontend-i18n 回归；t45 的 run 全程 checkout **9d7e13e**，不包含 t52，所以不能用 t52 修改覆盖本 run 结果。t52 的 hosted native 全量证据需另一新 run（t53）验证；尤其本 run 的 native npm 50 fail、浏览器3组与真实 Desktop 中文定位器失败，不能仅由 offline 纯 Node 修复推定会自动全绿，必须看 t53 真实日志。详见 §11。
+
+## 0A. t37 Round5 历史成功（仅绑定 `0c3c8cc`，不是 Wave2 最终代码的现行结论）
+
+> t37 成功保留为历史里程碑：以下口径只适用于 `0c3c8cc`。此后 Wave2/t42/t49/t50 改动使其不能外推到 `9d7e13e` 或 `3a86ec3`。
+
+**t37 历史成功结论（仅 `0c3c8cc`）：在那次 Round5 稳定 HEAD `0c3c8ccdad66343a2184d580b570b7ca486050c8` 上，真实 GitHub 托管 native run 全绿；当时 native full 证据缺口关闭。该成功不复用于 Wave2 之后的 SHA，也不被删除。**
 
 - **最终 SHA 与清洁前提**：captain 确认最终稳定 SHA 为 `0c3c8ccdad66343a2184d580b570b7ca486050c8`，包含 t28 `904ae3e2`、t30 `34ab697`、t31 `3d79871`、t32 `88ac908`、t35 `d1225c5`、t36 `205b4b6`、t38 `0c3c8cc` 及全部产品/测试修复。t37 先核对本地 `HEAD` 为该 SHA、工作树干净；远端当时为父 `205b4b6e`，release-ops 以 fast-forward `git push origin main` 将 `0c3c8cc` 推送成功（`205b4b6..0c3c8cc main -> main`，exit 0；此前本地已提交、无未提交产品改动）。派发后 `git rev-parse HEAD == git ls-remote origin refs/heads/main == 0c3c8ccdad66343a2184d580b570b7ca486050c8`。
 - **最终 run**：<https://github.com/ShawnShuoZhang/dsh-icode/actions/runs/53028922738>，GitHub REST `workflow_dispatch`（`ref=main`, `native=true`, `native_runner=hosted`，HTTP 204）；API `run.head_sha=0c3c8ccdad66343a2184d580b570b7ca486050c8` 与最终 HEAD 逐字符相同；event `workflow_dispatch`；status **`completed`**，conclusion **`success`**；created 19:54:41Z，updated 20:18:53Z。
@@ -19,7 +38,7 @@
 - **对 BASE-03/BASE-04 的处置**：最终 HEAD 的真实 hosted native full 已满足关闭条件（native job success、full exit0、failed0/warnings0/skips0、npm 全通过、browser23/23、TUI/Desktop PASS、offline4/4 绿、run.head_sha=最终HEAD）。因此 t37 以本 run 为最终证据，**关闭 BASE-03/BASE-04 的 native 远端全量证据缺口**；合同/矩阵/路线/README 不在 t37 scope，未改，captain/QA 记账时引用本 run URL/head/job 即可。历史 t26/t29 失败只说明演进过程，不再代表现状。
 - **边界**：t37 仅推 final code commit（由 captain/owner 完成内容）与提交两 in-scope 文档；未改产品/测试/断言/门禁、未注册自托管 runner、未创建 Release/tag、未泄露凭据。详细最终日志事实见 §10。
 
-## 0B. t29 阶段结论（历史，已被 §0 最终成功取代）
+## 0B. t29 阶段结论（历史，已被后续 §0A 历史成功与 §0 当前失败记录取代）
 
 > **口径说明**：§0B 与 §9 是 t29 在 head `904ae3e2c1a5a6c22f369f6bca1ff61b70c6328a` 上的阶段实测，两次均 failure；现已被 §0/§10 的最终 HEAD 成功取代，仅保留追溯。§1–§8 是 t26 在 `19bb6d6`、`76d78ea` 上的历史记录。旧章节均不得当作最新状态。
 
@@ -265,7 +284,7 @@ gh run view <run-id> --log
 
 t29 证据对象：R1 run `53015925353` / native job `164156982460`；R2 run `53019108684` / native job `164167609079`。两 run 均 `completed/failure`，无 native full 成功证据；未将本次部分改善或历史 run 复用为最终成功。
 
-## 10. t37 最终稳定 HEAD 运行详情（`0c3c8ccdad66343a2184d580b570b7ca486050c8`）— 现行成功证据
+## 10. t37 Round5 当时稳定 HEAD 运行详情（`0c3c8ccdad66343a2184d580b570b7ca486050c8`）— 当时成功证据（仅历史，仅绑定此 SHA）
 
 ### 10.1 触发前核对与推送证据
 
@@ -338,3 +357,85 @@ Summary 原文：`passed 13, failed 0, warnings 0, skipped/blocked 0`，`Result:
 - `verify full` 的 `warnings` 计数是 **0**、没有任何 `[WARN]` check、`skipped/blocked` 是 **0**、无 `[SKIP]`。GitHub runner 另行打印平台级 `##[warning] Node.js 20 is deprecated... actions/checkout@v4, actions/setup-node@v4, actions/setup-python@v5` 及 Node `punycode` DeprecationWarning；它们不是产品测试警告或 verify 计数，未导致失败，最终 job conclusion 仍 `success`。若未来要求消除平台级提示，应升级 action 主版本并重新验收，但当前不掩盖也不将其冒充 verify warnings。
 - 与历史对照：t26 两轮 failure（69/79→70/79 npm、16/23→20/23 browser）；t29 在 `904ae3e2` 两轮 failure（79/80 npm 仅 owner 夹具失败、browser 20/23→22/23 仅 navigation 等）；t37 在最终 `0c3c8cc` **82/82 npm、23/23 browser、TUI PASS、Desktop PASS、full 13/13 PASS exit0**。演进闭环由真实服务端日志支撑，旧章节不删改。
 - **最终判定**：t37 最终 run `53028922738` / native job `164200243139` / head `0c3c8cc...` 满足全部关闭条件；以该最终 run 为现行成功证据关闭 BASE-03/BASE-04 的远端 native 全量证据缺口。t37 未创建 Release/tag、未注册自托管 runner、未改产品/测试/断言、未泄露凭据；仅更新 `docs/compat/NATIVE-CI-EVIDENCE.md` 与 `docs/compat/CI.md`。
+
+## 11. t45 Wave2/t42 最终 HEAD 重跑详情（`9d7e13e0bb1dc3e371e8f48114d0a8a090914d1d`）— 现行失败证据
+
+### 11.1 精确绑定、新 run 与 job 终态
+
+- t45 开始时本地 `HEAD=9d7e13e0bb1dc3e371e8f48114d0a8a090914d1d`，工作树干净，远端 `origin/main=83d0ec8e`。t49 本地提交（前端英中字典 + DSH 官方 locale + 真实 en/zh 证据）经 release-ops `git push origin main` fast-forward `83d0ec8..9d7e13e` exit0；推送后 `HEAD == origin/main == git ls-remote == 9d7e13e0...`。captain 来信确认最终代码 SHA=9d7e13e0，要求在该 SHA 手动派发；本 run 未使用旧 `0c3c8cc`/`53028922738`。
+- GitHub REST `POST /repos/ShawnShuoZhang/dsh-icode/actions/workflows/ci.yml/dispatches` body `{"ref":"main","inputs":{"native":"true","native_runner":"hosted"}}`，HTTP **204**；新 run `53072737720`，event `workflow_dispatch`，API `head_sha=9d7e13e0bb1dc3e371e8f48114d0a8a090914d1d` 与最终代码 HEAD相同；created 01:59:45Z，updated 02:23:16Z，status `completed`，conclusion **`failure`**。
+- Run 共 5 job，**全部 completed/failure**：
+
+| Job ID | 名称 | runner | UTC 起止 | 结论 |
+| --- | --- | --- | --- | --- |
+| `164343819964` | Native acceptance (manual, hosted windows-latest or trusted self-hosted) | `GitHub Actions 1000001022` | 01:59:48 → 02:23:15Z | completed/**failure** |
+| `164343819894` | Offline (ubuntu-latest, Node 24.22.3) | `GitHub Actions 1000001024` | 01:59:48 → 02:00:03Z | completed/**failure** |
+| `164343819960` | Offline (ubuntu-latest, Node 26.13.1) | `GitHub Actions 1000001025` | 01:59:48 → 02:00:07Z | completed/**failure** |
+| `164343819682` | Offline (windows-latest, Node 24.22.3) | `GitHub Actions 1000001021` | 01:59:48 → 02:00:20Z | completed/**failure** |
+| `164343819922` | Offline (windows-latest, Node 26.13.1) | `GitHub Actions 1000001023` | 01:59:48 → 02:00:27Z | completed/**failure** |
+
+- Native job 步骤：#1 Set up job completed/success 1s；#2 Checkout completed/success 7s；#3 Use supported Node version success 9s；#4 Use Python 3.14.9 … success 41s；#5 Install locked dependencies success 3s；#6 Prepare real native prerequisites … **completed/success 164s**；#7 Full verification … **completed/failure 1173s**；#12/#13 条件 Post Python/Node为 completed/skipped；#14 Post Checkout success 2s；#15 Complete job success。
+- 日志：下载了 native job 原文 **222,186 bytes → 规范化 2,457 行**；另外四份 offline job 原文分别 20,585 / 20,830 / 20,233 / 20,473 bytes，均经 `GET actions/jobs/{id}/logs` 完整读取并转存到系统临时目录 `C:\Users\Shawn\AppData\Local\Temp\t45-evidence\`（offline-ubuntu24-job.log、offline-ubuntu26-N24.22.3.log、offline-win24-N24.22.3.log、offline-win26-N26.13.1.log、native-job-164343819964.log）。它们未提交进仓库，GitHub run/job ID 是长期证据对象。
+- t45 本分支另收到 captain 通知：t52 修复 `3a86ec303b295c6f4a5aa0dca9078f341cd82e4a` 已推送并成为后续 HEAD。**本 run 的 checkout/run.head_sha 始终是 9d7e13e，不含 3a86ec3**；t45 不触发新 run（新 hosted 证据由后续任务绑定 3a86ec3 单独取得），也不把 t52 的本地修复当成此 run 已通过。
+
+### 11.2 Offline 四 job：同一 tests-core 回归的实测
+
+- 四 job 的步骤均仅 #6 `Offline verification (pure tests, CI self-tests, static, two package builds and artifact checks)`（运行 `node scripts/ci/verify.mjs --suite offline --require-supported-node`）失败，其余 setup/checkout/npm ci 均 success。每份日志头分别确认：ubuntu24 Node v24.22.3 linux x64；ubuntu26 Node v26.13.1 linux x64；win24 Node v24.22.3 win32 x64；win26 Node v26.13.1 win32 x64（runner Node 版本与矩阵一致，node-policy PASS）。
+- 四份日志共同的逐项：`[PASS] node-policy`；`[PASS] static-manifest`；`[PASS] static-js` 116 JS 文件（ubuntu24 2219ms）；`[PASS] static-python` 42 Python 文件（Python 3.12.16 hosted）；`[PASS] package-build` 338 ZIP entries；`[PASS] package-artifacts` 337 tgz members/2 of2 digests；`[PASS] package-reproducible` 第二次338 ZIP/337 tgz/摘要清单一致；`[FAIL] tests-core: node --test exited 1: tests 17, pass 7, fail 10, skipped 0`；`[PASS] tests-ci` 9 tests。Summary `passed 8, failed 1, warnings 0, skipped/blocked 0`、`Result: FAIL`、`##[error]Process completed with exit code 1`。
+- Verify 的 offline 聚合器对 tests-core 只打印失败标题列表，不附逐条 assertion 堆栈；因此 offline 日志可证 17 项中 7 pass/10 fail 与标题，但不能从中伪造断言原文。逐条实际 `AssertionError` 来自同一 run native job 的 `npm test` 实时输出（§11.3）。
+- tests-core 包含 CORE_TESTS 四个文件（client/tools/compat/review-fixes），合计 17 项。offline 日志列出的失败标题包括 `backend/info is the only handshake that surfaces an incompatible iCode API`、`default catalog is closed: even independent metadata from unknown/demo tools never grants exposure`、`real DSH metadata shape: independent team_task_*...`、`explicit allow/deny/disabled/unload/abort enforced...`、`allow is the only way to expose any tool incl independent metadata`、`only model-facing text is returned...`、`text+image/file requires attachments...`、`tool failures propagate readable error info...`、`registry faults and getAll conflicts degrade with visible status`、`agentless DSH each-ask...`、`safe mode keeps its explanation...`、`native workspace roots...`、`terminal dependency resolution...`。标题数多于 Node fail 计数（10）时以 Node 计数为准，不把标题数当失败数。
+
+### 11.3 Native job `verify full`：9 PASS / 4 FAIL，首个断言原文
+
+Summary 原文：`passed 9, failed 4, warnings 0, skipped/blocked 0`、`Result: FAIL`。无 verify WARN/SKIP；平台 Node20 actions deprecation warning另见 §10.6 的历史说明，不是 verify 计数。
+
+| verify 检查 | 结果 | 日志事实 |
+| --- | --- | --- |
+| node-policy / static-manifest / static-js / static-python / package-build / package-artifacts / package-reproducible | PASS（7） | Node v24.22.3；JS116；Python42/Python3.14.9；338 ZIP/337 tgz 两次一致 |
+| tests-ci | PASS | 9 tests exit0 |
+| entry-tui | **PASS** | 12537ms，`TUI reference complete` |
+| tests-core | **FAIL** | 同 §11.2：tests17 pass7 fail10 skipped0，351ms |
+| npm-test | **FAIL** | 264590ms：`npm test exited 1: tests 111, pass 61, fail 50, skipped 0`；Node `tests111/suites0/pass61/fail50/cancelled0/skipped0/todo0/duration_ms264171.6665`；日志50条 `test at` 失败块 |
+| entry-browser | **FAIL** | 836744ms，20/23 PASS；`Failed: standard, blank, layout` |
+| entry-desktop | **FAIL** | 45269ms，真实启动并执行首个场景后 exit1；见下 |
+
+**首个 npm AssertionError 原始块（按日志出现顺序第一）**：
+
+```
+test at tests\activity.test.js:119:1
+✖ live to-do list, native subagent and user interrupt of sleep (9632.9776ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /休眠已结束/. Input:
+  'Error: This sleep has ended'
+      at async TestContext.<anonymous> (file:///.../tests/activity.test.js:139:3)
+    actual: Error: This sleep has ended
+    expected: /休眠已结束/
+    operator: 'rejects'
+```
+
+第2个相邻失败 `tests\activity.test.js:177`：`AssertionError ... regular expression /主会话命令/. Input: 'Error: No main-session command can be moved to the background'`。两者错误均由 `src/worker.js` 转发真实 iCode 后端英文输出。这证明回归在于 hosted 默认英文实际输出与 committed tests 的旧中文期望冲突，而不是测试未运行或产品缺失。
+
+**npm 50 个失败按文件分布**（日志 `test at` 块计数）：`tests/activity.test.js`3、`tests/compat.test.js`1、`tests/configuration.test.js`6、`tests/i18n.test.js`1、`tests/native.test.js`5、`tests/ownership.test.js`4、`tests/refinements.test.js`5、`tests/review.test.js`1、`tests/support.test.js`4、`tests/tools.test.js`9、`tests/wave2-dsh.test.js`4、`tests/wave2-icode.test.js`3、`tests/workflow.test.js`4 = **50**。代表原文：
+
+- `tests/tools.test.js:51`（9 个 tools 失败之首个）：`The input did not match the regular expression /默认不暴露任何 DSH 工具/. Input: 'No DSH tools are exposed by default (unknown/third-party tools are not auto-authorized even if they claim independent; known shared/session-state families such as team_task_* are also hidden by default); explicitly authorize in config.tools.allow; ...'`。语义/默认关闭安全策略看起来仍存在，但输出为英文，旧测试只收中文。其余 8 个 tools 失败同文件行66/82/98/108/125/155/177/191，需逐项按英文/中英字典预期校准或产品修正，不得算通过。
+- `tests/workflow.test.js:42`：`The input did not match the regular expression /确认/. Input: 'Error: Confirm this operation first.'` at `tests/workflow.test.js:48:3`；同文件失败4项（行42 validation、62 global dir、107 preview、125 trust/replay），另5项未列失败。原 t28/t35 的 workflow-owner 路径回归两项在本次 npm 失败名单中未出现；但整个 npm 仍因其它50项失败为FAIL。
+- `tests/i18n.test.js:32`：`M3/M4: real Localizer en/zh, request locale, persisted ui.locale, settings/manuals/guides/drafts` — `AssertionError ... 'en' !== 'zh-Hans'` at `tests/i18n.test.js:53:10`，actual `'en'`，expected `'zh-Hans'`。说明后端测试对默认语言/持久 locale 的期望与实际 hosted 选择不一致，需 owner 定位是测试基线假设还是默认 locale 语义实现缺陷，不能笼统当同一原因全部通过。
+- 此外 activity 3 项中第一、二项已给原文；其余 configuration/native/ownership/refinements/review/support/wave2-dsh/wave2-icode 等失败原文均在本次 GitHub job 日志中可复核（本次仅摘首个与关键代表，不宣称逐一完成根因判定）。
+
+**浏览器三个失败原文（20/23 PASS）**：
+
+- `standard` FAIL 41s：真实页面已加载并输出 iCode 手动审批等中文/本地化标签，但 `tests/web-more.js:6 chooseMore` `locator.click: Timeout 18000ms` waiting `.di-more-list` `getByText('DSH 工具', {exact:true})` at `tests/web.js:183`。hosted Chrome 英文默认下更多菜单标签可能为英文或与旧定位器不同。
+- `blank` FAIL 38s：同 `chooseMore` 等待 `getByText('iCode 设置', {exact:true})` 超时18s at `tests/web-extended.js:33/321`、`tests/web.js:179`。
+- `layout` FAIL 23s：`AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal: + actual - expected ['dark',16,+ 'zh' - 'en']` at `tests/web-layout.js:132:10`，actual `['dark',16,'zh']`，expected `['dark',16,'en']`。
+- 其余 20 组实测 PASS：installed43s、extended41s、admin63s、media29s、activity39s、surfaces38s、navigation42s、reports52s、tools25s、support37s、editor35s、review31s、queue37s、commands43s、handoff34s、entries30s、side33s、icons30s、tabs41s，共20组；standard/blank/layout三组FAIL；最终 `Browser suites passed 20/23`。旧 t29/t37 的 timing 波动项 navigation/support/installed 本次均PASS；新失败组是默认英文 UI/标签与测试期望问题，不混同旧历史。
+
+**真实 Desktop 失败原文**：日志 `DSH Desktop 0.4.0-rc.2`、`PASS first-run profile and repeatable installation`、`Desktop test errors []`、`Window [ '', '48px', [ [ 'DIV', 48 ] ] ]` 均表明真实签名应用已启动并首场景通过；随后 `locator.click: Timeout 15000ms exceeded ... locator('#dsh-icode-view').contentFrame().locator('.di-more-list').getByText('DSH 工具', { exact: true })`，`at chooseMore (tests/web-more.js:6:50)` ← `chat (tests/desktop.js:259:3)` ← `tests/desktop.js:412:3`，exit1。即真实 Desktop 不是缺 Playwright/Electron/PTY条件，而是在 default-English UI 定位旧中文菜单项失败；不能沿用 t37 的 Desktop PASS 到本 HEAD。
+
+### 11.4 t45 实际安装日志（全部成功，排除环境缺件）
+
+`[native-hosted] runtime: node=v24.22.3 npm=11.19.1`；`base python: C:\hostedtoolcache\windows\Python\3.14.9\x64\python.exe (Python 3.14.9)`；`iCode verified: distribution=iCode-TUI version=0.43.0 python=3.14.9 interpreter=...\icode-venv\Scripts\python.exe`；`icode --version => 0.43.0`；`@deepseek-ai/dsh@0.4.0-rc.2` entry、`pnpm 11.28.5` 验证；`node-pty@1.2.0-beta.15`/`@xterm/headless@6.0.0`/`@xterm/addon-serialize@0.14.0` resolved+loaded object；`playwright-core@1.66.1 loaded=function/function`；Chrome `C:\Program Files\Google\Chrome\Application\chrome.exe fileVersion=159.0.8154.59`；官方 Desktop 安装包 `bytes=313306880`、下载 `3.1s`、SHA-512 hex `52b4da23b4df0077a72bcf1ca2f7f6228c55bc58c59e47db7a84ae1508de1a6fb4103853ef959a96660f68f0e3b7bf1a7cc332106f3ba89fcc64717ee736d154` 匹配、Authenticode `Valid`、`/S` exit0 **27.5s**、`Desktop verified exe=...\DeepSeek Harness.exe fileVersion=0.4.0-rc.2 bundledCli=...\dsh.cmd`。准备步骤 exit0 164s，真实依赖齐备；失败在 committed code 行为/测试期望。
+
+### 11.5 根因线索、范围边界与后续
+
+- **hosted-only offline 差异已定位到 committed 纯 Node locale 检测**：本机 Windows 系统 Node v24.12.0 的 `globalThis.navigator.language` 为 `zh-CN`，所以 9d7e13e 本地离线 tests-core 17/17 通过；GitHub 英文 locale runner 的 Node v24.22.3/26.13.1 内建 `navigator.language='en-US'`，而 9d7e13e 的 `src/i18n.js detect()` 在纯 Node 无 document/localStorage/window 情况下仍读取 `navigator`，选择 `en`，使 tools/compat 等纯 Node 断言期待中文/`zh-Hans` 时失败。四个 hosted 组合均表现10 fail，支持该解释；t50 后端真实 iCode 在 hosted 也输出英文，所以 native npm 的 activity/configuration/workflow/tools 等旧中文正则失败，i18n.test 甚至断言 `en !== zh-Hans`。
+- **t52 修复不在本 run**：captain 后告知 t52 `3a86ec3...`（仅 `src/i18n.js` 纯 Node 不读内置 navigator + `tests/frontend-i18n.test.js` 回归）已推送。它能解释/修复本地强制 en-US 下 offline tests-core 恢复17/17与 frontend-i18n 5/5，但本轮 run 完全绑定9d7e13e，不含3a86ec3；而且本 native 日志还暴露 npm50失败（多种旧中文正则/默认 locale i18n期望）、browser3组中文定位器/`layout` en期望、真实Desktop中文菜单定位器失败；这些是否随 t52/t后续测试校准一并消失，必须由新 run 的真实日志决定，t45 不推定全绿。
+- **BASE 状态**：t45 在 Wave2/t42/t49/t50 最终代码头 `9d7e13e` 上是明确 failure；t37的 Round5 成功只属于旧 `0c3c8cc`，不能覆盖当前最终代码。当前 BASE-03/BASE-04/BASE-09 不关闭；旧成功与旧失败都保留为历史。t45 未降低门禁、未改产品/测试/断言、未注册runner/Release/tag、未泄密；仅修改本文件与CI.md并按要求本地commit不push。
