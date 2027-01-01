@@ -5,7 +5,34 @@
   if(!api?.isIcode)return
   const {pages,e,copy,error}=api.panel
   const drafts=new Map()
-  api.panel.clearAsideDraft=id=>drafts.delete(id)
+  // The iframe's public localStorage is already prefixed by boot.js, so these
+  // unsent btw drafts persist across a real Web refresh or Desktop reload and
+  // restart without exposing an unprefixed key to the outer DSH document.
+  const STORAGE_PREFIX='btw-draft:'
+  const rawStorage=()=>{try{return window.localStorage}catch{return null}}
+  function readDraft(id){
+    if(drafts.has(id))return drafts.get(id)
+    try{
+      const raw=rawStorage()?.getItem(STORAGE_PREFIX+id)
+      const saved=raw?JSON.parse(raw):null
+      if(saved&&typeof saved.text==='string'&&saved.text){
+        const draft={text:saved.text,thread:typeof saved.thread==='string'?saved.thread:''}
+        drafts.set(id,draft)
+        return draft
+      }
+    }catch{ /* Memory drafts still work when persisted storage is unavailable. */ }
+    return undefined
+  }
+  function writeDraft(id,draft){
+    if(draft){
+      drafts.set(id,draft)
+      try{rawStorage()?.setItem(STORAGE_PREFIX+id,JSON.stringify({text:draft.text,thread:draft.thread||''}))}catch{}
+    }else{
+      drafts.delete(id)
+      try{rawStorage()?.removeItem(STORAGE_PREFIX+id)}catch{}
+    }
+  }
+  api.panel.clearAsideDraft=id=>writeDraft(id,undefined)
   const pending=r=>r.state==='running'||r.state==='queued'
   const states={running:'正在回答…',queued:'等待中',cancelled:'已取消',failed:'请求失败'}
 
@@ -48,7 +75,7 @@
     }
     function Aside({data,sessionId,update,live,report}){
       const list=useRef(null),text=useRef(null),threads=useRef(null)
-      const saved=useRef(drafts.get(sessionId))
+      const saved=useRef(readDraft(sessionId))
       const atBottom=useRef(true)
       const [ready,setReady]=useState(()=>!!saved.current?.text.trim())
       const [sending,setSending]=useState(()=>!!saved.current?.pending)
@@ -59,8 +86,8 @@
       },[data])
       const save=()=>{
         const value=text.current.value
-        if(value)drafts.set(sessionId,{text:value,thread:threads.current.value})
-        else drafts.delete(sessionId)
+        if(value)writeDraft(sessionId,{text:value,thread:threads.current.value})
+        else writeDraft(sessionId)
         setReady(!!value.trim())
       }
       const follow=(thread,quote)=>{
@@ -76,7 +103,7 @@
         try{
           await update({question:draft.text,thread:draft.thread})
           if(drafts.get(sessionId)!==draft)return false
-          drafts.delete(sessionId)
+          writeDraft(sessionId,undefined)
           return true
         }finally{delete draft.pending}
       }

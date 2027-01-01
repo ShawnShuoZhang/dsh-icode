@@ -90,9 +90,9 @@ export class Worker {
       if (!this.closed) this.logger.warn(error.message)
     }
     proc.on('error', () => fail(new Error('无法启动 iCode，请检查 DSH_ICODE_PYTHON。')))
-    proc.stdin.on('error', () => fail(new Error('iCode 通信中断')))
+    proc.stdin.on('error', () => fail(new Error('iCode 通信中断，请重新发送消息重试，或切换回 DSH 标签继续使用')))
     proc.on('exit', code => fail(new Error(code===78?'iCode 无法按要求启用文件沙箱，已拒绝启动。请检查本机 iCode 沙箱设置。':
-      'iCode 后端已退出 (' + code + ')，请检查 iCode 安装及版本。')))
+      'iCode 后端已退出 (' + code + ')，请重新发送消息重试，或切换回 DSH 标签继续使用')))
     createInterface({ input: proc.stderr }).on('line', line => {
       // Never forward model configuration or raw tool output to the browser.
       if (process.env.DSH_ICODE_DEBUG === '1') this.logger.warn('[iCode] ' + line.slice(0, 500))

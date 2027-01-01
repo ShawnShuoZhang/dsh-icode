@@ -182,6 +182,8 @@ test('W2/P2-19 IC-WORKER-CRASH-RECOVERY: killed worker fails stream promptly and
   await until(() => rt.frames.some(f => f.error), 'stream fail after worker crash', 5000)
   assert.ok(Date.now() - started < 5000, 'worker crash must fail streams promptly')
   assert.ok(/退出|通信中断|iCode/.test(rt.frames.find(f => f.error).error.message))
+  assert.match(rt.frames.find(f => f.error).error.message,/后端已退出.*重新发送消息重试.*切换回 DSH 标签继续使用/,
+    'worker crash must remain readable and tell the user how to retry or return to DSH')
   // Next call lazily spawns a clean worker; native history/drafts stay on disk.
   const list = await rt.call('session/list')
   assert.ok(Array.isArray(list.items))
