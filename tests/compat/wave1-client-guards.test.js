@@ -38,7 +38,10 @@ function loadClient({primitives = null, loader = {load(def) { this.definition = 
   }
   class CustomEvent { constructor(type, init = {}) { this.type = type; this.detail = init.detail } }
   class Event { constructor(type) { this.type = type } }
-  runInNewContext(i18nSource+'\n;\n'+source, {window, console: {warn() {}, log() {}, error() {}}, navigator: {}, CustomEvent, Event})
+  // Browser-hosted client code reads the standard `location` global while
+  // wiring the official DSH locale. Provide it in this VM exactly as a real
+  // browser does; omitting it creates a spurious locale diagnostic.
+  runInNewContext(i18nSource+'\n;\n'+source, {window, location: {protocol:'http:',hostname:'127.0.0.1',href:'http://127.0.0.1/'}, console: {warn() {}, log() {}, error() {}}, navigator: {}, CustomEvent, Event})
   const module = loader.definition.factory(name => {
     if (name === 'react') return react
     if (name === '@deepseek-ai/dsh-client-ui-primitives/client') return realPrimitives

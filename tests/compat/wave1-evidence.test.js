@@ -385,7 +385,7 @@ test('R2-05/DSH-INT-37/27: real client VM shape faults in configForms, sidebarRi
       __ModuleLoader__: {load(definition) { this.definition = definition }},
       addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
     }
-      runInNewContext(i18nSource+'\n;\n'+clientSource, {window, console: {warn() {}, log() {}, error() {}}, navigator: {}})
+      runInNewContext(i18nSource+'\n;\n'+clientSource, {window, location: {protocol:'http:',hostname:'127.0.0.1',href:'http://127.0.0.1/'}, console: {warn() {}, log() {}, error() {}}, navigator: {}})
     const module = window.__ModuleLoader__.definition.factory(name => {
       if (name === 'react') return react
       if (name === '@deepseek-ai/dsh-client-ui-primitives/client') return new Proxy({}, {get: (_, key) => key === 'then' ? undefined : () => ({})})
