@@ -1,12 +1,29 @@
 # GitHub Actions 托管原生验收证据（NATIVE-CI-EVIDENCE）
 
-初版记录日期：2027-01-01（Asia/Shanghai）；t29 阶段更新；t37 Round5 历史成功；t45（`9d7e13e`）失败；**t55（t52+t54 修复后的 `c2da919e`）最新重跑更新：2027-01-01（Asia/Shanghai，结果为 failure，但仅 npm 2 项残余）**。本文件只报告真实 `workflow_dispatch` 的 GitHub 服务端事实与日志结论，不修改产品代码、不改既有测试断言、不降低 `verify.mjs` 的门禁，也不把部分通过或 `SKIP` 写成 native full 通过。
+初版记录日期：2027-01-01（Asia/Shanghai）；t29 阶段更新；t37 Round5 历史成功；t45（`9d7e13e`）失败；**t59（t58 修复后的最终代码 `9c2d2116`）最新重跑更新：2027-01-01（Asia/Shanghai，结果仍为 failure；t55 的 i18n 失败已转绿，新残余为 npm refinements retry 计数1项 + 浏览器 missing-icode/extended 2组）**。本文件只报告真实 `workflow_dispatch` 的 GitHub 服务端事实与日志结论，不修改产品代码、不改既有测试断言、不降低 `verify.mjs` 的门禁，也不把部分通过或 `SKIP` 写成 native full 通过。
 
-## 0. 现行结论（t55：t52+t54 修复后的最终代码 `c2da919e`，hosted native 为 FAIL，仅剩 npm 2 项）
+## 0. 现行结论（t59：t58 修复后的最终代码 `9c2d2116`，hosted native 为 FAIL；t55 两项中 i18n 已修，新余 npm 1项 + browser 2组）
 
-> **口径**：§0 与 §12 是刚完成的 t55（t49/t50 + t52 + t54 GUI locale 修复，代码头 `c2da919eefb0d969e57bc9f88a65493afe27362d`）最新实测，**现行结论仍为 failure**。§0C/§11 的 t45 是较早 `9d7e13e` 的失败历史；§0A/§10 的 t37 全绿仅绑定更早 `0c3c8cc`，是历史里程碑成功，不能外推；§0B/§9 的 t29 与 §1–§8 的 t26 也都是历史。所有旧章节保留，不删除、不改写失败为通过。t53 曾绑定 `3a86ec3` 的 run `53075810175` 已由 captain 接管并 `completed/cancelled`，作废不作证据。
+> **口径**：§0 与 §13 是刚完成的 t59（最终代码 `9c2d2116f7b100f2e46e423aaa7bf0d25183ec13`，含 t58 对 t55 残余的修复）最新实测，**现行结论仍为 failure**。§0D/§12 的 t55（`c2da919e`）失败成为历史；§0C/§11 t45（`9d7e13e`）失败、§0A/§10 t37（`0c3c8cc`）成功、§0B/§9 t29 与 §1–§8 t26 均只作历史保留，不删除、不改写为通过。t53 已取消 run `53075810175` 作废。所有旧成功均不能外推到 t59 最终代码。
 
-**现行结论：在 captain 确认并已 fast-forward 推送的 `c2da919eefb0d969e57bc9f88a65493afe27362d` 上，新 hosted native run `53084461492` 结论 `failure`。但范围已大幅收敛：四个 offline job 全 success、prepare success、`verify full` passed 12 / failed 1 / warnings 0 / skipped 0，真实 TUI、浏览器 23/23、真实 Windows Desktop 全场景都 PASS；唯一失败是 `npm-test` 的 2/114 项（i18n 默认 locale 期望与 wave2_edges 恢复落盘断言）。因此 t55 仍不能关闭 BASE-03/BASE-04/BASE-09，也不作为 t51 的成功证据；需对应 owner 修这两项后重跑。**
+**现行结论：在最终代码 SHA `9c2d2116f7b100f2e46e423aaa7bf0d25183ec13` 上，新 hosted native run `53088447404` 结论仍为 `failure`，但结果再次改善：四个 offline job 全部 success（每份 passed9 failed0 warnings0 skip0）；native prepare success；`verify full` passed 11 / failed 2 / warnings 0 / skipped 0；真实 `entry-tui` 与 `entry-desktop` PASS；t55 的 i18n 默认 locale 失败已不再出现，npm 114 项中 113 pass / 1 fail；但新残余是 `tests/fixtures/wave2_edges.py:143` retry_calls 计数断言（期望2实际3）以及浏览器 `missing-icode`、`extended` 两组失败（21/23）。t59 仍不能关闭 BASE-03/BASE-04，也不是 t51 的最终绿灯证据。**
+
+- **精确绑定**：t58 修复提交 `9c2d2116f7b100f2e46e423aaa7bf0d25183ec13`（父 `06b3b71` t55失败证据文档；祖先 `e9febff` t57 docs、`c2da919e` t54、`3a86ec3` t52）。t59 开始时本地 HEAD=9c2d2116、工作树干净，远端 `origin/main=c2da919e`；release-ops fast-forward `git push origin main` 成功（`c2da919..9c2d211 main -> main`，exit0，未 force），随后 `HEAD == origin/main == git ls-remote == 9c2d2116...`。captain GO 确认远端/HEAD 精确 `9c2d2116...` 并列为新最终代码 SHA。派发后 captain 的 t60 用户文档 commit `dc649219`（父9c2d211）仅本地未推、未进入本 run；`run.head_sha=9c2d2116f7b100f2e46e423aaa7bf0d25183ec13` 与代码 SHA 逐字符相同。
+- **新 run**：<https://github.com/ShawnShuoZhang/dsh-icode/actions/runs/53088447404>，GitHub REST `workflow_dispatch`（`ref=main`, `native=true`, `native_runner=hosted`，HTTP204）；created 04:27:56Z，updated 04:49:04Z，status `completed`，conclusion **`failure`**。未复用 t55 run `53084461492`/c2da919 或任何旧 run。
+- **Offline 四 job 全部 `completed/success`**：ubuntu24 Node v24.22.3 job `164394198709` runner `GitHub Actions 1000001049`（04:28:00→04:28:20Z）；ubuntu26 Node v26.13.1 `164394198929` runner `1000001052`（04:27:59→04:28:19Z）；win24 Node v24.22.3 `164394198728` runner `1000001050`（→04:28:39Z）；win26 Node v26.13.1 `164394198854` runner `1000001051`（→04:28:29Z）。每份下载日志实测 `passed 9, failed 0, warnings 0, skipped/blocked 0`、`Result: PASS`、exit0：node-policy、static-manifest、static-js **116**、static-python **43**（新增 tests/fixtures/i18n_defaults.py）、package-build **340 ZIP**、package-artifacts **339 tgz**、package-reproducible 340/339 摘要一致、tests-core **17**、tests-ci **9**。实际计数与 captain 预期一致；四原始日志hash见 §13.3。
+- **Native job `164394198490`**：runner **`GitHub Actions 1000001048`**，04:27:59→04:49:04Z，conclusion **`failure`**；步骤#1–#5全success；#6 Prepare real native prerequisites **success 128s**；#7 Full verification **completed/failure 1060s**；post正常。`verify full` Summary **`passed 11, failed 2, warnings 0, skipped/blocked 0`、`Result: FAIL`、exit1**：PASS 11=离线9项（native内 static-python43、340ZIP/339tgz、tests-core17、tests-ci9均PASS）+ **`entry-tui` PASS11510ms** + **`entry-desktop` PASS75211ms（真实Windows Desktop全场景exit0）**；FAIL 2=`npm-test`、`entry-browser`。
+- **npm-test**：FAIL249878ms，**`tests 114, pass 113, fail 1, skipped 0`**（Node `duration_ms249557.9257`）。t55 的 `tests/i18n.test.js:32` `'en' !== 'zh-Hans'` 默认 locale 假设失败已不在失败名单；t58 的动态断言修复在 hosted 生效，112→113 pass。唯一失败为 `tests/refinements.test.js:27` W2/P2-12/13/14/19 workspace canonical identity/view.json backup recovery… → `tests/fixtures/wave2_edges.py:143 assert len(retry_calls) == 2, retry_calls` **`AssertionError: ['C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\dsh-icode-wave2-edges-mlz8unf9\\viewstore-retry\\viewstore\\dsh-icode\\view.json', <同一路径>, <同一路径>]`**（实际3次调用，expected2）。这是 t58 新增的首次 OSError retry 计数测试在 hosted 的新残余，不再是 t55 的 line98 `JSONDecodeError` 失败；需 t58/workspace owner 查重试路径调用计数/是否多写一次或mock跨平台差异。完整栈见 §13.5。
+- **entry-browser**：FAIL712262ms，**`Browser suites passed 21/23`，`Failed: missing-icode, extended`**。其余 standard/installed/admin/blank/media/activity/surfaces/navigation/reports/tools/support/editor/review/queue/commands/handoff/layout/entries/side/icons/tabs 21组PASS（含 t54 曾验证的 standard/blank/layout 与 t55全绿组）；新失败：
+  - `missing-icode` FAIL33s：页面停在 `HARNESS / Loading plugins…`，`page.goto: Timeout 18000ms exceeded. navigating to "http://127.0.0.1:64203/?token=<redacted>" waiting until "domcontentloaded"` at `tests/web.js:129:14 exercise`（node exit1）。属真实缺iCode fallback场景启动加载超时，未见行为断言；可能托管时序或新回归，需隔离复现。
+  - `extended` FAIL53s：`locator.waitFor: Timeout18000ms exceeded waiting for locator('#dsh-icode-view').contentFrame().getByText('已创建 iCode 分支', { exact:true }).first() to be visible` at `tests/web-extended.js:214:59`（node exit1）。t55 extended 曾 PASS；t59 hosted英文locale/官方绑定或时序下等待中文分支提示未出现，需实现/测试 owner 在最终9c2d2116核查（t58未改前端）。两浏览器失败均为真实日志 exit1，不记 SKIP，不计23/23。
+- **实际托管安装全成功**：Node `v24.22.3`/npm `11.19.1`、Python `3.14.9`、iCode-TUI `0.43.0`（`icode --version => 0.43.0`）、DSH CLI/Desktop `0.4.0-rc.2`、pnpm `11.28.5`、node-pty `1.2.0-beta.15`/`@xterm/headless6.0.0`/`addon-serialize0.14.0` loaded object、playwright-core `1.66.1`、Chrome `159.0.8154.59`；官方 Desktop `deepseek-harness-0.4.0-rc.2-win-x64.exe` 313306880 bytes下载3.1s、SHA-512匹配、Authenticode Valid、/S exit0 28.9s、安装 exe FileVersion0.4.0-rc.2 + bundled CLI存在。prepare exit0 128s，非环境缺件。
+- **状态**：t59 仍 failure，不能关闭 BASE-03/BASE-04，也不作为 t51 最终证据；正向是 offline 4/4、TUI/Desktop PASS、npm113/114、t55 i18n 已修。残余3块：npm1项retry_calls计数、browser missing-icode与extended。t59 仅改两 in-scope 文档本地 commit 不 push；未改产品/测试/断言/门禁/.github/README/合同矩阵路线；未注册runner/Release/tag；无泄密。日志hash/完整原文见 §13。
+
+## 0D. t55 历史失败（仅绑定 `c2da919e`，已被 §0 t59 更新记录接续为历史）
+
+> **口径**：§0D 与 §12 是 t55（t49/t50 + t52 + t54 GUI locale 修复，代码头 `c2da919eefb0d969e57bc9f88a65493afe27362d`）的历史实测，当时结论 failure；现已被 §0/§13 的 t59 记录接续，其中 i18n 失败已在 t59 转绿，仍保留原貌作历史。§0C/§11 的 t45 是较早 `9d7e13e` 的失败历史；§0A/§10 的 t37 全绿仅绑定更早 `0c3c8cc`，是历史里程碑成功，不能外推；§0B/§9 的 t29 与 §1–§8 的 t26 也都是历史。所有旧章节保留，不删除、不改写失败为通过。t53 曾绑定 `3a86ec3` 的 run `53075810175` 已取消作废。
+
+**t55 当时结论（历史）：在 captain 确认并已 fast-forward 推送的 `c2da919eefb0d969e57bc9f88a65493afe27362d` 上，当次 hosted native run `53084461492` 结论 `failure`。但范围已大幅收敛：四个 offline job 全 success、prepare success、`verify full` passed 12 / failed 1 / warnings 0 / skipped 0，真实 TUI、浏览器 23/23、真实 Windows Desktop 全场景都 PASS；唯一失败是 `npm-test` 的 2/114 项（i18n 默认 locale 期望与 wave2_edges 恢复落盘断言）。因此 t55 仍不能关闭 BASE-03/BASE-04/BASE-09，也不作为 t51 的成功证据；需对应 owner 修这两项后重跑。**
 
 - **精确绑定与推送**：t53 取消后，captain 完成 t54 修复 `c2da919eefb0d969e57bc9f88a65493afe27362d`（父 `b16ccd2` 事故披露；祖先含 t45 文档 `c0718da`、t52 `3a86ec3`）。t55 开始时本地 HEAD=c2da919e、工作树干净，远端 `origin/main=3a86ec3`；release-ops fast-forward `git push origin main` 成功（`3a86ec3..c2da919 main -> main`，exit0，未 force）把 t45 docs + t54 修复+报告推上远端，随后 `HEAD == origin/main == git ls-remote == c2da919e...`。captain 来信 GO 确认远端精确为 `c2da919e...`。派发后 captain 的 t57 用户文档只在本地 `e9febff`（父 c2da919）叠一笔未推；本 run API `run.head_sha=c2da919e...` 与代码 SHA 逐字符相同，未混入任何 docs-only 提交。
 - **新 run（不是旧/已取消 run）**：<https://github.com/ShawnShuoZhang/dsh-icode/actions/runs/53084461492>，GitHub REST `workflow_dispatch`（`ref=main`, `native=true`, `native_runner=hosted`，HTTP 204）；created 03:49:07Z，updated 04:13:19Z，status `completed`，conclusion **`failure`**；`run.head_sha=c2da919eefb0d969e57bc9f88a65493afe27362d`。未复用 `9d7e13e`/`3a86ec3`/`0c3c8cc`；push 自动 run 不算手派证据。
@@ -536,3 +553,92 @@ Fixture 行88遍历 corrupt 输入 `['{"pinned": [', "not json at all", "[1,2,3]
 - `t55` run `53084461492` / native job `164381514482` / head `c2da919e...` 结论 failure，**不关闭** BASE-03/04/09，也不作为 t51 成功证据。正向进展：offline4/4且每份9/9、TUI PASS、真实 browser23/23、真实 Desktop PASS、npm112/114；残余仅2项（i18n默认期望、wave2_edges恢复落盘断言）。需对应 owner 修复后对新的最终 SHA 重派 hosted。
 - t45 `9d7e13e` 红灯历史与 t37 `0c3c8cc` 历史成功保留在 §0C/§11、§0A/§10，未删改。t53取消历史单独保留。
 - t55 文档仅改 `docs/compat/NATIVE-CI-EVIDENCE.md` 与 `docs/compat/CI.md`，本地 commit 不 push；未改 src/backend/tests/断言/门禁/.github/README/合同矩阵路线；未创建 runner/Release/tag，未泄密。原始日志在 `%TEMP%\t55-evidence\` 可读，hash 如上。
+
+## 13. t59 t58 修复后重跑详情（`9c2d2116f7b100f2e46e423aaa7bf0d25183ec13`）— 现行失败证据（npm仅1项retry计数 + browser2组）
+
+### 13.1 精确提交链、绑定与派发
+
+- t59 开始时本地链：`c2da919e`（t54）→ `e9febff`（t57 docs）→ `06b3b71`（t55失败证据文档）→ **`9c2d2116f7b100f2e46e423aaa7bf0d25183ec13`**（t58 fix，父06b3b71，8路径 +395/-23：backend/i18n_catalog.py、backend/workspaces.py、docs/compat/WAVE2-I18N-BACKEND.md、docs/compat/WAVE2-ICODE.md、tests/fixtures/compat.py、tests/fixtures/i18n_defaults.py、tests/fixtures/wave2_edges.py、tests/i18n.test.js）。远端当时 `c2da919e`，本地 ahead3，worktree clean。
+- release-ops fast-forward `git push origin main`：`c2da919..9c2d211 main -> main` exit0（未 force）；随后 `HEAD == origin/main == git ls-remote == 9c2d2116...`。captain 来信 GO 确认新最终代码 SHA=9c2d2116。派发后 captain 本地 t60 docs `dc649219d216eafcc9d937ec3ddc6fc57780465a`（父9c2d211，仅 README/COVERAGE/ACCEPTANCE/ENTRY-AUDIT）未推、未参与本 run。release-ops 写本文时本地 HEAD=dc649219，只在其上改两 in-scope docs，remote main 保持9c2d2116。
+- GitHub REST `POST /repos/ShawnShuoZhang/dsh-icode/actions/workflows/ci.yml/dispatches` body `{"ref":"main","inputs":{"native":"true","native_runner":"hosted"}}`，HTTP **204**；新 run **`53088447404`**，event `workflow_dispatch`，API `run.head_sha=9c2d2116f7b100f2e46e423aaa7bf0d25183ec13`、`head_branch=main`；created **04:27:56Z**，updated **04:49:04Z**。未复用 t55 `53084461492`/c2da或旧 run；t53取消run作废未纳入。
+
+### 13.2 五 job 终态与步骤
+
+| Job ID | 名称 | runner | UTC 起止 | 结论 |
+| --- | --- | --- | --- | --- |
+| `164394198490` | Native acceptance (manual, hosted windows-latest or trusted self-hosted) | `GitHub Actions 1000001048` | 04:27:59 → 04:49:04Z | completed/**failure** |
+| `164394198709` | Offline (ubuntu-latest, Node 24.22.3) | `GitHub Actions 1000001049` | 04:28:00 → 04:28:20Z | completed/**success** |
+| `164394198929` | Offline (ubuntu-latest, Node 26.13.1) | `GitHub Actions 1000001052` | 04:27:59 → 04:28:19Z | completed/**success** |
+| `164394198728` | Offline (windows-latest, Node 24.22.3) | `GitHub Actions 1000001050` | 04:27:59 → 04:28:39Z | completed/**success** |
+| `164394198854` | Offline (windows-latest, Node 26.13.1) | `GitHub Actions 1000001051` | 04:27:59 → 04:28:29Z | completed/**success** |
+
+Native 步骤（Actions API）：#1 Set up job completed/success 2s；#2 Checkout without persisting credentials completed/success 8s；#3 Use supported Node version completed/success 12s；#4 Use Python 3.14.9 … completed/success 44s；#5 Install locked dependencies completed/success 4s；#6 Prepare real native prerequisites **completed/success 128s**；#7 Full verification **completed/failure 1060s**；#12/#13 条件 Post Python/Node completed/skipped 0s；#14 Post Checkout completed/success 2s；#15 Complete job completed/success 0s。Run conclusion failure（4 offline success + native failure）。
+
+### 13.3 四份 Offline 日志逐一实测（全部成功）
+
+日志来源每 job `GET https://api.github.com/repos/ShawnShuoZhang/dsh-icode/actions/jobs/{id}/logs`，保存原文到 `C:\Users\Shawn\AppData\Local\Temp\t59-evidence\`，SHA-256 为保存原文直接 Get-FileHash：
+
+| 组合（日志头实际） | job | 原始字节 | SHA-256 | 摘要 |
+| --- | ---: | ---: | --- | --- |
+| ubuntu-latest linux x64 **Node v24.22.3** | 164394198709 | 19080 | `8e22948d46f42a5dc888175fd0086c5c26d0c7b6b3a226af52de39571584db45` | passed9 failed0 warnings0 skip0 exit0 |
+| ubuntu-latest linux x64 **Node v26.13.1** | 164394198929 | 19319 | `5fa25c8636f0a34190e0e076f8d557020063534971b25bbba427ee7da57ea3f9` | 同上 |
+| windows-latest win32 x64 **Node v24.22.3** | 164394198728 | 18735 | `c6ca1ec9048dec6529f09bee6fcfce50e549323505e0802b7de008fc260f3be4` | 同上 |
+| windows-latest win32 x64 **Node v26.13.1** | 164394198854 | 18976 | `cd1b306dcdba6c726248169dcca54fee7e072208cc9036e26d08ccb1e4ae74ed` | 同上 |
+
+四份共同实际逐项：`[PASS] node-policy`（Node v24.22.3 或 v26.13.1 符合 engines）；`static-manifest`；`static-js` **116**；`static-python` **43**（ubuntu Python3.12.16 / win Python3.12.10）；`package-build` **340 ZIP entries**；`package-artifacts` **339 tgz members**/2of2 digest；`package-reproducible` 第二次340 ZIP/339 tgz/摘要清单一致；`tests-core` **17 tests passed**；`tests-ci` **9 tests passed**；Summary `passed 9, failed 0, warnings 0, skipped/blocked 0`、`Result: PASS`、exit0。t58新增 tests/fixtures/i18n_defaults.py 使 static-python 42→43、包条目339/338→340/339，与 captain 预期一致。
+
+### 13.4 Native 日志 hash、版本与逐项结果
+
+- Native 日志原文保存 `t59-evidence\native-job-164394198490.log`：**108,765 bytes**，SHA-256 **`cea8b8004c2449cf315a8315b93e175edec19dc7f0f4be83c7699de028ecfc1e`**；去时间戳前缀后分析1,137行。哈希针对保存的 API 响应原文，GitHub run/job ID 可重下载，原始日志不入库。
+- `[native-hosted]`准备日志：`runtime: node=v24.22.3 npm=11.19.1`；`base python ... Python 3.14.9`；`iCode verified iCode-TUI version=0.43.0 python=3.14.9`；`icode --version => 0.43.0`；`@deepseek-ai/dsh@0.4.0-rc.2` entry；`pnpm 11.28.5`；`node-pty 1.2.0-beta.15`/`@xterm/headless6.0.0`/`addon-serialize0.14.0` loaded object；`playwright-core loaded=function/function`；Chrome `159.0.8154.59`；Desktop `download complete bytes=313306880 elapsed=3.1s`；installer SHA-512 hex `52b4da23b4df0077a72bcf1ca2f7f6228c55bc58c59e47db7a84ae1508de1a6fb4103853ef959a96660f68f0e3b7bf1a7cc332106f3ba89fcc64717ee736d154`；Authenticode `Valid`；installer exit0 `elapsed=28.9s`；Desktop exe FileVersion `0.4.0-rc.2` + bundled CLI存在。prepare步骤 API success128s。
+- `verify full` `[PASS]/[FAIL]`：`[PASS] node-policy`；`static-manifest`；`static-js (5959ms)`116；`static-python (134ms)`43/Python3.14.9；`package-build (1701ms)`340 ZIP；`package-artifacts (73ms)`339 tgz；`package-reproducible (1744ms)`340/339一致；`tests-core (257ms)`17；`tests-ci (692ms)`9；**`[FAIL] npm-test (249878ms): npm test exited 1: tests 114, pass 113, fail 1, skipped 0`**；`[PASS] entry-tui (11510ms)` `TUI reference complete`；**`[FAIL] entry-browser (712262ms): npm run test:browser exited 1`**；`[PASS] entry-desktop (75211ms): real Windows Desktop acceptance exited 0`。Summary `passed 11, failed 2, warnings 0, skipped/blocked 0`、`Result: FAIL`、exit1。
+- npm Node 汇总：`tests114 / suites0 / pass113 / fail1 / cancelled0 / skipped0 / todo0 / duration_ms249557.9257`。t55 的 i18n 默认 locale 失败已消失（`-`不再在失败块），t58的动态断言修复在hosted生效；旧t45/t55多项未再出现。仅余下面 npm1 + browser2。
+
+### 13.5 失效三处原文与边界
+
+**npm 唯一失败 — `tests/refinements.test.js:27` → `tests/fixtures/wave2_edges.py:143`**：
+
+```
+test at tests\refinements.test.js:27:1
+✖ W2/P2-12/13/14/19 workspace canonical identity, view.json backup recovery, UTF-8 tails and bounded attachment metadata (1721.4227ms)
+  Error: Command failed: D:\a\_temp\dsh-native-hosted\icode-venv\Scripts\python.exe -I -B -X utf8 D:\a\dsh-icode\dsh-icode\tests\fixtures\wave2_edges.py C:\Users\runneradmin\AppData\Local\Temp\dsh-icode-test-hfVPim
+  Traceback ...
+    File ".../tests/fixtures/wave2_edges.py", line 310, in <module> asyncio.run(main())
+    File ".../tests/fixtures/wave2_edges.py", line 143, in main
+      assert len(retry_calls) == 2, retry_calls
+  AssertionError: ['C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\dsh-icode-wave2-edges-mlz8unf9\\viewstore-retry\\viewstore\\dsh-icode\\view.json', <同一路径>, <同一路径>]
+```
+
+这是 t58 新增的“首次 OSError native重试成功”mock计数断言：hosted实际记录 **3次**调用，期望2，失败于 line143，不再停在 t55 的 line98 `JSONDecodeError`。需 workspace/t58 owner 核查为何重试路径调用3次（是否包含一次额外状态读取/写入、或mock只适用于本地路径/平台计数差异）；不能改断言吞掉。其余113 npm测试（含t58改后的i18n动态断言、原t55 view恢复其它断言、t52/t54回归）均过。
+
+**browser `missing-icode` FAIL33s**（`Failed: missing-icode, extended`，21/23）：
+
+```
+>>> Testing missing-icode
+HARNESS
+Loading plugins…
+page.goto: Timeout 18000ms exceeded.
+  - navigating to "http://127.0.0.1:64203/?token=<redacted>", waiting until "domcontentloaded"
+    at exercise (.../tests/web.js:129:14)
+<<< missing-icode FAIL 33s
+```
+
+真实缺iCode fallback场景，页面停在 `HARNESS / Loading plugins…`，`tests/web.js:129` goto超时18s，进程exit1。没有行为断言失败原文，属启动加载时序/回归需要隔离复现；t58未改前端，t55同项PASS。不记SKIP。
+
+**browser `extended` FAIL53s**：
+
+```
+>>> Testing extended
+locator.waitFor: Timeout 18000ms exceeded.
+  - waiting for locator('#dsh-icode-view').contentFrame().getByText('已创建 iCode 分支', { exact: true }).first() to be visible
+    at extended (.../tests/web-extended.js:214:59)
+<<< extended FAIL 53s
+```
+
+t55 extended曾PASS；t59 hosted英文环境/官方locale绑定或时序下未等到该中文分支提示。t58只改backend/tests fixtures未改前端；需实现/测试owner在最终9c2d2116隔离判断真实locale文案定位器回归或hosted慢超时。其余 standard/installed/admin/blank/media/activity/surfaces/navigation/reports/tools/support/editor/review/queue/commands/handoff/layout/entries/side/icons/tabs 21组实际 PASS（测试日志输出各PASS耗时），不是旧t45 的 standard/blank/layout失败，也不是t55全绿。
+
+### 13.6 最终判定与残余
+
+- t59 run `53088447404` / native job `164394198490` / head `9c2d2116...` 结论 failure：offline4/4 success且每份9/9；prepare success128s；TUI PASS11510ms；真实Desktop PASS75211ms；npm113/114；browser21/23；verify passed11 failed2 warnings0 skip0 exit1。**不关闭 BASE-03/04，不作为 t51 终态证据。**
+- 残余3处：① npm唯一 `wave2_edges.py:143 retry_calls`实际3期望2（t58新增mock计数假设）；② browser missing-icode goto/plugin加载18s超时；③ browser extended 等中文分支提示18s超时。t55历史2项中 i18n 已转绿，view恢复原line98不再失败但t58新增retry断言失败；t61已派修复这3个测试假设/等待，须修复后新最终SHA重新hosted验证。
+- 历史保留：t55 `c2da919e`失败(112/114、20/23、passed12 failed1)在§0D/§12；t45 `9d7e13e`失败在§0C/§11；t37 `0c3c8cc`成功在§0A/§10；t29/t26均保留。本文仅改两docs本地commit不push；未改产品/测试/断言/门禁/.github/README/合同矩阵路线；未创建runner/Release/tag，无泄密。原始日志在 `%TEMP%\t59-evidence\` 可读。
