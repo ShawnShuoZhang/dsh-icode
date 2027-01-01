@@ -6,6 +6,8 @@ from pathlib import Path
 import sys
 from uuid import uuid4
 
+import i18n
+
 _PREFLIGHT_REPORT = None
 
 
@@ -29,15 +31,18 @@ def _serve_preflight_failure(report):
         except Exception:
             continue
         kind, ident = msg.get("kind"), msg.get("id")
+        msg_locale = i18n.normalize_locale(i18n.explicit_locale(msg, msg.get("args"))) or "zh-Hans"
+        localized_report = i18n.localized_report(report, msg_locale)
+        localized_message = i18n.translate(message, msg_locale)
         if kind == "call":
             if msg.get("method") == "backend/info":
                 _emit_line(out, {"kind": "reply", "id": ident, "result": {
                     "version": report.get("installedVersion", ""), "models": 0, "sandbox": None,
-                    "compatibility": report, "tools": []}})
+                    "compatibility": localized_report, "tools": []}})
             else:
-                _emit_line(out, {"kind": "reply", "id": ident, "error": message})
+                _emit_line(out, {"kind": "reply", "id": ident, "error": localized_message})
         elif kind == "open":
-            _emit_line(out, {"kind": "end", "id": ident, "error": message})
+            _emit_line(out, {"kind": "end", "id": ident, "error": localized_message})
 
 
 if __name__ == "__main__":
@@ -327,8 +332,9 @@ class Backend:
 
     async def command(self, method, args, tools):
         req = args.get("request", args)
+        i18n.ensure_locale(args=args, persisted=getattr(self, "settings", None).locale if getattr(self, "settings", None) is not None else None)
         if method != "backend/info" and not self.compat["ok"]:
-            raise compat.IncompatibleIcode(self.compat["message"])
+            raise compat.IncompatibleIcode(i18n.translate(self.compat["message"]))
         if method.startswith("workflow/"):
             return await self.flows.command(method.split("/")[1], req, tools)
         if method.startswith("config/"):
@@ -402,8 +408,9 @@ class Backend:
             if req.get("refresh") and self.compat["ok"]:
                 await self.refresh_backend()
             return {"version": icode_version, "models": len(self.models), "sandbox": guard.status_report(),
-                    "compatibility": self.compat,
-                    "warnings": [self.spaces.recovery] if self.spaces.recovery else [],
+                    "compatibility": i18n.localized_report(self.compat),
+                    "locale": i18n.current_locale(),
+                    "warnings": [i18n.translate(self.spaces.recovery)] if self.spaces.recovery else [],
                     "tools": [{"name": public_name(t["name"]), "original": t["name"],
                                "description": t["description"]} for t in tools]}
         if method == "models/catalog":
@@ -423,9 +430,9 @@ class Backend:
             async with chat.lock:
                 return await chat.switch_agent(args["agentPreset"])
         if method == "permissionPresets/catalog":
-            options = [{"value": "icode-manual", "name": "iCode 手动审批"},
-                       {"value": "icode-auto", "name": "iCode 自动审核", "description": "由 iCode 评估工具请求"},
-                       {"value": "icode-bypass", "name": "iCode 跳过审批", "description": "允许工具直接执行"}]
+            options = [{"value": "icode-manual", "name": i18n.translate("iCode 手动审批")},
+                       {"value": "icode-auto", "name": i18n.translate("iCode 自动审核"), "description": i18n.translate("由 iCode 评估工具请求")},
+                       {"value": "icode-bypass", "name": i18n.translate("iCode 跳过审批"), "description": i18n.translate("允许工具直接执行")}]
             return {"options": options, "defaultOptions": options, "defaultPreset": "icode-"+self.new_chat_mode}
         if method == "permissionPresets/set":
             # Accept both the real DSH payload (args are the request) and the
@@ -600,12 +607,13 @@ class Backend:
             "deviceHub/reportBrowserDetails": "设备在线状态", "deviceHub/reportRecognition": "设备识别",
         }
         if method in dsh_only:
-            raise ValueError(f"请在 DSH 标签使用{dsh_only[method]}（iCode 标签未提供 {method}；DSH 原标签不受影响）")
-        raise ValueError("此功能需要切换至 DSH：" + method)
+            raise ValueError(i18n.translate(f"请在 DSH 标签使用{dsh_only[method]}（iCode 标签未提供 {method}；DSH 原标签不受影响）"))
+        raise ValueError(i18n.translate("此功能需要切换至 DSH：") + method)
 
     async def dispatch(self, msg):
         uid, method, args = msg["id"], msg["method"], msg["args"]
         opening = msg["kind"] == "open"
+        i18n.set_dispatch_locale(args=args, persisted=getattr(self, "settings", None).locale if getattr(self, "settings", None) is not None else None, top=msg)
         try:
             if opening:
                 await self.open(uid, method, args)
@@ -619,7 +627,7 @@ class Backend:
         except Exception as exc:
             self.debug("Failure", method, type(exc).__name__, str(exc)[:160])
             self.streams.pop(uid, None)
-            self.send(kind="end" if opening else "reply", id=uid, error=str(exc)[:1000])
+            self.send(kind="end" if opening else "reply", id=uid, error=i18n.translate(str(exc))[:1000])
 
     async def serve(self):
         while line := await asyncio.to_thread(sys.stdin.buffer.readline):

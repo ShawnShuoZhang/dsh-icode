@@ -1,4 +1,5 @@
 """Read iCode's native session reports without exporting provider credentials."""
+import i18n
 import asyncio
 from base64 import b64encode
 from dataclasses import asdict
@@ -183,13 +184,13 @@ def buddy_reply_ui(entry, render):
 def buddy(args, quiet=False):
     from chrys.app.features.buddy.actions import current_buddy, record_pet
     from chrys.app.features.buddy.commands import handle_buddy_command, buddy_card, split_command
-    from chrys.foundation.i18n import Localizer
-    render = Localizer("zh-Hans").render
+    import i18n
+    render = i18n.render
     # The native sidebar still counts a pat when notifications are muted.
     # The slash command has a distinct refusal in that case.
     entry = record_pet() if quiet else None
     if entry:
-        msg, severity = "已记录抚摸，伙伴已静音。", "information"
+        msg, severity = i18n.translate("已记录抚摸，伙伴已静音。"), "information"
     else:
         msg, severity = handle_buddy_command(args, render=render)
         entry = current_buddy()
@@ -283,7 +284,7 @@ async def interact_buddy(app, req):
     from chrys.app.features.buddy.actions import current_buddy
     from chrys.app.features.buddy.commands import split_command
     from chrys.app.features.buddy.replies import reply_gate
-    from chrys.foundation.i18n import Localizer
+    import i18n
 
     args = req.get("args", "")
     pet = split_command(args)[0] == "pet"
@@ -316,7 +317,7 @@ async def interact_buddy(app, req):
                 if isinstance(answer, str) and answer:
                     data.update(message=answer, source="model")
                 elif answer:
-                    data["message"] = Localizer("zh-Hans").render(answer)
+                    data["message"] = i18n.native_render(answer)
             except Exception as exc:
                 # handle_buddy_command already supplied a localized fallback.
                 app.debug("Buddy local reply", type(exc).__name__)
@@ -369,7 +370,7 @@ def conversation_export(snapshot, zipped=False):
     import io
     import zipfile
     lines = ["# " + (snapshot["title"] or "iCode")]
-    roles = {"user": "用户", "assistant": "助手", "tool": "工具"}
+    roles = {key: i18n.translate(label) for key, label in {"user": "用户", "assistant": "助手", "tool": "工具"}.items()}
     for row in snapshot["messages"]:
         if row["type"] not in roles:
             continue

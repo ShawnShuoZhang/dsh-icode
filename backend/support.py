@@ -11,6 +11,7 @@ from chrys.app.tui.support.prompt_history import (
 from chrys.app.tui.util.git_branch import read_git_branch_snapshot
 from chrys.foundation.config.settings_store import load_settings
 from configuration import SECRET_TEXT
+import i18n
 
 
 def task_text(req):
@@ -36,16 +37,16 @@ def task_text(req):
     return {"text": text, "encoding": detected.encoding}
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=4)
 def guide_library(locale):
     from chrys.app.tui.screens.guides.index import load_guide_index, default_topic_id, iter_leaf_topics
     from chrys.app.tui.screens.guides.reader import read_topic_markdown, extract_h1
     from chrys.foundation.documentation import resolve_docs_root
     root = resolve_docs_root()
     if not root:
-        raise ValueError("当前 iCode 安装包没有附带帮助文档。")
+        raise ValueError(i18n.translate("当前 iCode 安装包没有附带帮助文档。"))
     index = load_guide_index(root)
-    lang = locale if locale in index.locales else index.locales[0]
+    lang = locale if locale in index.locales else ("en" if "en" in index.locales else index.locales[0])
     items = []
     for section, topic in iter_leaf_topics(index.topics):
         content = read_topic_markdown(root, index, topic, lang) or ""
@@ -56,12 +57,16 @@ def guide_library(locale):
 
 
 def guide(req):
-    library = guide_library(req.get("locale", "zh-Hans"))
+    raw = req.get("locale") if isinstance(req.get("locale"), str) else None
+    locale = i18n.normalize_locale(raw) if raw else i18n.current_locale()
+    if locale not in ("en", "zh-Hans"):
+        locale = "en"
+    library = guide_library(locale)
     if uid := req.get("id"):
         for topic in library["items"]:
             if topic["id"] == uid:
                 return topic
-        raise ValueError("帮助主题不存在。")
+        raise ValueError(i18n.translate("帮助主题不存在。"))
     query = str(req.get("query", "")).strip().casefold()
     items = [{k: v for k, v in topic.items() if k != "body"} for topic in library["items"]
              if not query or query in topic["title"].casefold() or query in topic["body"].casefold()]
@@ -112,7 +117,7 @@ def diagram(source):
     from chrys.app.tui.widgets.markdown.diagram import compile_mermaid
     from chrys.app.tui.widgets.markdown.diagram.diagnostics import render_diagnostic
     if not isinstance(source, str) or not source.strip():
-        raise ValueError("请填写 Mermaid 源码。")
+        raise ValueError(i18n.translate("请填写 Mermaid 源码。"))
     compiled = compile_mermaid(source)
     return {"kind": compiled.kind.value, "width": compiled.width, "height": compiled.height,
             "rows": "\n".join(compiled.rows),

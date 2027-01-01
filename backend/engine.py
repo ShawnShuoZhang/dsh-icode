@@ -22,6 +22,7 @@ from media import Attachments
 from activity import Activity
 from interactions import ApprovalInbox, approval_reply, question_answers, normalized_question_answers, file_preview, INVALID_ANSWERS
 from commands import RESERVED
+import i18n
 import references
 from workspaces import record_directories
 
@@ -321,7 +322,7 @@ class Chat(SessionActions, Activity, Journal):
                         await self.history(reconcile=True)
                         replaced = True
                     except (ValueError, OSError):
-                        self.log("Warning", "本轮已完成，历史刷新失败。请重新加载此会话。")
+                        self.log("Warning", i18n.translate("本轮已完成，历史刷新失败。请重新加载此会话。"))
                 self.update_read(completedTurn=self.turn, failed=reason["kind"] == "error")
                 if reason["kind"] in ("completed", "error"):
                     self.app.alert(self.host, "turn_complete" if reason["kind"] == "completed" else "turn_error",
@@ -335,7 +336,7 @@ class Chat(SessionActions, Activity, Journal):
                             self.emit("$events", {"type": "emit", "event": "icode/buddy",
                                                   "args": [await asyncio.to_thread(buddy_status, buddy)]})
                     except Exception:
-                        self.log("Warning", "iCode 伙伴进度未保存")
+                        self.log("Warning", i18n.translate("iCode 伙伴进度未保存"))
                 self.project("inbox")
                 self.notify("activity", self.id, self.updated)
                 # A DSH stop applies to the active turn. Preserve unsent work
@@ -449,9 +450,9 @@ class Chat(SessionActions, Activity, Journal):
             reason = " · ".join(filter(None, ["iCode", event.tool_name, event.workspace_cwd or self.cwd,
                                                event.intent_summary, detail]))
             if verdict := self.approvals.reviews.get(event.request_id):
-                reason = "自动审核需要确认 · " + (verdict["reason"] or verdict["failure"] or "") + "\n" + reason
+                reason = i18n.translate("自动审核需要确认 · ") + (verdict["reason"] or verdict["failure"] or "") + "\n" + reason
             elif event.judging:
-                reason = "iCode 自动审核中\n" + reason
+                reason = i18n.translate("iCode 自动审核中") + chr(10) + reason
             return {**frame, "event": "approval/request", "request": {
                 "toolName": event.tool_name, "callId": event.call_id, "reason": reason}}
         questions = [{"id": str(i), "question": q.question, "header": q.header, "multiSelect": q.multi_select,

@@ -370,21 +370,40 @@ def probe_return_shapes(importer=None):
     return checks
 
 
-def report_for(version, checks):
+def _report_message(version, checks, failed, supported, ok, lang):
+    if lang == "en":
+        if ok:
+            return f"iCode {version or 'unknown version'} compatibility checks passed ({len(checks)} checks)"
+        if not supported:
+            return (f"Current iCode version {version or 'unknown'} is unverified (supported: {', '.join(SUPPORTED_VERSIONS)}); "
+                    f"{len(failed)} of {len(checks)} checks failed. The iCode backend is disabled; the original DSH tab remains available. "
+                    "Install a supported version or update dsh-icode.")
+        names = ", ".join(c["name"] for c in failed[:6])
+        more = f" and {len(failed)} failed checks in total" if len(failed) > 6 else ""
+        return (f"The private API contract of iCode {version} is not satisfied ({names}{more}). "
+                "The iCode backend is disabled and no iCode data was modified; the original DSH tab remains available. "
+                "Update dsh-icode or restore a supported version.")
+    if ok:
+        return f"iCode {version or '未知版本'} 兼容探测通过（{len(checks)} 项）"
+    if not supported:
+        return (f"当前 iCode 版本 {version or '未知'} 未经验证（受支持版本：{', '.join(SUPPORTED_VERSIONS)}）；"
+                f"探测 {len(checks)} 项中 {len(failed)} 项不满足。已停用 iCode 后端，DSH 原标签仍可用；"
+                "请安装受支持版本或更新 dsh-icode。")
+    names = "、".join(c["name"] for c in failed[:6])
+    more = f" 等 {len(failed)} 项" if len(failed) > 6 else ""
+    return (f"当前 iCode {version} 的私有 API 契约不满足（{names}{more}）。"
+            "已停用 iCode 后端且未修改任何 iCode 数据，DSH 原标签仍可用；请更新 dsh-icode 或恢复受支持版本。")
+
+
+def report_for(version, checks, locale=None):
+    import i18n
     failed = [c for c in checks if not c.get("ok")]
     supported = version in SUPPORTED_VERSIONS
     ok = supported and not failed
-    if ok:
-        message = f"iCode {version or '未知版本'} 兼容探测通过（{len(checks)} 项）"
-    elif not supported:
-        message = (f"当前 iCode 版本 {version or '未知'} 未经验证（受支持版本：{', '.join(SUPPORTED_VERSIONS)}）；"
-                   f"探测 {len(checks)} 项中 {len(failed)} 项不满足。已停用 iCode 后端，DSH 原标签仍可用；"
-                   "请安装受支持版本或更新 dsh-icode。")
-    else:
-        names = "、".join(c["name"] for c in failed[:6])
-        more = f" 等 {len(failed)} 项" if len(failed) > 6 else ""
-        message = (f"当前 iCode {version} 的私有 API 契约不满足（{names}{more}）。"
-                   "已停用 iCode 后端且未修改任何 iCode 数据，DSH 原标签仍可用；请更新 dsh-icode 或恢复受支持版本。")
+    lang = i18n.normalize_locale(locale) if locale else i18n.current_locale()
+    if lang not in ("en", "zh-Hans"):
+        lang = "en"
+    message = _report_message(version, checks, failed, supported, ok, lang)
     return {
         "name": "icode-api",
         "ok": ok,
@@ -393,6 +412,7 @@ def report_for(version, checks):
         "supportedVersions": list(SUPPORTED_VERSIONS),
         "supported": supported,
         "message": message,
+        "messageLocale": lang,
         "summary": {"total": len(checks), "passed": len(checks) - len(failed), "failed": len(failed)},
         "checks": checks,
     }
@@ -410,6 +430,19 @@ def evaluate(version=None, importer=None, events=None):
     checks.extend(probe_events(events if events is not None else None))
     checks.extend(probe_return_shapes(load))
     return report_for(version, checks)
+
+
+def localized_report(report, locale):
+    """Rebuild only the display message for a request/worker locale."""
+    if not isinstance(report, dict):
+        return report
+    import i18n
+    lang = i18n.normalize_locale(locale)
+    if lang not in ("en", "zh-Hans"):
+        lang = "en"
+    if report.get("messageLocale") == lang:
+        return report
+    return report_for(report.get("installedVersion") or None, report.get("checks", []), locale=lang)
 
 
 def require(report):

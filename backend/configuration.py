@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from chrys.foundation.config.settings_store import Settings, load_settings, persist, specs_by_field
 from chrys.foundation.config.user_settings import user_settings_path
-from chrys.foundation.i18n import Localizer
+import i18n
 from chrys.foundation.platform.files import atomic_write_owner_only_text
 from chrys.foundation.text.yaml_io import dump_yaml
 from chrys.service.profiles.agents import serializer as agents
@@ -99,7 +99,7 @@ def fresh(req, current):
 def settings_info(cwd):
     import themes
     loaded = load_settings(workdir=Path(cwd))
-    labels = Localizer("zh-Hans")
+    labels = i18n.localizer()
     defaults = Settings()
     items = []
     for field, spec in specs_by_field(Settings).items():

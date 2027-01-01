@@ -14,6 +14,7 @@ from chrys.foundation.platform import get_platform
 from chrys.foundation.platform.command_line import split_windows_command_line
 from chrys.foundation.config.settings_store import load_settings
 from chrys.app.plugin_management import Preview, ToolContext, preview_command
+import i18n
 
 from configuration import redact, registry, KEEP
 from sessions import require_confirm
@@ -34,7 +35,7 @@ raise SystemExit(entry.main(argv))
 
 def error_text(err):
     text = str(err).strip() or type(err).__name__
-    return "iCode 拒绝操作，请在本机检查配置。" if redact(text) == KEEP else text[:850]
+    return i18n.translate("iCode 拒绝操作，请在本机检查配置。") if redact(text) == KEEP else text[:850]
 
 
 def safe(data):

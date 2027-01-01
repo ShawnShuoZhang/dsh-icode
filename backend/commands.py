@@ -8,6 +8,7 @@ from chrys.service.prompt_shortcuts.loader import load_prompt_shortcuts, prompt_
 from chrys.service.prompt_shortcuts.template import expand_template
 
 from sessions import publish, require_idle
+import i18n
 from configuration import version
 
 # Argument hints register DSH's leading-input claims.
@@ -87,19 +88,22 @@ async def shortcuts(chat):
 
 
 async def catalog(chat):
-    result = [descriptor(k, *v) for k, v in NAMES.items()]
-    result += [descriptor(k, "/" + name + " · " + NAMES[name][0], NAMES[name][1]) for k, name in ALIASES.items()]
+    result = [descriptor(k, i18n.translate(v[0]), i18n.translate(v[1]) if len(v) > 1 else "") for k, v in NAMES.items()]
+    result += [descriptor(k, "/" + name + " · " + i18n.translate(NAMES[name][0]),
+                          i18n.translate(NAMES[name][1]) if len(NAMES[name]) > 1 else "") for k, name in ALIASES.items()]
     if chat:
-        result += [descriptor(s.name, s.description or "iCode 快捷提示", "参数", True)
+        result += [descriptor(s.name, s.description or i18n.translate("iCode 快捷提示"), i18n.translate("参数"), True)
                    for s in await shortcuts(chat) if s.name not in RESERVED]
     return result
 
 
-@lru_cache(maxsize=1)
-def manuals():
-    """Read localized manual specifications without invoking any TUI callback."""
+@lru_cache(maxsize=4)
+def manuals(locale=None):
+    """Read manual specifications rendered by the real Localizer for locale."""
     from chrys.app.tui.screens.main.commands import MainSlashCommandRegistry
-    from chrys.foundation.i18n.formatting import format_message
+    lang = i18n.normalize_locale(locale) if locale else i18n.current_locale()
+    if lang not in ("en", "zh-Hans"):
+        lang = "en"
 
     class Metadata:
         def __getattr__(self, name):
@@ -109,28 +113,28 @@ def manuals():
 
     def render(block):
         if hasattr(block, "rows"):
-            return "\n".join(prefix + format_message(ref) for prefix, ref in block.rows)
+            return "\n".join(prefix + i18n.native_render(ref, lang) for prefix, ref in block.rows)
         if hasattr(block, "text"):
-            return block.text
-        return format_message(getattr(block, "message", block))
+            return i18n.translate(block.text, lang)
+        return i18n.native_render(getattr(block, "message", block), lang)
 
     actions = Metadata()
     rows = []
     for item in MainSlashCommandRegistry(actions=actions, buddy=actions).build():
         blocks = item.man_page if isinstance(item.man_page, tuple) else (item.man_page,)
-        description = (BUILTINS.get(item.name) or NAMES.get(item.name) or
-                       (getattr(item, "description", "") or "iCode 原生命令", ""))[0]
-        usage = item.synopsis or "/" + item.name
+        description = i18n.translate((BUILTINS.get(item.name) or NAMES.get(item.name) or
+                       (getattr(item, "description", "") or "iCode 原生命令", ""))[0], lang)
+        usage = i18n.translate(item.synopsis or "/" + item.name, lang)
         body = "\n".join(render(b) for b in blocks if b) + "\n" + \
-               "\n".join(k + format_message(v) for k, v in item.options_help or ())
+               "\n".join(i18n.translate(k, lang) + i18n.native_render(v, lang) for k, v in item.options_help or ())
         if not body.strip():
             # Some native 0.43 commands (workflow/help) have no man_page blocks.
             # Keep their localized metadata in a readable non-whitespace body
             # instead of returning only a bare newline.
-            lines = ["/" + item.name + " — " + description, "用法：" + usage]
+            lines = ["/" + item.name + " — " + description, i18n.translate("用法：", lang) + usage]
             if item.aliases:
-                lines.append("别名：" + "、".join("/" + alias for alias in item.aliases))
-            lines.append("iCode 未提供更详细的命令手册正文；以上说明与用法来自原生命令元数据。")
+                lines.append(i18n.translate("别名：", lang) + " / ".join(alias for alias in item.aliases))
+            lines.append(i18n.translate("iCode 未提供更详细的命令手册正文；以上说明与用法来自原生命令元数据。", lang))
             body = "\n".join(lines) + "\n"
         rows.append({"name": item.name, "description": description,
                      "aliases": item.aliases, "usage": usage, "body": body})
@@ -216,26 +220,26 @@ async def execute(app, chat, line, tools, attachments=(), approved=False):
         return {"panel": "export"}
     if name == "rename" and args:
         await action("rename", title=args)
-        return {"notice": "会话已重命名"}
+        return {"notice": i18n.translate("会话已重命名")}
     if name == "permission" and args:
         mode = {"manual": "manual", "auto": "auto", "bypass": "bypass",
                 "danger-full-access": "bypass"}.get(args.removeprefix("icode-"))
         if mode in ("auto", "bypass"):
             return {"panel": "approval", "args": mode}
         await action("approval", mode=mode)
-        return {"notice": "iCode 审批模式 · " + mode}
+        return {"notice": i18n.translate("iCode 审批模式 · ") + mode}
     if name == "reload":
         await action("reload")
-        return {"notice": "已重新加载 iCode 配置"}
+        return {"notice": i18n.translate("已重新加载 iCode 配置")}
     if name == "retry":
         await action("retry", text=args)
-        return {"notice": "正在重试"}
+        return {"notice": i18n.translate("正在重试")}
     if name in ("inject", "steer") and args:
         await chat.inject(args, name == "steer")
-        return {"notice": "已提交给当前任务"}
+        return {"notice": i18n.translate("已提交给当前任务")}
     if name == "models" and args in app.models:
         await action("selectModel", model=args, provider="icode")
-        return {"notice": "模型 · " + args}
+        return {"notice": i18n.translate("模型 · ") + args}
     if name == "agents" and args in app.agents:
         await action("agent", agent=args)
         return {"notice": "Agent · " + args}
@@ -251,13 +255,13 @@ async def command_rpc(app, method, args, tools):
     if method == "skills/list":
         return await skill_list(chat)
     if method == "icode/manual":
-        return {"commands": await asyncio.to_thread(manuals), "extra": EXTRA}
+        return {"commands": await asyncio.to_thread(manuals, i18n.current_locale()), "extra": {name: tuple(i18n.translate(part) for part in value) for name, value in EXTRA.items()}}
     if method == "commands/execute":
         try:
             ui = await execute(app, app.chat(sid), req["line"], tools,
                                req.get("submittedAttachments", req.get("attachments", ())), req.get("approved"))
             result = {"kind": "success", "ui": {**ui, "sessionId": sid}}
         except Exception as exc:
-            result = {"kind": "error", "text": str(exc)[:1000]}
+            result = {"kind": "error", "text": i18n.translate(str(exc))[:1000]}
         return {"commandId": str(uuid4()), "result": result}
     raise ValueError("未知 iCode 命令")

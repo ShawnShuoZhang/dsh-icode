@@ -12,6 +12,7 @@ from uuid import uuid4, uuid5, NAMESPACE_URL
 from chrys.foundation.models.history_markers import HistoryMarkerKind as Marker
 from chrys.foundation.models.todos import parse_todo_items, serialize_todo_items
 from chrys.service.session.runtime_metadata import SessionRuntimeMetadata
+import i18n
 
 
 def now():
@@ -325,7 +326,7 @@ class Journal:
     def finish(self, reason):
         self.settle()
         for call_id in list(self.calls):
-            self.result(call_id, "iCode 已停止此工具调用", True)
+            self.result(call_id, i18n.translate("iCode 已停止此工具调用"), True)
         self.end_step()
         seq = self.event("turn/end", {"turn": self.turn, "reason": reason})
         self.interrupted_seq = seq if reason["kind"] in ("aborted", "error") else None

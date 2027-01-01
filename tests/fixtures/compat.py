@@ -62,7 +62,7 @@ for row in report["checks"]:
 # statements / 268 names without dropping any old helper.
 literal = [row for row in report["checks"] if row["name"].startswith("import:")]
 helpers = [row for row in report["checks"] if row["name"].startswith("helper:")]
-assert len(literal) == 264, len(literal)
+assert len(literal) == 261, len(literal)
 assert len(helpers) == 4, len(helpers)
 assert compat.BASELINE_IMPORT_STATEMENTS == 186 and compat.BASELINE_IMPORT_NAMES == 268
 # No legacy import statement for the moved helpers remains as a literal.

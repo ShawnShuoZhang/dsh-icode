@@ -7,7 +7,7 @@ from chrys.app.tui.widgets.editor import MESSAGE_EDITOR_MAX_CHARACTERS, EditorMo
 from chrys.app.tui.widgets.editor.coordinates import location_to_offset, offset_to_location
 from chrys.app.tui.widgets.editor.types import EditorCommand, EditorIntent, EditorKeyStroke, EditorTextRange
 from chrys.app.tui.widgets.editor.widget import MessageEditor
-from chrys.foundation.i18n import Localizer
+import i18n
 
 
 class Draft(MessageEditor):
@@ -122,7 +122,7 @@ class DraftEditors:
     def __init__(self):
         self.buffers = {}
         self.parked = {}
-        self.render = Localizer("zh-Hans").render
+        self.render = lambda status: i18n.native_render(status)
 
     def close(self, key):
         item = self.buffers.pop(key, None)
