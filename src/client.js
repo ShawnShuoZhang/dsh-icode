@@ -442,10 +442,19 @@
     try{
       ctx.effect(()=>locale.register('dsh-icode',{zh:i18n.ZH,en:i18n.EN}),'dsh-icode: locale dictionaries')
       const officialT=locale.bind('dsh-icode')
-      let localeTimer
-      const syncLocale=snapshot=>{
-        const active=snapshot?.active||locale.getSnapshot()?.active||'en'
+      let localeTimer,initialLocaleTimer
+      const desktopApp=location.protocol==='dsh-app:'&&location.hostname==='app'
+      const bindLocale=active=>{
+        const bootstrap=!i18n.bound
         i18n.bindOfficial(officialT,active)
+        // On Web, publish the official choice as the bootstrap hint so a new
+        // iCode iframe starts from the authoritative dictionary instead of
+        // the HTML's transient early language. Electron's outer app and inner
+        // zh view can expose different official snapshots during startup, so
+        // Desktop never prewrites a transient hint; explicit selections and
+        // mismatch rebuilds write the converged locale below. This is only
+        // the plugin's own storage hint; DSH's locale service is untouched.
+        if(i18n.bound&&!desktopApp)i18n.rememberLocale(active)
         tr=isIcode?i18n.t:officialT
         api.t=i18n.t
         api.i18n=i18n
@@ -457,19 +466,44 @@
           // an en/zh reload loop. The outer DSH React shell rerenders through
           // official slots and is never reloaded or rewritten here.
           if(typeof clearTimeout==='function')clearTimeout(localeTimer)
-          if(typeof setTimeout!=='function')return
-          localeTimer=setTimeout(()=>{
-            if(i18n.bound&&i18n.active!==i18n.rendered){
-              i18n.rememberLocale(i18n.active)
-              try{window.location.reload()}catch{}
-            }
-          },1600)
+          if(i18n.bound&&i18n.active!==i18n.rendered&&typeof setTimeout==='function'){
+            // A first bind can correct an early provisional page language (for
+            // example the Desktop iframe HTML starts as en before DSH's inner
+            // zh locale service applies). Rebuild before exposing that first
+            // document to interactions. Once bound, keep the longer debounce
+            // so DSH's official en/zh propagation converges before a rebuild
+            // rather than oscillating.
+            localeTimer=setTimeout(()=>{
+              if(i18n.bound&&i18n.active!==i18n.rendered){
+                i18n.rememberLocale(i18n.active)
+                try{window.location.reload()}catch{}
+              }
+            },bootstrap?150:1600)
+          }
         }
+      }
+      const syncLocale=snapshot=>{
+        const active=snapshot?.active||locale.getSnapshot()?.active||'en'
+        if(isIcode&&!i18n.bound){
+          // DSH's inner locale service can publish a short-lived launch
+          // snapshot before the persisted official one arrives. Wait briefly
+          // for that burst to settle before the first bind instead of freezing
+          // startup warnings or an early document language through a transient
+          // official value. Until bound, tr uses the provisional document
+          // dictionary; once bound, every sync applies immediately.
+          if(typeof clearTimeout==='function')clearTimeout(initialLocaleTimer)
+          if(typeof setTimeout==='function'){
+            initialLocaleTimer=setTimeout(()=>bindLocale(locale.getSnapshot()?.active||active),300)
+            return
+          }
+        }
+        if(typeof clearTimeout==='function')clearTimeout(initialLocaleTimer)
+        bindLocale(active)
       }
       ctx.effect(()=>{
         const off=locale.subscribe(()=>syncLocale(locale.getSnapshot()))
         const eventOff=typeof ctx.on==='function'?ctx.on('locale/change',syncLocale):()=>{}
-        return ()=>{if(typeof clearTimeout==='function')clearTimeout(localeTimer);try{off?.()}catch{};try{eventOff?.()}catch{}}
+        return ()=>{if(typeof clearTimeout==='function'){clearTimeout(localeTimer);clearTimeout(initialLocaleTimer)}try{off?.()}catch{};try{eventOff?.()}catch{}}
       },'dsh-icode: follow DSH locale')
       syncLocale(locale.getSnapshot())
     }catch(error){

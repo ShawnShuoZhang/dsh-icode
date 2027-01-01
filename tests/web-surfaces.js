@@ -10,16 +10,40 @@ export async function surfaces({page,ic,fx,visible,submit,tab,root,errors,by,pan
   const get=async fn=>ic.locator('body').evaluate(fn)
   await nav('theme')
   await by(panel,'深色').click()
-  await delay(300)
+  await until(async()=>await get(()=>window.dshIcode.panel.service('theme').getTheme().preference)==='dark','surface theme dark',5000)
   assert.equal(await get(()=>window.dshIcode.panel.service('theme').getTheme().preference),'dark')
   await snap('dark')
   await by(panel,'浅色').click()
   await nav('language')
   await by(panel,'English').click()
-  await delay(300)
+  // Like the layout settings switch, the language command awaits backend
+  // settings before calling DSH's official locale service, and the iframe
+  // rebuilds after the official target stabilizes. Wait for that real state
+  // rather than assuming 300ms; the dialog closes when the rebuilt document
+  // loads, so reopen /language to exercise the switch back to Chinese.
+  const normalizedLocale=id=>String(id??'').trim().toLowerCase().startsWith('zh')?'zh':'en'
+  const waitLocaleRebuilt=async id=>{
+    const target=normalizedLocale(id)
+    await until(async()=>{
+      try{
+        const s=await get(()=>({
+          active:window.dshIcode.panel.service('locale').getSnapshot().active,
+          rendered:window.__DSH_ICODE_I18N__.rendered,
+          bound:window.__DSH_ICODE_I18N__.bound,
+          ready:!!document.querySelector('[data-composer-input]'),
+        }))
+        return s&&s.active===target&&s.rendered===target&&s.bound&&s.ready
+      }catch{return false}
+    },'surface locale '+target+' rebuilt in iframe',15000)
+  }
+  await waitLocaleRebuilt('en')
   assert.equal(await get(()=>window.dshIcode.panel.service('locale').getSnapshot().active),'en')
+  await get(()=>window.dshIcode.panel.run('/language'))
+  await view('language').waitFor()
   await by(panel,'中文').click()
-  await close()
+  await waitLocaleRebuilt('zh')
+  assert.equal(await get(()=>window.dshIcode.panel.service('locale').getSnapshot().active),'zh')
+  if(await panel.isVisible().catch(()=>false))await close()
   const text=async()=>(await ic.locator('body').innerText()).slice(-560)
   for(const [entry,key] of [['iCode 插件','plugins'],['工作流','workflow'],['iCode 设置','settings'],['日志','diagnostics'],['指南','guide']]){
     if(key in entries)await chooseMore(ic,key)
@@ -31,6 +55,11 @@ export async function surfaces({page,ic,fx,visible,submit,tab,root,errors,by,pan
   }
   const input=ic.locator('[data-composer-input]').first()
   const files=ic.locator('input[type=file]').first()
+  // The rebuilt zh document reconnects its native workspace asynchronously.
+  // Wait for the real editable composer instead of sending into an inert
+  // workspace-picker placeholder; the same submit/result assertions follow.
+  await until(async()=>input.evaluate(el=>el.isContentEditable&&el.getAttribute('data-phase')!=='inert').catch(()=>false),
+    'surface composer editable after locale rebuild',12000)
   await submit(ic,'surface')
   await visible(ic,'iCode OK')
   await snap('surface')

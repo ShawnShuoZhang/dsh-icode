@@ -80,10 +80,16 @@ try{
   // Explicitly switch Desktop UI to English through the real /language panel.
   const f=icodeFrame(desk.page)
   await f.evaluate(()=>window.dshIcode.panel.run('/language'))
-  await f.evaluate(token=>{window.__T49_DESKTOP_RELOAD_TOKEN__=token},Date.now())
   const before=await state();const en=before.locales.find(l=>l.id==='en');assert.ok(en)
+  const willReload=before.rendered!=='en'
+  if(willReload)await f.evaluate(token=>{window.__T49_DESKTOP_RELOAD_TOKEN__=token},Date.now())
   await desk.ic.getByRole('button',{name:en.label,exact:true}).first().click()
-  await delay(800);await waitReloaded()
+  await delay(800)
+  if(willReload)await waitReloaded()
+  else await until(async()=>{
+    const s=await state()
+    return s&&s.active==='en'&&s.rendered==='en'&&s.bound&&await desk.ic.locator('[data-composer-input][contenteditable=true]').first().isVisible().catch(()=>false)
+  },'Desktop iFrame en official',18000)
   const enBackend=await backendLocale();assert.equal(enBackend.uiLocale,'en');assert.equal(enBackend.infoLocale,'en')
   await until(async()=>{const t=await desk.page.evaluate(()=>document.documentElement.lang);return t==='en'},'outer Desktop DSH lang en',12000)
   await scanPage('desktop-en-shell')

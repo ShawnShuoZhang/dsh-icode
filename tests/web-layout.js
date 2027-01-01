@@ -129,15 +129,56 @@ export async function layout({page,ic,fx,submit,tab,by,panel,close,view,nav,snap
     .filter(anim=>anim instanceof CSSTransition).map(anim=>anim.finished)))
   await snap('preferences-dark')
   await dialog.getByLabel('界面语言').selectOption('en')
+  // applyLanguage persists backend settings before asking DSH to switch; the
+  // select event is not a completion signal. DSH can briefly publish an
+  // intermediate snapshot while the official locale propagates, and the
+  // iframe rebuilds once the official target is stable. Wait for both the
+  // official snapshot and the rebuilt document, then reopen the settings
+  // dialog (the isolated iframe reload replaces its DOM) and assert the same
+  // persisted/active expectations in the newly built language.
+  const normalizedLocale=id=>String(id??'').trim().toLowerCase().startsWith('zh')?'zh':'en'
+  const waitLocaleRebuilt=async id=>{
+    const target=normalizedLocale(id)
+    await until(async()=>{
+      try{
+        const s=await get(()=>({
+          active:window.dshIcode.panel.service('locale').getSnapshot().active,
+          rendered:window.__DSH_ICODE_I18N__.rendered,
+          bound:window.__DSH_ICODE_I18N__.bound,
+          ready:!!document.querySelector('[data-composer-input]'),
+        }))
+        return s&&s.active===target&&s.rendered===target&&s.bound&&s.ready
+      }catch{return false}
+    },'interface locale '+target+' rebuilt in iframe',15000)
+  }
+  const ensureSettings=async id=>{
+    if(!await dialog.isVisible().catch(()=>false)){
+      if(normalizedLocale(id)==='en'){
+        // The real rebuilt English document localizes the More menu; open its
+        // Settings item through the same rendered portal instead of the
+        // Chinese-only test helper labels.
+        await ic.locator('.di-more').click()
+        const list=ic.locator('.di-more-list')
+        await list.getByText('iCode Settings',{exact:true}).click()
+        await list.waitFor({state:'hidden'})
+      }else await nav('settings')
+      await dialog.waitFor()
+    }
+  }
+  await waitLocaleRebuilt('en')
   assert.deepEqual(await webState(),['dark',16,'en'])
-  await by(dialog,'通知').click()
-  await by(dialog,'通用设置').click()
-  assert.equal(await dialog.getByLabel('对话字号').inputValue(),'16')
-  assert.equal(await dialog.getByLabel('界面语言').inputValue(),'en')
-  assert.equal(await by(dialog,'深色').getAttribute('aria-pressed'),'true')
-  await dialog.getByLabel('界面语言').selectOption(language)
+  await ensureSettings('en')
+  await dialog.locator('[data-tab="notifications"]').click()
+  await dialog.locator('[data-tab="general"]').click()
+  assert.equal(await dialog.getByLabel('Conversation font size').inputValue(),'16')
+  assert.equal(await dialog.getByLabel('Interface language').inputValue(),'en')
+  assert.equal(await by(dialog,'Dark').getAttribute('aria-pressed'),'true')
+  await dialog.getByLabel('Interface language').selectOption(language)
+  await waitLocaleRebuilt(language)
+  await ensureSettings(language)
   await dialog.getByLabel('对话字号').selectOption(String(px))
   await by(dialog,({light:'浅色',dark:'深色',system:'跟随系统'})[appearance]).click()
+  await until(async()=>{const s=await webState();return s&&s[2]===language},'interface locale restored '+language,5000)
   assert.deepEqual(await webState(),[appearance,px,language])
   assert.equal(await by(dialog,'保存修改').isDisabled(),true)
   const fields=[]

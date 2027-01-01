@@ -355,3 +355,89 @@ test('t52 browser provisional locale: only browser-shaped globals read document.
   assert.equal(typeof globalThis.document,'undefined')
   assert.equal(i18n.active,'zh','pure Node process with imported runtime must keep zh baseline regardless of navigator')
 })
+
+test('t54 iCode iframe official binding: bound DSH translator always wins over provisional rendered locale (zh and en)',()=>{
+  const source=readFileSync(join(root,'src','i18n.js'),'utf8')
+  const runIframe=(documentLang,navigatorLanguage=documentLang)=>{
+    const values={}
+    const storage={getItem:key=>Object.hasOwn(values,key)?values[key]:null,setItem:(key,value)=>{values[key]=String(value)}}
+    const context={
+      frameElement:{id:'dsh-icode-view'},
+      window:{},
+      document:{documentElement:{lang:documentLang}},
+      navigator:{language:navigatorLanguage,languages:[navigatorLanguage]},
+      localStorage:storage,sessionStorage:storage,
+    }
+    vm.runInNewContext(source,context,{filename:join(root,'src','i18n.js')})
+    return context.__DSH_ICODE_I18N__
+  }
+
+  // Reproduction shape of t49/t54: the isolated iframe was provisionally
+  // built with English (en-US document/navigator), then DSH's official locale
+  // service binds the authoritative Chinese active locale. Live t() calls
+  // must immediately return official Chinese, including punctuation used by
+  // model options, even while rendered remains the document's English build.
+  const englishProvisional=runIframe('en-US')
+  assert.equal(englishProvisional.active,'en')
+  assert.equal(englishProvisional.rendered,'en')
+  assert.equal(englishProvisional.bound,false)
+  assert.equal(englishProvisional.t('k0116'),'iCode Settings')
+  assert.equal(englishProvisional.t('k0089'),'(')
+  let officialLocale='zh'
+  const officialT=(key,params)=>englishProvisional.translate(officialLocale,key,params)
+  englishProvisional.bindOfficial(officialT,'zh')
+  assert.equal(englishProvisional.bound,true)
+  assert.equal(englishProvisional.active,'zh')
+  assert.equal(englishProvisional.native,'zh-Hans')
+  assert.equal(englishProvisional.rendered,'en','rendered still records the provisional dictionary used to build module tables')
+  assert.equal(englishProvisional.t('k0116'),'iCode 设置','official zh must override provisional rendered en in iframe, not return "iCode Settings"')
+  assert.equal(englishProvisional.t('k0089'),'（','official zh punctuation must override provisional rendered en ASCII parenthesis')
+  assert.equal(englishProvisional.t('k0283'),'）')
+  assert.equal(englishProvisional.t('k1279'),'DSH 工具服务不可用：')
+  assert.equal(englishProvisional.rendered,'en','calling t() must not mutate rendered')
+  // The official locale can subsequently become English and the very same
+  // document must immediately follow it, without depending on rendered.
+  officialLocale='en'
+  englishProvisional.bindOfficial(officialT,'en')
+  assert.equal(englishProvisional.active,'en');assert.equal(englishProvisional.native,'en')
+  assert.equal(englishProvisional.t('k0116'),'iCode Settings')
+  assert.equal(englishProvisional.t('k0089'),'(')
+
+  // Inverse reproduction: iframe built with provisional Chinese (zh-CN),
+  // then DSH official locale is English. t() must use official English and
+  // never keep Chinese from rendered. Non-Chinese official locales also
+  // follow the official translator and map active/native to the English
+  // fallback without overriding what the official service returns.
+  const chineseProvisional=runIframe('zh-CN')
+  assert.equal(chineseProvisional.active,'zh');assert.equal(chineseProvisional.rendered,'zh')
+  assert.equal(chineseProvisional.t('k0116'),'iCode 设置')
+  assert.equal(chineseProvisional.t('k0089'),'（')
+  let zhOfficialLocale='en'
+  const zhOfficialT=(key,params)=>chineseProvisional.translate(zhOfficialLocale,key,params)
+  chineseProvisional.bindOfficial(zhOfficialT,'en')
+  assert.equal(chineseProvisional.bound,true);assert.equal(chineseProvisional.active,'en');assert.equal(chineseProvisional.native,'en')
+  assert.equal(chineseProvisional.rendered,'zh')
+  assert.equal(chineseProvisional.t('k0116'),'iCode Settings','official en must override provisional rendered zh in iframe, not return "iCode 设置"')
+  assert.equal(chineseProvisional.t('k0089'),'(')
+  assert.equal(chineseProvisional.t('k1279'),'DSH tool service unavailable: ')
+  zhOfficialLocale='zh'
+  chineseProvisional.bindOfficial(zhOfficialT,'zh')
+  assert.equal(chineseProvisional.active,'zh');assert.equal(chineseProvisional.t('k0116'),'iCode 设置')
+  // ja/es/etc. normalize to English fallback while the bound official
+  // translator remains the single source for returned strings.
+  zhOfficialLocale='en'
+  chineseProvisional.bindOfficial(zhOfficialT,'ja')
+  assert.equal(chineseProvisional.active,'en');assert.equal(chineseProvisional.native,'en')
+  assert.equal(chineseProvisional.t('k0116'),'iCode Settings')
+
+  // If the official translator itself throws, t() falls back to translate()
+  // with the official active locale (not provisional rendered). With active
+  // zh and rendered en this must still produce Chinese.
+  const fallback=runIframe('en-US')
+  fallback.bindOfficial(()=>{throw new Error('official translator unavailable')},'zh')
+  assert.equal(fallback.bound,true);assert.equal(fallback.active,'zh');assert.equal(fallback.rendered,'en')
+  assert.equal(fallback.t('k0116'),'iCode 设置')
+  assert.equal(fallback.t('k0089'),'（')
+  fallback.bindOfficial(()=>{throw new Error('official translator unavailable')},'en')
+  assert.equal(fallback.t('k0116'),'iCode Settings')
+})

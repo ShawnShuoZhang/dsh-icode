@@ -3529,8 +3529,6 @@
   }
   active=detect()
   rendered=active
-  let isIcodeDoc=false
-  try{isIcodeDoc=root.frameElement?.id==='dsh-icode-view'}catch{}
   function interpolate(template,params){
     if(!params)return template
     return template.replace(/\{(\w+)\}/g,(match,name)=>name in params?String(params[name]):match)
@@ -3542,15 +3540,12 @@
   }
   function t(key,params){
     if(bound){
-      // In the isolated iCode document, module-level tables were built for
-      // `rendered`. While the official locale is still a provisional browser
-      // guess (Host-stored preference not adopted yet), keep runtime warnings
-      // in that same language so they do not freeze mixed-language notices.
-      // Outer DSH always follows the official bound translator directly.
-      try{
-        if(isIcodeDoc&&active!==rendered)return translate(rendered,key,params)
-        return bound(key,params)
-      }catch{}
+      // Once DSH's official locale service is bound it is authoritative for
+      // every live string, including in the isolated iCode document.
+      // `rendered` only records the provisional dictionary the document was
+      // built with and decides whether its module-level tables need a rebuild;
+      // it must never override the official active locale at runtime.
+      try{return bound(key,params)}catch{}
     }
     return translate(active,key,params)
   }
