@@ -117,8 +117,6 @@ async def main():
         # 2b. Recovery writes are never silently swallowed: transient native
         # OSError retries, persistent owner-only failure falls back to an atomic
         # same-directory replace, and total/backup failure stays visibly NOT reset.
-        real_native = workspaces.atomic_write_owner_only_text
-
         def recovery_case(name):
             case_root = root / name / "viewstore"
             case_dir = case_root / "dsh-icode"
@@ -136,7 +134,12 @@ async def main():
             retry_calls.append(str(path))
             if len(retry_calls) == 1:
                 raise PermissionError(5, "simulated transient sharing conflict")
-            return real_native(path, payload)
+            # Model a successful retry deterministically. Whether the *host's*
+            # native owner-only writer accepts this TEMP path is irrelevant to
+            # the retry contract (hosted Windows can use an 8.3 short path);
+            # persistent native failure + the real atomic fallback is covered
+            # separately below.
+            Path(path).write_text(payload, encoding="utf-8")
 
         with patch.object(workspaces, "atomic_write_owner_only_text", side_effect=flaky_native):
             retry_ws = make_ws(retry_root)

@@ -211,7 +211,11 @@ export async function extended({page,ic,fx,visible,submit,tab,root,errors}){
   await submit(ic,'remember-me')
   await visible(ic,'RECALLED-917')
   await submit(ic,'/fork')
-  await ic.getByText('已创建 iCode 分支',{exact:true}).first().waitFor()
+  // On a loaded hosted runner the native fork response may arrive later than
+  // ordinary interactions. Wait for the exact same Chinese creation message
+  // with an explicit 60s budget; timeout still fails the suite if it never
+  // appears (no assertion removed, no language switch, no default change).
+  await ic.getByText('已创建 iCode 分支',{exact:true}).first().waitFor({state:'visible',timeout:60000})
   await by(view('forked'),'留在原会话').click()
   console.log('Browser: iCode commands, side question, rollback, continued chat, fork')
   addFlow(fx)

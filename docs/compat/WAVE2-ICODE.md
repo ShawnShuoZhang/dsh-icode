@@ -111,3 +111,14 @@ t55 hosted run `53084461492`（head `c2da919`，Windows runner 英文系统、el
 ### 6.5 t58 改动范围
 
 修改：`backend/workspaces.py`、`backend/i18n_catalog.py`、`tests/i18n.test.js`、`tests/fixtures/wave2_edges.py`、`tests/fixtures/compat.py`、`docs/compat/WAVE2-I18N-BACKEND.md`、`docs/compat/WAVE2-ICODE.md`；新增：`tests/fixtures/i18n_defaults.py`。未改 src/scripts/合同/矩阵/README/其他 owner 文档；未新增 npm/pip 依赖；未 push。
+
+## 7. t61 更新（2027-01-01）：t59 hosted 唯一 npm 失败的 retry mock 宿主假设修复
+
+- **t59 真实证据（run `53088447404`, head `9c2d211`）**：offline4/4 success（passed9、static-js116、static-python43、340 ZIP/339 tgz reproducible）、prepare success、TUI PASS、Desktop PASS、tests-core/tests-ci PASS；t58 的 i18n 默认 locale 测试与 wave2_edges 磁盘恢复 line98 已 hosted 通过，offline 四 job 全绿。npm-test **113/114**，唯一失败 `tests/refinements.test.js:27` → `wave2_edges.py:143`：`assert len(retry_calls) == 2` 实际 **3**。入口-browser 的扩展慢载另见 WAVE2-I18N-FRONTEND §9；不属本 §7。
+- **根因（测试假设，不是产品重试/回退缺陷）**：t58 新增“首次 `PermissionError`、第二次成功”的 `flaky_native` 第二次仍调用宿主真实 `atomic_write_owner_only_text`。hosted Windows 的 8.3 短路径/ACL 下真实 native writer 持久失败（与 t58 根因相同），故第二次（及第三次）继续 OSError，产品按设计三次 native attempts 后走同目录原子替换回退并成功恢复磁盘；这是产品正常路径。原 mock 把“第二次宿主 native 必成功”写死为测试假设，导致 hosted 调用计数为 3 而非本地 2。
+- **t61 修复（仅 `tests/fixtures/wave2_edges.py`）**：移除测试内 `real_native` 绑定；`flaky_native` 第一次仍抛 `PermissionError(5,"simulated transient sharing conflict")`，第二次用 `Path(path).write_text(payload, encoding="utf-8")` **确定性模拟成功写入**并返回，不依赖宿主 native writer 在短路径/ACL 环境下是否成功。其余断言全部原样保留：native 调用恰 2 次、第二次成功即停止、recovery 含 `无法读取/已重置/原生会话历史与配置未改动` 且 **无** `原子替换回退` 字样、磁盘 `json.loads(view.json)=={}`、备份字节等于原 corrupt、无 `.lock`。下方“持续 native 失败→恰3次→真实回退落盘”“native+replace 两阶段失败可见且不误报重置”“备份失败原文件不动”“Windows 真实短路径回退成功”测试一行未改；产品 `backend/workspaces.py` 的重试次数3/回退逻辑/锁一行未改（不在 t61 scope）。
+- **验证**：
+  - `python -I -B -X utf8 tests/fixtures/wave2_edges.py`（干净 iCode 0.43 venv）→ `wave2 edges identity/view/utf8/reserved/bounds checks passed`，exit 0；retry 路径断言 2 次且未走 fallback，其余 mock/真实短路径/typed/原 line98 断言全部通过。
+  - 受支持 Node v24.22.3 `node --test --test-reporter=spec tests/i18n.test.js tests/refinements.test.js` → **tests 16 / pass 16 / fail 0，exit 0**。
+  - `node scripts/ci/verify.mjs --suite offline --require-supported-node` → **exit 0，Node v24.22.3，summary passed 9 / failed 0 / warnings 0 / skipped/blocked 0**；static-js116、static-python43、340 ZIP/339 tgz 两次摘要一致、tests-core17、tests-ci9（当前工作树另含 release-ops t59 文档改动，不属于 t61 staged/commit）。
+- **残余**：本项修的是测试宿主假设，hosted 新全量结果由 t62（在 t59 文档 + t61 后）独立确认；本地无 hosted 8.3 短 TEMP，但 mock 成功与宿主路径完全解耦，持续失败/回退/短路径仍由独立测试覆盖。未改 backend/src/scripts/其它文档，未新增依赖，不 push。

@@ -94,3 +94,16 @@ DSH `0.4.0-rc.2` `@deepseek-ai/dsh-client-locale` 的已确认公开 API（安�
 2. Desktop outer 与 inner 启动阶段可短暂持不同 official snapshot；Desktop 不自动预写 hint，Web 才自动写；新 iframe 在 official 未稳定前使用 provisional/hint 字典，稳定后以 official 为唯一翻译源。这是有界启动协调，不更改 DSH 服务。
 3. 热切换前旧文档已经存在的历史诊断/警告字符串不会原地重写；新文档按收敛语言重新生成。报告不以“删除/放宽诊断”方式通过，实际 `/diagnostics` 在 en 重建后已无中文。
 4. 其余 M1–M5 边界与 §7 相同（英文 DETAIL 浓缩版、Config native inspect 首次请求默认、后端 M3 属 t50）；未改合同/矩阵/路线/README/CI/其它 owner 报告/后端。t43/t14 独立复核前不自行把矩阵改为 verified。
+
+## 9. t61 更新（2027-01-01）：hosted 慢载下两项 Browser 等待显式预算
+
+- **t59 证据（run `53088447404`, head `9c2d211`）**：entry-browser **21/23**，失败仅 `missing-icode`（33s）与 `extended`（53s）；standard/blank/layout/surfaces 等其余均 PASS，t55 同两项曾 PASS，t58/t61 未改 `src/` 产品代码。两失败均为测试等待假设，不是英文前端字典/产品逻辑回归：
+  1. `missing-icode`：页面停在 harness “HARNESS / Loading plugins…”；`tests/web.js` 的 `page.setDefaultTimeout(18000)` 也作用于 `page.goto(url,{waitUntil:'domcontentloaded'})`，hosted 冷载插件超过 18s 导致导航超时。t55 同场景 12s 通过，非缺件证据（缺件分支仍照旧断言错误/DSH 可用）。
+  2. `extended`：`tests/web-extended.js` `/fork` 后等待 `ic.getByText('已创建 iCode 分支',{exact:true}).first().waitFor()` 触发默认 18s；前序 `/rollback`、remember-me/RECALLED-917、真实中文 UI 等均通过，t55 extended PASS；仅 fork 响应在 hosted 慢载下晚于 18s。本地不能复现永久挂起，无产品根因证据；不放宽到“任意分支成功/英文文案”。
+- **t61 修复（仅 tests，不改 src/backend/scripts/默认全局 timeout）**：
+  - `tests/web.js`：`page.goto(url,{waitUntil:'domcontentloaded',timeout:60000})`，**只给导航显式 60s 冷载预算**；`page.setDefaultTimeout(18000)` 原样保留，后续 `visible(page,'DSH test')`、默认 tab aria、DSH-side submit、`DSH OK`、错误断言等全部原样；超时仍抛异常，不吞错、不改可见语义。
+  - `tests/web-extended.js`：fork 后改为 `await ic.getByText('已创建 iCode 分支',{exact:true}).first().waitFor({state:'visible',timeout:60000})`，**仍要求同一精确中文创建消息**，不删断言、不切语言、不放宽 expected、不改其它默认 timeout；若 60s 内仍未出现仍抛 TimeoutError。
+- **本地真机验证（受支持 Node v24.22.3 + 真实 bundled DSH Web 0.4.0-rc.2 + 外部 Playwright-core/真实 Chrome + 干净 iCode 0.43，隔离 fixture）**：
+  - `node tests/run-web.js missing-icode extended` → **exit 0，Browser suites passed 2/2**；`missing-icode PASS 9s`（DSH test 可见/原缺失 iCode 诊断/DSH 可继续等原断言过）；`extended PASS 32s`（含 `/fork` 精确中文消息及后续 branch/workflow/model/agent/MCP/hooks 等原断言，日志 `Browser: iCode commands, side question, rollback, continued chat, fork` 等）。
+  - 相关 `node --test tests/i18n.test.js tests/refinements.test.js` 16/16 pass exit0；`verify --suite offline --require-supported-node` exit0 passed9/failed0/warnings0（当前工作树另含 release-ops t59 文档，未纳入 t61 commit）。
+- **残余/边界**：本地两项分别 9s/32s，均在旧 18s 等待内或仅 fork 前序总时长较长，故本地全绿不能直接证明 hosted >18s 场景；显式 60s 只作用于该次导航与该次 fork 精确消息等待，不改变其它断言或默认 18s，仍是失败即报错。若 t62 hosted 在 60s 后仍超时，需按真实日志进一步查 DSH 插件冷载/fork 响应产品根因，不能继续盲目加时。未改 src/任何前端产品、未改静态字典、未新增依赖、不 push；hosted 最终结果由 t62 独立确认。

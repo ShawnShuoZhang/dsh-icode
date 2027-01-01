@@ -126,7 +126,10 @@ async function exercise() {
       }
     }
   })
-  await page.goto(url, {waitUntil:'domcontentloaded'})
+  // Navigation itself may need to wait for a slow hosted plugin load before
+  // DOMContentLoaded. Give only goto an explicit cold-load budget; keep the
+  // 18s default for every subsequent interaction/visibility assertion.
+  await page.goto(url, {waitUntil:'domcontentloaded', timeout:60000})
   await visible(page,'DSH test')
   assert.equal(await tab(page,'dsh').getAttribute('aria-pressed'),'true')
   await submit(page,'DSH-side-only')
