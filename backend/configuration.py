@@ -46,6 +46,10 @@ PRIVATE = re.compile(r"(^|[_.-])(token$|key$|api[_-]?key|authorization|password|
                      r"access[_-]?key|headers?|http_headers|extra_headers|env|credentials?|auth)([_.-]|$)", re.IGNORECASE)
 SECRET_TEXT = re.compile(r"(?i)(?:api[_-]?key|access[_-]?token|bearer|password|authorization|secret)"
                          r"[\"']?\s*[:= ]\s*[^\s]+|(?:sk-|ghp_)[\w-]{8,}")
+SENSITIVE_URI = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://(?:[^\s\"'<>/?#]*@|[^\s\"'<>]*\?)")
+_AMBIGUOUS = object()
+_IDENTITY_SCALAR_KEYS = ("url", "base_url", "command", "provider", "transport", "cwd", "shell", "path")
+_IDENTITY_SEQ_KEYS = ("args", "argv")
 
 
 def sensitive(key, value):
@@ -59,7 +63,33 @@ def sensitive(key, value):
         return False
     if SECRET_TEXT.search(value):
         return True
-    return "://" in value and ("?" in value or "@" in value)
+    return bool(SENSITIVE_URI.search(value))
+
+
+def _contains_keep(value):
+    if value == KEEP:
+        return True
+    if isinstance(value, dict):
+        return any(_contains_keep(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_contains_keep(v) for v in value)
+    return False
+
+
+def _identity_field_changed(old_val, new_val, *, is_seq: bool = False) -> bool:
+    if new_val == KEEP:
+        return False
+    if is_seq:
+        old_seq = [] if old_val is None else (list(old_val) if isinstance(old_val, tuple) else old_val)
+        new_seq = [] if new_val is None else (list(new_val) if isinstance(new_val, tuple) else new_val)
+        if isinstance(old_seq, list) and isinstance(new_seq, list):
+            if len(old_seq) != len(new_seq):
+                return True
+            return any(n != KEEP and o != n for o, n in zip(old_seq, new_seq))
+        return old_seq != new_seq
+    old_norm = "" if old_val is None else old_val
+    new_norm = "" if new_val is None else new_val
+    return old_norm != new_norm
 
 
 def redact(data, key=""):
@@ -91,18 +121,48 @@ def restore(data, original):
         return original
     if isinstance(data, dict):
         old = original if isinstance(original, dict) else {}
-        if KEEP in json.dumps(data, ensure_ascii=False):
-            for key in ("url", "base_url", "command", "provider", "transport"):
-                old_val = old.get(key)
-                new_val = data.get(key)
-                if new_val != old_val and new_val != KEEP and (old_val is not None or new_val is not None):
-                    raise ValueError("更改服务地址、提供商或命令时，请重新输入对应的私密字段。")
+        if _contains_keep(data):
+            for key in _IDENTITY_SCALAR_KEYS:
+                if _identity_field_changed(old.get(key), data.get(key)):
+                    raise ValueError("更改服务地址、提供商、命令、参数或工作目录时，请重新输入对应的私密字段。")
+            for key in _IDENTITY_SEQ_KEYS:
+                if _identity_field_changed(old.get(key), data.get(key), is_seq=True):
+                    raise ValueError("更改服务地址、提供商、命令、参数或工作目录时，请重新输入对应的私密字段。")
         return {k: restore(v, old.get(k)) for k, v in data.items()}
     if isinstance(data, list):
         old = original if isinstance(original, (tuple, list)) else []
-        names = {v["name"]: v for v in old if isinstance(v, dict) and "name" in v}
-        return [restore(v, names.get(v["name"]) if names and isinstance(v, dict) and "name" in v
-                        else old[i] if i < len(old) else None) for i, v in enumerate(data)]
+        by_id = {}
+        by_name = {}
+        old_has_identity = False
+        for item in old:
+            if isinstance(item, dict):
+                if "id" in item or "name" in item:
+                    old_has_identity = True
+                item_id = item.get("id")
+                if isinstance(item_id, (str, int)) and not isinstance(item_id, bool) and item_id != "":
+                    by_id[item_id] = _AMBIGUOUS if item_id in by_id else item
+                item_name = item.get("name")
+                if isinstance(item_name, str) and item_name != "":
+                    by_name[item_name] = _AMBIGUOUS if item_name in by_name else item
+
+        def _match_old(index, item):
+            if isinstance(item, dict):
+                if "id" in item or "name" in item:
+                    item_id = item.get("id")
+                    if isinstance(item_id, (str, int)) and not isinstance(item_id, bool) and item_id != "":
+                        found = by_id.get(item_id)
+                        return None if found is _AMBIGUOUS else found
+                    if "id" not in item or not by_id:
+                        item_name = item.get("name")
+                        if isinstance(item_name, str) and item_name != "":
+                            found = by_name.get(item_name)
+                            return None if found is _AMBIGUOUS else found
+                    return None
+                if old_has_identity:
+                    return None
+            return old[index] if index < len(old) else None
+
+        return [restore(v, _match_old(i, v)) for i, v in enumerate(data)]
     return data
 
 
@@ -148,12 +208,54 @@ def settings_info(cwd):
 def write_settings(req):
     require_confirm(req)
     fresh(req, revision(user_settings_path()))
-    updates = {k: v for k, v in req.get("updates", {}).items() if v != KEEP}
-    removed = req.get("remove", [])
-    valid = {x.key for x in specs_by_field(Settings).values() if x.persist}
-    if not valid.issuperset({*updates, *removed}) or set(removed) & set(updates):
+    raw_updates = req.get("updates")
+    if raw_updates is None:
+        raw_updates = {}
+    elif not isinstance(raw_updates, dict):
+        raise ValueError("设置更新参数必须是对象。")
+    raw_removed = req.get("remove")
+    if raw_removed is None:
+        removed = []
+    elif not isinstance(raw_removed, (list, tuple)) or any(not isinstance(k, str) for k in raw_removed):
+        raise ValueError("移除设置项参数必须是字符串列表。")
+    else:
+        removed = list(raw_removed)
+    raw_cleanup = req.get("cleanup")
+    if raw_cleanup is None:
+        raw_cleanup = []
+    elif not isinstance(raw_cleanup, (list, tuple)):
+        raise ValueError("清理确认参数格式无效。")
+
+    by_key = {spec.key: field for field, spec in specs_by_field(Settings).items() if spec.persist}
+    valid = set(by_key)
+    updates = {}
+    loaded_settings = None
+    for k, v in raw_updates.items():
+        if not isinstance(k, str) or k not in valid:
+            raise ValueError("有无效或重复的设置项。")
+        if v == KEEP:
+            continue
+        if _contains_keep(v):
+            if loaded_settings is None:
+                loaded_settings = load_settings().settings
+            v = restore(v, getattr(loaded_settings, by_key[k], None))
+        updates[k] = v
+    if not valid.issuperset(removed) or set(removed) & set(updates):
         raise ValueError("有无效或重复的设置项。")
-    confirmation = tuple((int(days), str(folder)) for days, folder in req.get("cleanup", []))
+
+    cleanup_items = []
+    for entry in raw_cleanup:
+        if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+            raise ValueError("清理确认参数格式无效。")
+        days, folder = entry
+        if isinstance(days, bool):
+            raise ValueError("清理确认参数格式无效。")
+        try:
+            cleanup_items.append((int(days), str(folder)))
+        except (TypeError, ValueError):
+            raise ValueError("清理确认参数格式无效。") from None
+    confirmation = tuple(cleanup_items)
+
     result = persist(updates, remove=removed, confirmed_idle_cleanup=confirmation or None,
                      review_unavailable_cleanup=True)
     if result.cleanup_confirmation:
@@ -558,16 +660,30 @@ class Configuration:
                   if s.key in changed and s.apply.name == "LIVE"}
         if not fields:
             return
-        hosts = [(c.host, c.cwd) for c in self.app.chats.values() if c.host]
-        hosts.extend((f.host, f.cwd) for f in self.app.flows.live.values() if f.active and f.host)
+        targets = [("chat", c, c.cwd) for c in list(self.app.chats.values()) if getattr(c, "host", None)]
+        live_flows = getattr(getattr(self.app, "flows", None), "live", None) or {}
+        targets.extend(("flow", f, f.cwd) for f in list(live_flows.values())
+                       if getattr(f, "active", False) and getattr(f, "host", None))
         loaded = {}
-        for host, cwd in hosts:
+        for kind, owner, cwd in targets:
+            host = getattr(owner, "host", None)
+            if not host or (kind == "flow" and not getattr(owner, "active", False)):
+                continue
             if cwd not in loaded:
                 effective = await asyncio.to_thread(load_settings, workdir=Path(cwd))
                 loaded[cwd] = {field: getattr(effective.settings, field) for field in fields.values()}
-            handle = host.engine.settings_handle
-            handle.override(**loaded[cwd])
-            handle.confirm_written({k: loaded[cwd][v] for k,v in fields.items()})
+            host = getattr(owner, "host", None)
+            if not host or (kind == "flow" and not getattr(owner, "active", False)):
+                continue
+            engine = getattr(host, "engine", None)
+            handle = getattr(engine, "settings_handle", None) if engine is not None else None
+            if handle is None:
+                continue
+            try:
+                handle.override(**loaded[cwd])
+                handle.confirm_written({k: loaded[cwd][v] for k, v in fields.items()})
+            except (AttributeError, RuntimeError):
+                continue
 
     async def command(self, action, req):
         if _UNLOCKED_CONFIG_ACTIONS.has(action):
@@ -659,6 +775,44 @@ async def _cfg_mcp_import(cfg, req):
     return await asyncio.to_thread(mcp_import, req, chat, True)
 
 
+def _flow_uses_profile(flow, *, is_agent: bool, key: str) -> bool:
+    if not getattr(flow, "active", False):
+        return False
+    host = getattr(flow, "host", None)
+    engine = getattr(host, "engine", None) if host is not None else None
+    manifest = getattr(flow, "manifest", None)
+    if is_agent:
+        if getattr(flow, "preset", None) == key or getattr(flow, "agent", None) == key:
+            return True
+        if host is not None and getattr(host, "_profile_selector", None) == key:
+            return True
+        agent_profile = getattr(engine, "agent_profile", None) if engine is not None else None
+        if agent_profile is not None and key in (getattr(agent_profile, "name", None), getattr(agent_profile, "id", None)):
+            return True
+        if isinstance(manifest, dict):
+            if key in (manifest.get("agent"), manifest.get("profile")):
+                return True
+            for node in manifest.get("nodes") or ():
+                if isinstance(node, dict) and key in (node.get("agent"), node.get("agent_id"), node.get("profile")):
+                    return True
+        return False
+    if getattr(flow, "model", None) == key:
+        return True
+    active_model = getattr(engine, "active_model_profile", None) if engine is not None else None
+    if active_model is not None and getattr(active_model, "id", None) == key:
+        return True
+    wf_model = getattr(getattr(host, "_workflow_selection", None), "model", None) if host is not None else None
+    if wf_model is not None and getattr(wf_model, "profile_id", None) == key:
+        return True
+    if isinstance(manifest, dict):
+        if key in (manifest.get("model"), manifest.get("model_profile_id")):
+            return True
+        for node in manifest.get("nodes") or ():
+            if isinstance(node, dict) and key in (node.get("model"), node.get("model_profile_id")):
+                return True
+    return False
+
+
 @_LOCKED_WRITE_CONFIG_ACTIONS.handle("removeProfile")
 async def _cfg_remove_profile(cfg, req):
     app = cfg.app
@@ -671,4 +825,7 @@ async def _cfg_remove_profile(cfg, req):
         if any((c.host or c.running) and key == (c.preset if is_agent else c.model)
                for c in app.chats.values()):
             raise ValueError("请先切换正在使用此配置的会话。")
+        live_flows = getattr(getattr(app, "flows", None), "live", None) or {}
+        if any(_flow_uses_profile(f, is_agent=is_agent, key=key) for f in live_flows.values()):
+            raise ValueError("请先等待正在使用此配置的工作流运行结束。")
     return await asyncio.to_thread(manage, req)

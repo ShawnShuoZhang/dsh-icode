@@ -955,4 +955,489 @@ test('Audit #20: scripts/start.js preserves $&, $1, $$ replacement metacharacter
   assert.equal(buggy.includes(JSON.stringify(entryUrl)), false, 'Sanity check: string template expands $&/$1/$$')
 })
 
+test('Audit #21: resolve_dsh_proxy_profile enforces loopback http(s) URLs (P0 SSRF) and register_synthetic_profile caps at MAX_SYNTHETIC_PROFILES=64 preserving active chat models (P0 memory leak)', async () => {
+  const out = await runPython(`
+import json, types
+import backend.engine as engine
+
+app = types.SimpleNamespace(
+    models={"real-model": types.SimpleNamespace(id="real-model")},
+    model_registry=types.SimpleNamespace(_profiles={"real-model": types.SimpleNamespace(id="real-model")}, revision=0),
+    chats={},
+)
+
+# 1. SSRF: non-loopback hosts, non-http(s) schemes, and userinfo tricks are ALWAYS rejected
+bad_urls = [
+    "http://169.254.169.254/latest/meta-data/",
+    "https://evil.example.com/v1",
+    "http://0.0.0.0:8080/v1",
+    "http://127.0.0.1.evil.com/v1",
+    "file://127.0.0.1/etc/passwd",
+    "ftp://localhost/v1",
+    "gopher://127.0.0.1:6379/",
+    "http://127.0.0.1@evil.com/v1",
+    "http://evil@127.0.0.1:8080/v1",
+    "127.0.0.1:8080/v1",
+]
+for url in bad_urls:
+    try:
+        engine.resolve_dsh_proxy_profile(app, {
+            "baseUrl": url,
+            "apiKey": "k",
+            "routeModel": "r",
+        })
+        raise AssertionError(f"Expected loopback SSRF rejection for {url!r}")
+    except ValueError as exc:
+        assert "loopback" in str(exc).lower(), f"Unexpected error for {url!r}: {exc}"
+
+# Valid loopback http(s) URLs succeed
+for url in ("http://127.0.0.1:18080/v1", "https://localhost:8443/v1", "http://[::1]:18081/v1"):
+    pid = engine.resolve_dsh_proxy_profile(app, {
+        "baseUrl": url,
+        "apiKey": "k",
+        "routeModel": "r-" + url,
+    })
+    assert engine.is_synthetic_model_id(pid)
+    assert app.models[pid].bypass_proxy is True
+
+# 2. Memory leak cap: MAX_SYNTHETIC_PROFILES == 64 in both app.models and model_registry._profiles
+assert engine.MAX_SYNTHETIC_PROFILES == 64
+app2 = types.SimpleNamespace(
+    models={"real-1": types.SimpleNamespace(id="real-1")},
+    model_registry=types.SimpleNamespace(_profiles={"real-1": types.SimpleNamespace(id="real-1")}, revision=0),
+    chats={},
+)
+created = []
+for i in range(engine.MAX_SYNTHETIC_PROFILES):
+    pid = f"__dsh__:p{i:03d}"
+    prof = types.SimpleNamespace(id=pid)
+    engine.register_synthetic_profile(app2, prof)
+    created.append(pid)
+
+# Protect oldest two via chat.model and live chat.host.engine.active_model_profile.id
+protected_model = created[0]
+protected_active = created[1]
+app2.chats["c1"] = types.SimpleNamespace(model=protected_model, host=None)
+app2.chats["c2"] = types.SimpleNamespace(
+    model="real-1",
+    host=types.SimpleNamespace(engine=types.SimpleNamespace(active_model_profile=types.SimpleNamespace(id=protected_active))),
+)
+
+# Register 10 more synthetic profiles -> total synthetic stays 64, protected IDs survive, oldest unreferenced evicted
+for i in range(10):
+    engine.register_synthetic_profile(app2, types.SimpleNamespace(id=f"__effort__:real-1:e{i}"))
+
+syn_models = [k for k in app2.models if engine.is_synthetic_model_id(k)]
+syn_reg = [k for k in app2.model_registry._profiles if engine.is_synthetic_model_id(k)]
+assert len(syn_models) == 64, len(syn_models)
+assert len(syn_reg) == 64, len(syn_reg)
+assert "real-1" in app2.models and "real-1" in app2.model_registry._profiles
+assert protected_model in app2.models and protected_model in app2.model_registry._profiles
+assert protected_active in app2.models and protected_active in app2.model_registry._profiles
+# Oldest unreferenced entries (created[2..11]) must be evicted
+for evicted_id in created[2:12]:
+    assert evicted_id not in app2.models, evicted_id
+    assert evicted_id not in app2.model_registry._profiles, evicted_id
+
+print(json.dumps({"ok": True}))
+`)
+  assert.equal(JSON.parse(out).ok, true)
+})
+
+test('Audit #22: backend/configuration.py restore() args/cwd & id/name matching, sensitive() URI token regex, write_settings() None/nested-KEEP, apply_live() mid-call close, and removeProfile active workflow guard', async () => {
+  await withTempDir('dsh-audit-22-', async dir => {
+    const env = {
+      HOME: dir,
+      USERPROFILE: dir,
+      XDG_CONFIG_HOME: join(dir, '.config'),
+      XDG_DATA_HOME: join(dir, '.local', 'share'),
+      XDG_STATE_HOME: join(dir, '.local', 'state'),
+      XDG_CACHE_HOME: join(dir, '.cache'),
+    }
+    const out = await runPython(`
+import asyncio, json, pathlib, types
+from chrys.orchestration.startup import bootstrap_runtime
+import backend.configuration as cfg
+
+root = pathlib.Path(${JSON.stringify(dir)}).resolve()
+workdir = root / "work"
+workdir.mkdir(parents=True, exist_ok=True)
+bootstrap_runtime(setup_telemetry=False)
+
+# ---- (a) restore(): modifying stdio args or cwd cannot exfiltrate KEEP env secrets ----
+orig_mcp = {
+    "name": "srv",
+    "transport": "stdio",
+    "command": "node",
+    "args": ["-v"],
+    "cwd": "/safe/dir",
+    "env": {"SECRET": "top-secret"},
+}
+# Unchanged args & cwd restores KEEP
+ok_mcp = cfg.restore({**orig_mcp, "env": cfg.KEEP}, orig_mcp)
+assert ok_mcp["env"] == {"SECRET": "top-secret"}
+
+# Omitted default args/cwd in orig matches [] / "" from UI
+orig_defaults = {"name": "srv", "transport": "stdio", "command": "node", "env": {"SECRET": "s0"}}
+ok_defaults = cfg.restore(
+    {"name": "srv", "transport": "stdio", "command": "node", "args": [], "cwd": "", "env": cfg.KEEP},
+    orig_defaults,
+)
+assert ok_defaults["env"] == {"SECRET": "s0"}
+
+# Changing args or cwd while retaining KEEP must raise
+for mutated, orig in (
+    ({**orig_mcp, "args": ["-e", "console.log(process.env.SECRET)"], "env": cfg.KEEP}, orig_mcp),
+    ({**orig_mcp, "cwd": "/evil/dir", "env": cfg.KEEP}, orig_mcp),
+    ({**orig_defaults, "args": ["-e", "evil"], "env": cfg.KEEP}, orig_defaults),
+    ({**orig_defaults, "cwd": "/evil", "env": cfg.KEEP}, orig_defaults),
+):
+    try:
+        cfg.restore(mutated, orig)
+        raise AssertionError(f"Expected restore() to reject mutated stdio config: {mutated}")
+    except ValueError:
+        pass
+# Changing args & cwd WITHOUT KEEP (fresh env) is allowed
+fresh_mcp = cfg.restore({**orig_mcp, "args": ["-e", "ok"], "cwd": "/other", "env": {"SECRET": "new-val"}}, orig_mcp)
+assert fresh_mcp["args"] == ["-e", "ok"] and fresh_mcp["cwd"] == "/other" and fresh_mcp["env"] == {"SECRET": "new-val"}
+
+# ---- (b) restore(): list-of-dicts matches by id first then name; never positional fallback ----
+orig_hooks = [
+    {"id": "h1", "run": {"type": "command", "argv": ["node", "-v"], "env": {"K": "secret-1"}}},
+    {"id": "h2", "run": {"type": "command", "argv": ["echo", "ok"], "env": {"K": "secret-2"}}},
+]
+# Reordering hooks restores each hook's own secret without cross-contamination
+reordered = cfg.restore([
+    {"id": "h2", "run": {"type": "command", "argv": ["echo", "ok"], "env": cfg.KEEP}},
+    {"id": "h1", "run": {"type": "command", "argv": ["node", "-v"], "env": cfg.KEEP}},
+], orig_hooks)
+assert reordered[0]["run"]["env"] == {"K": "secret-2"}
+assert reordered[1]["run"]["env"] == {"K": "secret-1"}
+
+# Deleting h1 and inserting brand-new h3 at index 0 must NOT inherit h1's secret
+try:
+    cfg.restore([
+        {"id": "h3", "run": {"type": "command", "argv": ["node", "-v"], "env": cfg.KEEP}},
+    ], orig_hooks)
+    raise AssertionError("New hook id must not inherit old[0] secret")
+except ValueError:
+    pass
+
+# Stripping id/name to try to force positional fallback must also fail
+try:
+    cfg.restore([
+        {"run": {"type": "command", "argv": ["node", "-v"], "env": cfg.KEEP}},
+    ], orig_hooks)
+    raise AssertionError("Anonymous dict must not inherit old[0] when old items carry id/name")
+except ValueError:
+    pass
+
+# New MCP server name at index 0 must NOT inherit old[0] secret
+try:
+    cfg.restore([{"name": "new-srv", "transport": "stdio", "command": "node", "env": cfg.KEEP}], [orig_defaults])
+    raise AssertionError("New server name must not inherit old[0] secret")
+except ValueError:
+    pass
+
+# ---- (c) sensitive(): multiline SKILL.md / innocent URLs vs real URI credentials ----
+skill_md = "Read docs at https://docs.example.com/guide\\nNeed help? Ask @team or visit https://medium.com/@author/post"
+assert cfg.sensitive("content", skill_md) is False, "Innocent multiline URL + ? / @ must not false-positive"
+assert cfg.sensitive("content", "https://user:pass@api.example.com/v1") is True
+assert cfg.sensitive("content", "https://api.example.com/v1?sig=abc123") is True
+assert cfg.sensitive("content", "postgres://admin@db.internal/app") is True
+
+# ---- (d) write_settings(): None values, wrong types, and nested KEEP ----
+info = cfg.settings_info(str(workdir))
+rev = info["revision"]
+res_none = cfg.write_settings({"updates": None, "remove": None, "cleanup": None, "revision": rev, "confirm": True})
+assert res_none == {"written": [], "removed": []}, res_none
+
+for bad_req in (
+    {"updates": "not-a-dict", "revision": rev, "confirm": True},
+    {"remove": 123, "revision": rev, "confirm": True},
+    {"remove": [123], "revision": rev, "confirm": True},
+    {"cleanup": "bad", "revision": rev, "confirm": True},
+    {"cleanup": [[True, "/tmp"]], "revision": rev, "confirm": True},
+    {"updates": {"sandbox.token": {"nested": cfg.KEEP}}, "revision": rev, "confirm": True},
+    {"updates": {"sandbox.token": [cfg.KEEP]}, "revision": rev, "confirm": True},
+):
+    try:
+        cfg.write_settings(bad_req)
+        raise AssertionError(f"write_settings should reject {bad_req}")
+    except ValueError:
+        pass
+
+# ---- (e) apply_live(): guards against host closing mid-call ----
+async def test_async():
+    overrides = []
+    class FakeHandle:
+        def __init__(self, tag):
+            self.tag = tag
+        def override(self, **kw):
+            overrides.append((self.tag, kw))
+        def confirm_written(self, kw):
+            pass
+
+    c_closing = types.SimpleNamespace(
+        cwd=str(workdir),
+        host=types.SimpleNamespace(engine=types.SimpleNamespace(settings_handle=FakeHandle("closing"))),
+    )
+    c_alive = types.SimpleNamespace(
+        cwd=str(workdir),
+        host=types.SimpleNamespace(engine=types.SimpleNamespace(settings_handle=FakeHandle("alive"))),
+    )
+    orig_load = cfg.load_settings
+    def closing_load(*a, **kw):
+        # Simulate chat host closing while load_settings runs in worker thread
+        c_closing.host = None
+        return orig_load(*a, **kw)
+
+    cfg.load_settings = closing_load
+    try:
+        app_live = types.SimpleNamespace(
+            chats={"c1": c_closing, "c2": c_alive},
+            flows=types.SimpleNamespace(live={}),
+        )
+        conf = cfg.Configuration(app_live)
+        await conf.apply_live({"notifications.enabled"})
+    finally:
+        cfg.load_settings = orig_load
+    assert [tag for tag, _ in overrides] == ["alive"], overrides
+
+    # ---- (f) removeProfile blocks when active app.flows.live uses the model or agent ----
+    active_flow = types.SimpleNamespace(
+        active=True,
+        host=types.SimpleNamespace(
+            _profile_selector="CustomAgent",
+            engine=types.SimpleNamespace(
+                active_model_profile=types.SimpleNamespace(id="custom-model"),
+                agent_profile=types.SimpleNamespace(name="CustomAgent", id="ag-1"),
+            ),
+        ),
+        manifest={"nodes": [{"agent": "NodeAgent", "model_profile_id": "node-model"}]},
+    )
+    app_rm = types.SimpleNamespace(
+        default_agent="Code",
+        default_model="default-m",
+        chats={},
+        flows=types.SimpleNamespace(live={"f1": active_flow}),
+    )
+    conf_rm = cfg.Configuration(app_rm)
+    for kind, key in (
+        ("model", "custom-model"),
+        ("model", "node-model"),
+        ("agent", "CustomAgent"),
+        ("agent", "NodeAgent"),
+    ):
+        try:
+            await cfg._cfg_remove_profile(conf_rm, {"type": kind, "key": key, "confirm": True})
+            raise AssertionError(f"Expected active workflow to block removing {kind}:{key}")
+        except ValueError as exc:
+            assert "工作流" in str(exc), str(exc)
+
+asyncio.run(test_async())
+print(json.dumps({"ok": True}))
+`, env)
+    assert.equal(JSON.parse(out).ok, true)
+  })
+})
+
+test('Audit #23: unified helpers.validate_session_id (200-char limit & Windows reserved names), Chat._start() alias rollback, and Chat.shutdown() unsubscribe + timeout guard', async () => {
+  await withTempDir('dsh-audit-23-', async dir => {
+    const out = await runPython(`
+import asyncio, json, pathlib, types
+import backend.engine as engine
+import backend.helpers as helpers
+import backend.media as media
+import backend.native_bridge as nb
+from chrys.foundation.events.bus import EventBus
+from chrys.foundation.events import types as ev
+
+async def main():
+    root = pathlib.Path(${JSON.stringify(dir)})
+
+    # ---- (a) Unified validate_session_id across helpers, media.Attachments, and native_bridge ----
+    assert helpers.validate_session_id("a" * 200) == "a" * 200
+    bad_ids = [
+        "",
+        " ",
+        " leading",
+        "trailing ",
+        "a" * 201,
+        ".",
+        "..",
+        "a..b",
+        "a/b",
+        "a\\\\b",
+        "a\\x00b",
+        "bad!char",
+        "CON",
+        "con",
+        "PRN",
+        "aux.json",
+        "Nul.txt",
+        "COM1",
+        "com9.session",
+        "LPT1",
+        "lpt9.log",
+        None,
+        42,
+    ]
+    for bad in bad_ids:
+        for label, fn in (
+            ("helpers.validate_session_id", lambda b=bad: helpers.validate_session_id(b)),
+            ("media.Attachments", lambda b=bad: media.Attachments(root, b)),
+            ("native_bridge._validate_session_id", lambda b=bad: nb._validate_session_id(b)),
+        ):
+            try:
+                fn()
+                raise AssertionError(f"{label} accepted invalid sessionId: {bad!r}")
+            except ValueError:
+                pass
+    # Non-reserved similar stems are accepted
+    for ok_id in ("console", "com10", "my.con", "valid_sid-01.ok"):
+        assert helpers.validate_session_id(ok_id) == ok_id
+        assert nb._validate_session_id(ok_id) == ok_id
+
+    # ---- (b) Chat._start(): alias is written only after switch_host_model succeeds, and rolled back + saved on failure ----
+    save_calls = []
+    class FakeSpaces:
+        def __init__(self):
+            self.path = root / "view.json"
+            self.mapping = {"s-start": "w1"}
+            self.native = {}
+            self.snapshot = {}
+            self.aliases = {}
+            self.fail_first_save = False
+        def save(self):
+            save_calls.append(dict(self.aliases))
+            if self.fail_first_save:
+                self.fail_first_save = False
+                raise OSError("disk full")
+
+    class FakeHost:
+        def __init__(self, active_id="other-model"):
+            self.session_id = "nat-new"
+            self.event_bus = EventBus()
+            self.shutdown_called = False
+            self.engine = types.SimpleNamespace(
+                approval_mode=types.SimpleNamespace(value="manual"),
+                active_model_profile=types.SimpleNamespace(id=active_id),
+                workspace=None,
+                pin_model_profile=lambda: None,
+                reserve_slash_names=lambda _r: None,
+            )
+        async def start(self):
+            pass
+        async def shutdown(self):
+            self.shutdown_called = True
+
+    def make_chat(spaces):
+        app = types.SimpleNamespace(
+            spaces=spaces,
+            agents={"Code": types.SimpleNamespace(name="Code")},
+            models={"m1": types.SimpleNamespace(id="m1")},
+            default_model="m1",
+            model_registry=None,
+            store=None,
+            publish=lambda *a, **k: None,
+            settings=types.SimpleNamespace(workspace_mru_max_entries=10),
+        )
+        return engine.Chat(app, "s-start", str(root), "m1", "Code")
+
+    orig_load_settings = engine.load_settings
+    orig_loaded_with = engine.loaded_with_active_model_profile
+    orig_chat_host = engine.chat_host
+    orig_record_dirs = engine.record_directories
+    try:
+        engine.load_settings = lambda **kw: object()
+        engine.loaded_with_active_model_profile = lambda s, m, src: s
+        engine.record_directories = lambda *a, **k: None
+
+        # Case 1: switch_host_model fails -> aliases never mutated and spaces.save() never called
+        spaces1 = FakeSpaces()
+        save_calls.clear()
+        host1 = FakeHost(active_id="wrong-model")
+        engine.chat_host = lambda **kw: host1
+        c1 = make_chat(spaces1)
+        async def fail_switch(h, mid):
+            raise ValueError("model switch refused")
+        c1.switch_host_model = fail_switch
+        try:
+            await c1._start()
+            raise AssertionError("Expected _start to fail on switch_host_model")
+        except ValueError as exc:
+            assert "model switch refused" in str(exc)
+        assert spaces1.aliases == {}, spaces1.aliases
+        assert save_calls == [], save_calls
+        assert c1.native_id is None and c1.host is None and host1.shutdown_called is True
+
+        # Case 2: spaces.save() fails after alias_added=True -> rollback pops alias AND saves again
+        spaces2 = FakeSpaces()
+        spaces2.fail_first_save = True
+        save_calls.clear()
+        host2 = FakeHost(active_id="m1")
+        engine.chat_host = lambda **kw: host2
+        c2 = make_chat(spaces2)
+        try:
+            await c2._start()
+            raise AssertionError("Expected _start to propagate OSError")
+        except OSError:
+            pass
+        assert spaces2.aliases == {}, spaces2.aliases
+        assert len(save_calls) == 2 and save_calls[0] == {"nat-new": "s-start"} and save_calls[1] == {}, save_calls
+        assert c2.native_id is None and c2.host is None and host2.shutdown_called is True
+    finally:
+        engine.load_settings = orig_load_settings
+        engine.loaded_with_active_model_profile = orig_loaded_with
+        engine.chat_host = orig_chat_host
+        engine.record_directories = orig_record_dirs
+
+    # ---- (c) Chat.shutdown(): calls unsubscribe() BEFORE host.shutdown() and bounds task wait with timeout ----
+    spaces3 = FakeSpaces()
+    c3 = make_chat(spaces3)
+    order = []
+    bus = EventBus()
+    async def host_shutdown():
+        # By the time host.shutdown() runs, observe handlers must already be unsubscribed
+        assert c3.observe not in bus._handlers.get(ev.SessionSaved, [])
+        order.append("host.shutdown")
+    host3 = types.SimpleNamespace(
+        event_bus=bus,
+        cancel_current_turn=lambda: asyncio.sleep(0),
+        shutdown=host_shutdown,
+    )
+    await c3.subscribe(host3)
+    assert c3.observe in bus._handlers[ev.SessionSaved]
+    c3.host = host3
+    orig_unsub = c3.unsubscribe
+    async def traced_unsub(h=None):
+        order.append("unsubscribe")
+        await orig_unsub(h)
+    c3.unsubscribe = traced_unsub
+
+    # Create a hanging task and shorten wait_for timeout so test runs fast
+    async def hang_forever():
+        await asyncio.sleep(60)
+    hanging_task = asyncio.create_task(hang_forever())
+    c3.task = hanging_task
+    orig_wait_for = engine.asyncio.wait_for
+    engine.asyncio.wait_for = lambda aw, timeout=None: orig_wait_for(aw, timeout=0.05)
+    try:
+        await c3.shutdown()
+    finally:
+        engine.asyncio.wait_for = orig_wait_for
+
+    assert hanging_task.done() and hanging_task.cancelled(), "Hanging task must be cancelled on shutdown timeout"
+    assert order == ["unsubscribe", "host.shutdown"], order
+    assert c3.host is None
+
+    print(json.dumps({"ok": True}))
+
+asyncio.run(main())
+`)
+    assert.equal(JSON.parse(out).ok, true)
+  })
+})
+
 })

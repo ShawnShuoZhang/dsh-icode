@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from chrys.foundation.text.images import inspect_image_dimensions, wire_image_media_type
 from chrys.foundation.text.mentions import format_file_mention
+from helpers import validate_session_id
 
 MAX_BYTES = 16 * 1024 * 1024
 MAX_B64_CHARS = 4 * ((MAX_BYTES + 2) // 3) + 64
@@ -54,27 +55,9 @@ def _write_atomic(path: Path, raw: bytes, digest: str) -> None:
                 pass
 
 
-_SAFE_SID_RE = re.compile(r"^[A-Za-z0-9._-]{1,256}$")
-
-
-def _validate_sid(sid) -> str:
-    if (
-        not isinstance(sid, str)
-        or not sid
-        or sid in (".", "..")
-        or ".." in sid
-        or "/" in sid
-        or "\\" in sid
-        or "\x00" in sid
-        or not _SAFE_SID_RE.fullmatch(sid)
-    ):
-        raise ValueError("Invalid sessionId")
-    return sid
-
-
 class Attachments:
     def __init__(self, root, sid):
-        safe_sid = _validate_sid(sid)
+        safe_sid = validate_session_id(sid)
         uploads_root = (Path(root) / "uploads").resolve()
         candidate = (uploads_root / safe_sid).resolve()
         if not candidate.is_relative_to(uploads_root) or candidate == uploads_root:

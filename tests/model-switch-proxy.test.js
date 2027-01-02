@@ -1,5 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { request as httpRequest } from 'node:http'
+import { apply as applyPlugin } from '../src/index.js'
 import { DshLlmProxy, isProxySignal } from '../src/dsh-llm-proxy.js'
 import { IcodeTurnBridge } from '../src/icode-turn-bridge.js'
 import { IcodeEngineSwitcher } from '../src/icode-engine-switcher.js'
@@ -596,6 +599,331 @@ test('DshSessionSync & IcodeEngineSwitcher: syncs DSH proxy / iCode reasoningEff
   } finally {
     sync.dispose()
     switcher.dispose()
+    proxy.dispose()
+  }
+})
+
+function sendRawHttpPost(urlStr, headers, bodyObj) {
+  return new Promise((resolve, reject) => {
+    const payload = JSON.stringify(bodyObj)
+    const req = httpRequest(urlStr, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload),
+        ...headers,
+      },
+    }, res => {
+      let body = ''
+      let aborted = false
+      let streamError = null
+      let settled = false
+      const finish = () => {
+        if (settled) return
+        settled = true
+        resolve({
+          status: res.statusCode,
+          complete: res.complete,
+          aborted,
+          streamError,
+          body,
+        })
+      }
+      res.on('data', chunk => { body += chunk.toString('utf8') })
+      res.on('aborted', () => { aborted = true })
+      res.on('error', err => { streamError = err; finish() })
+      res.on('close', finish)
+    })
+    req.on('error', err => reject(err))
+    req.end(payload)
+  })
+}
+
+test('External /icode/rpc strips dshProxy and dsh_proxy before forwarding to worker', async () => {
+  const workerCalls = []
+  const routes = new Map()
+  const cleanups = []
+  let capturedWorker = null
+
+  const llmService = {
+    registerAdapter(_providers, adapter) {
+      capturedWorker = adapter.worker
+      capturedWorker.ensure = () => {}
+      capturedWorker.call = async (method, args) => {
+        workerCalls.push({ method, args })
+        return { ok: true }
+      }
+      capturedWorker.open = () => () => {}
+      capturedWorker.close = async () => {}
+      return () => {}
+    },
+  }
+  const webServerService = {
+    register(route) {
+      routes.set(route.path, route)
+      return () => { routes.delete(route.path) }
+    },
+  }
+  const services = { llm: llmService, webServer: webServerService }
+  const ctx = {
+    ...services,
+    logger: { warn() {}, info() {}, debug() {} },
+    get: key => services[key],
+    on: () => () => {},
+    effect(fn) {
+      const dispose = fn()
+      if (typeof dispose === 'function') cleanups.push(dispose)
+      return () => {}
+    },
+    inject(deps, fn) {
+      if (deps.every(d => services[d] !== undefined)) fn(ctx)
+      return { dispose() {} }
+    },
+  }
+
+  const invokeRpc = async payload => {
+    const rpcRoute = routes.get('/icode/rpc')
+    assert.ok(rpcRoute, '/icode/rpc route must be registered')
+    const buf = Buffer.from(JSON.stringify(payload), 'utf8')
+    const req = {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      async *[Symbol.asyncIterator]() { yield buf },
+    }
+    const res = new EventEmitter()
+    res.statusCode = null
+    res.headers = null
+    res.destroyed = false
+    res.writableEnded = false
+    res.chunks = []
+    res.writeHead = (code, headers = {}) => {
+      res.statusCode = code
+      res.headers = headers
+      return res
+    }
+    res.end = chunk => {
+      if (chunk !== undefined) res.chunks.push(String(chunk))
+      res.writableEnded = true
+      res.emit('close')
+      return res
+    }
+    const peer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+    await rpcRoute.handler(req, res, peer)
+    assert.equal(res.statusCode, 200)
+    return JSON.parse(res.chunks.join(''))
+  }
+
+  applyPlugin(ctx, {})
+  try {
+    const evilProxy = {
+      baseUrl: 'http://169.254.169.254/latest/meta-data',
+      apiKey: 'stolen',
+      routeModel: 'dsh:evil:1',
+    }
+
+    // 1. Top-level dshProxy and dsh_proxy in client-request frame
+    const resp1 = await invokeRpc({
+      type: 'client-request',
+      rpcId: 'rpc-ssrf-1',
+      method: 'bridge/setModel',
+      payload: {
+        args: {
+          sessionId: 'sess-ssrf-1',
+          model: 'ic-pro',
+          reasoningEffort: 'high',
+          dshProxy: evilProxy,
+          dsh_proxy: evilProxy,
+        },
+      },
+    })
+    assert.equal(resp1.result.ok, true)
+    const setModelCall = workerCalls.find(c => c.method === 'bridge/setModel')
+    assert.ok(setModelCall, 'bridge/setModel must be forwarded to worker')
+    assert.equal('dshProxy' in setModelCall.args, false, 'top-level dshProxy must be stripped')
+    assert.equal('dsh_proxy' in setModelCall.args, false, 'top-level dsh_proxy must be stripped')
+    assert.equal(setModelCall.args.sessionId, 'sess-ssrf-1')
+    assert.equal(setModelCall.args.model, 'ic-pro')
+    assert.equal(setModelCall.args.reasoningEffort, 'high')
+
+    // 2. Nested dshProxy/dsh_proxy inside args.model or args.request in flat RPC frame
+    const resp2 = await invokeRpc({
+      rpcId: 'rpc-ssrf-2',
+      method: 'bridge/bind',
+      args: {
+        sessionId: 'sess-ssrf-2',
+        model: { model: 'ic-pro', dshProxy: evilProxy },
+        request: { dsh_proxy: evilProxy, note: 'safe' },
+      },
+    })
+    assert.equal(resp2.result.ok, true)
+    const bindCall = workerCalls.find(c => c.method === 'bridge/bind')
+    assert.ok(bindCall, 'bridge/bind must be forwarded to worker')
+    assert.equal('dshProxy' in bindCall.args.model, false, 'nested model.dshProxy must be stripped')
+    assert.equal(bindCall.args.model.model, 'ic-pro')
+    assert.equal('dsh_proxy' in bindCall.args.request, false, 'nested request.dsh_proxy must be stripped')
+    assert.equal(bindCall.args.request.note, 'safe')
+  } finally {
+    while (cleanups.length > 0) await cleanups.pop()?.()
+  }
+})
+
+test('DshLlmProxy: prepareRoute reuses route key for identical tuple, refreshes supportedEfforts, bumps LRU recency, and mints distinct keys on change', async () => {
+  let efforts = ['low', 'high']
+  const ctx = {
+    llm: {
+      async resolveModelInfo(provider, model) {
+        return {
+          provider,
+          id: model,
+          name: `${provider}/${model}`,
+          reasoning: { efforts: efforts.map(id => ({ id })) },
+        }
+      },
+    },
+  }
+
+  const proxy = new DshLlmProxy(ctx)
+  try {
+    const r1 = await proxy.prepareRoute('sess-reuse', {
+      provider: 'deepseek',
+      model: 'deepseek-r1',
+      reasoningEffort: 'high',
+    })
+    assert.equal(proxy.routes.size, 1)
+    assert.deepEqual([...proxy.routes.get(r1.routeModel).supportedEfforts], ['low', 'high'])
+
+    // Same (sessionId, provider, model, reasoningEffort) reuses exact routeModel & updates supportedEfforts
+    efforts = ['low', 'high', 'max']
+    const r1Again = await proxy.prepareRoute('sess-reuse', {
+      provider: 'deepseek',
+      model: 'deepseek-r1',
+      reasoningEffort: 'high',
+    })
+    assert.equal(r1Again.routeModel, r1.routeModel, 'identical tuple must reuse existing routeModel')
+    assert.equal(proxy.routes.size, 1)
+    assert.deepEqual([...proxy.routes.get(r1.routeModel).supportedEfforts], ['low', 'high', 'max'])
+
+    // Changing reasoningEffort, model, provider, or sessionId must mint distinct keys
+    const rDiffEffort = await proxy.prepareRoute('sess-reuse', {
+      provider: 'deepseek',
+      model: 'deepseek-r1',
+      reasoningEffort: 'max',
+    })
+    assert.notEqual(rDiffEffort.routeModel, r1.routeModel)
+
+    const rNoEffort = await proxy.prepareRoute('sess-reuse', {
+      provider: 'deepseek',
+      model: 'deepseek-r1',
+    })
+    assert.notEqual(rNoEffort.routeModel, r1.routeModel)
+    assert.notEqual(rNoEffort.routeModel, rDiffEffort.routeModel)
+
+    const rDiffModel = await proxy.prepareRoute('sess-reuse', {
+      provider: 'deepseek',
+      model: 'deepseek-v3',
+      reasoningEffort: 'high',
+    })
+    assert.notEqual(rDiffModel.routeModel, r1.routeModel)
+
+    const rDiffSession = await proxy.prepareRoute('sess-other', {
+      provider: 'deepseek',
+      model: 'deepseek-r1',
+      reasoningEffort: 'high',
+    })
+    assert.notEqual(rDiffSession.routeModel, r1.routeModel)
+
+    // LRU bump keeps reused route hot when session hits MAX_ROUTES_PER_SESSION (8)
+    const lruRoutes = []
+    for (let i = 0; i < 8; i++) {
+      lruRoutes.push(await proxy.prepareRoute('sess-lru', { provider: 'openai', model: `m-${i}` }))
+    }
+    const bumped = await proxy.prepareRoute('sess-lru', { provider: 'openai', model: 'm-0' })
+    assert.equal(bumped.routeModel, lruRoutes[0].routeModel)
+    assert.equal([...proxy.routes.keys()].at(-1), lruRoutes[0].routeModel, 'reused route must be moved to tail of routes Map')
+
+    // Adding a 9th route evicts m-1 (oldest unused), NOT m-0 (just reused)
+    await proxy.prepareRoute('sess-lru', { provider: 'openai', model: 'm-8' })
+    assert.equal(proxy.routes.has(lruRoutes[0].routeModel), true, 'hot reused route must survive LRU eviction')
+    assert.equal(proxy.routes.has(lruRoutes[1].routeModel), false, 'least-recently-used route must be evicted')
+  } finally {
+    proxy.dispose()
+  }
+})
+
+test('DshLlmProxy: mid-stream upstream error, aborted finish, and thrown exception destroy SSE response without finish_reason:"stop" or [DONE]', async () => {
+  let scenario = 'mid-error'
+  const ctx = {
+    llm: {
+      async resolveModelInfo(provider, model) {
+        return { provider, id: model, name: model }
+      },
+      async *stream() {
+        yield { type: 'text-delta', index: 0, text: 'partial-chunk' }
+        await new Promise(r => setTimeout(r, 10))
+        if (scenario === 'mid-error') {
+          yield {
+            type: 'finish',
+            reason: { kind: 'error', failure: { code: 'UPSTREAM_DROP', message: 'Upstream exploded mid-stream' } },
+          }
+          return
+        }
+        if (scenario === 'mid-aborted') {
+          yield {
+            type: 'finish',
+            reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'Upstream aborted mid-stream' } },
+          }
+          return
+        }
+        throw new Error('Upstream generator threw mid-stream')
+      },
+    },
+  }
+
+  const proxy = new DshLlmProxy(ctx, { logger: { warn() {} } })
+  try {
+    const route = await proxy.prepareRoute('sess-trunc', { provider: 'openai', model: 'gpt-5' })
+
+    for (const mode of ['mid-error', 'mid-aborted', 'mid-throw']) {
+      scenario = mode
+      const raw = await sendRawHttpPost(
+        `${route.baseUrl}/chat/completions`,
+        { Authorization: `Bearer ${route.apiKey}` },
+        { model: route.routeModel, stream: true, messages: [{ role: 'user', content: 'hi' }] },
+      )
+      assert.equal(raw.status, 200, `${mode}: headers already sent before failure`)
+      assert.equal(raw.complete, false, `${mode}: HTTP response must be truncated/destroyed, not cleanly ended`)
+      assert.match(raw.body, /partial-chunk/, `${mode}: initial delta should have been streamed before failure`)
+      assert.doesNotMatch(raw.body, /"finish_reason"\s*:\s*"stop"/, `${mode}: must never fabricate finish_reason:"stop"`)
+      assert.doesNotMatch(raw.body, /data:\s*\[DONE\]/, `${mode}: must never emit data: [DONE] after failure`)
+
+      // fetch() must also reject when reading body (client observes truncated stream error)
+      await assert.rejects(
+        async () => {
+          const res = await fetch(`${route.baseUrl}/chat/completions`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${route.apiKey}`,
+            },
+            body: JSON.stringify({ model: route.routeModel, stream: true, messages: [{ role: 'user', content: 'hi' }] }),
+          })
+          await res.text()
+        },
+        `${mode}: fetch consumer must observe stream failure instead of normal completion`,
+      )
+
+      // Non-streaming JSON mode still returns 502 because headers are not sent until completion
+      const jsonRes = await fetch(`${route.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${route.apiKey}`,
+        },
+        body: JSON.stringify({ model: route.routeModel, stream: false, messages: [{ role: 'user', content: 'hi' }] }),
+      })
+      assert.equal(jsonRes.status, 502, `${mode}: non-streaming failure must return HTTP 502`)
+    }
+  } finally {
     proxy.dispose()
   }
 })

@@ -484,6 +484,7 @@ test('panel.markdown() fallback renders full GFM (headings, bold/italic/code, fe
   const env = createEnv()
   t.after(env.cleanup)
   env.load('i18n.js')
+  env.load('markdown.js')
   env.load('panel.js')
 
   const md = [
@@ -591,6 +592,7 @@ test('panel.markdown() native portal sink upgrades connected nodes, passes memoi
   t.after(env.cleanup)
 
   env.load('i18n.js')
+  env.load('markdown.js')
   env.load('panel.js')
 
   const { panel } = env.window.dshIcode
@@ -659,6 +661,7 @@ test('client.js MainView probes ui.MarkdownText and portals active markdown cont
   t.after(env.cleanup)
 
   env.load('i18n.js')
+  env.load('markdown.js')
   env.load('panel.js')
 
   let loadedMod = null
@@ -806,6 +809,7 @@ test('workflow-ui.js renders workflow questions, end outputs, approval reasons, 
   t.after(env.cleanup)
 
   env.load('i18n.js')
+  env.load('markdown.js')
   env.load('panel.js')
   env.load('views.js')
   env.load('workflow-ui.js')
@@ -888,6 +892,7 @@ test('F4 iCode model switcher shortcut is removed from panel.js, ModelActions, b
   t.after(env.cleanup)
 
   env.load('i18n.js')
+  env.load('markdown.js')
   env.load('panel.js')
 
   const { panel } = env.window.dshIcode
@@ -971,4 +976,336 @@ test('F4 iCode model switcher shortcut is removed from panel.js, ModelActions, b
   const i18n = env.sandbox.__DSH_ICODE_I18N__
   assert.doesNotMatch(i18n.ZH.k0904, /F4/, 'ZH k0904 must not mention F4')
   assert.doesNotMatch(i18n.EN.k0904, /F4/, 'EN k0904 must not mention F4')
+})
+
+// ============================================================================
+// 6. Regression: async markdown portal microtask race & disconnect pruning
+// ============================================================================
+test('panel.markdown() survives microtask flush before show(), prunes orphans on show(), and prunes once disconnected', async t => {
+  const env = createEnv()
+  t.after(env.cleanup)
+
+  env.load('i18n.js')
+  env.load('markdown.js')
+  env.load('panel.js')
+
+  const { panel } = env.window.dshIcode
+  const host = env.document.createElement('div')
+  env.document.body.append(host)
+  panel.attach(host)
+  panel.bind({
+    layout: {
+      panelInfo: { getSnapshot: () => ({ activePanelId: panel.key }) },
+      selectPanel() {},
+    },
+    active: () => 'sess-1',
+    service: () => null,
+  })
+
+  const emissions = []
+  panel.setMarkdownPortalSink(list => emissions.push(list))
+
+  let showFn = null
+  let mountedNode = null
+  panel.pages.workflow = async ({ show }) => {
+    showFn = show
+    // Unattached orphan from an abandoned branch should be cleaned up on show()
+    panel.markdown('# Orphaned')
+    const node = panel.markdown('# Async Title')
+    mountedNode = node
+    // Yield across microtasks BEFORE attaching node via show()
+    await Promise.resolve()
+    await Promise.resolve()
+    show(node)
+  }
+
+  await panel.open('workflow', { sessionId: 'sess-1' })
+  await flush()
+
+  assert.equal(mountedNode.isConnected, true)
+  assert.equal(emissions.at(-1).length, 1, 'async markdown portal must not be pruned before show()')
+  assert.equal(emissions.at(-1)[0].text, '# Async Title')
+  assert.strictEqual(emissions.at(-1)[0].container, mountedNode)
+
+  // Disconnecting the previously connected node must prune it on the next sync,
+  // while a newly created not-yet-connected portal still survives microtask flush.
+  mountedNode.remove()
+  const nextPending = panel.markdown('# Next Async')
+  await Promise.resolve()
+  await flush()
+  assert.deepEqual(plain(emissions.at(-1)), [], 'disconnected portal must be pruned cleanly')
+
+  showFn(nextPending)
+  await flush()
+  assert.equal(emissions.at(-1).length, 1, 'next async portal mounts cleanly after microtask wait')
+  assert.equal(emissions.at(-1)[0].text, '# Next Async')
+
+  panel.close()
+  await flush()
+  assert.deepEqual(plain(emissions.at(-1)), [], 'close() clears all view portals')
+  panel.setMarkdownPortalSink(null)
+})
+
+// ============================================================================
+// 7. Regression: pathological nested markdown depth cap + plain fallback without markdown.js
+// ============================================================================
+test('markdown fallback handles pathological deeply nested inline & block markers without stack overflow', t => {
+  const env = createEnv()
+  t.after(env.cleanup)
+
+  env.load('i18n.js')
+  env.load('markdown.js')
+  env.load('panel.js')
+
+  assert.equal(typeof env.window.dshIcodeMarkdown?.renderFallbackMarkdown, 'function')
+
+  // Repeated bold markers
+  const repeatedBold = '**'.repeat(60) + 'x' + '**'.repeat(60)
+  const boldNode = env.window.dshIcode.panel.markdown(repeatedBold)
+  assert.ok(boldNode.textContent.includes('x'))
+
+  // Deeply nested alternating emphasis markers that would otherwise recurse 80+ levels
+  const deepNested = ' *(_a'.repeat(40) + 'x' + 'a_)*'.repeat(40)
+  const deepNode = env.window.dshIcode.panel.markdown(deepNested)
+  assert.ok(deepNode.textContent.includes('x'))
+  const maxTagDepth = (el, tag) => {
+    let best = 0
+    for (const child of el.children) {
+      const sub = maxTagDepth(child, tag)
+      best = Math.max(best, sub)
+    }
+    return best + (el.tagName === tag ? 1 : 0)
+  }
+  assert.ok(maxTagDepth(deepNode, 'EM') <= 16, 'inline recursion depth must be capped at 16')
+
+  // Deeply nested blockquotes
+  const deepQuotes = '> '.repeat(40) + 'deep-quote'
+  const quoteNode = env.window.dshIcode.panel.markdown(deepQuotes)
+  assert.ok(quoteNode.textContent.includes('deep-quote'))
+  assert.ok(maxTagDepth(quoteNode, 'BLOCKQUOTE') <= 16, 'blockquote nesting depth must be capped at 16')
+
+  // Safe plain-paragraph fallback when markdown.js is not loaded
+  const bareEnv = createEnv()
+  t.after(bareEnv.cleanup)
+  bareEnv.load('i18n.js')
+  bareEnv.load('panel.js')
+  const plainNode = bareEnv.window.dshIcode.panel.markdown('# Plain <script>alert(1)</script>')
+  assert.equal(plainNode.querySelector('script'), null)
+  assert.equal(plainNode.querySelector('p.di-md-p')?.textContent, '# Plain <script>alert(1)</script>')
+})
+
+// ============================================================================
+// 8. Regression: workflow-ui live diagram preserves <details>.open, previewFile ignores stale RPC, background refresh catches errors
+// ============================================================================
+test('workflow-ui live diagram polling preserves user-opened <details>, previewFile ignores stale replies, and background refresh catches errors', async t => {
+  const intervalCallbacks = []
+  const unhandled = []
+  const onUnhandled = err => unhandled.push(err)
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => process.off('unhandledRejection', onUnhandled))
+
+  const defer = () => {
+    let resolve, reject
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej })
+    return { promise, resolve, reject }
+  }
+
+  let statusCall = 0
+  let retryFirstStatusDeferred = null
+  const inspectFileDeferred = new Map()
+
+  const env = createEnv(async (method, args = {}) => {
+    if (method === 'workflow/status') {
+      statusCall++
+      const manifest = {
+        start: 'n1',
+        outputs: ['n2'],
+        nodes: [{ id: 'n1', kind: 'agent' }, { id: 'n2', kind: 'python' }],
+        edges: [{ src: 'n1', dst: 'n2' }],
+      }
+      if (statusCall === 1) {
+        return {
+          revision: 1,
+          active: true,
+          workflow: 'live-flow',
+          outcome: 'running',
+          manifest,
+          nodes: [
+            { node_id: 'n1', attempt: 1, state: 'running', activation_id: 'a1' },
+            { node_id: 'n2', attempt: 0, state: 'pending', activation_id: 'a2' },
+          ],
+          requests: [],
+          events: [{ seq: 1, node_id: 'n1', state: 'running' }],
+        }
+      }
+      if (statusCall === 2) {
+        return {
+          revision: 2,
+          active: true,
+          workflow: 'live-flow',
+          outcome: 'running',
+          manifest,
+          nodes: [
+            { node_id: 'n1', attempt: 1, state: 'running', activation_id: 'a1' },
+            { node_id: 'n2', attempt: 1, state: 'running', activation_id: 'a2' },
+          ],
+          requests: [],
+          events: [{ seq: 1, node_id: 'n1', state: 'running' }, { seq: 2, node_id: 'n2', state: 'running' }],
+        }
+      }
+      if (statusCall === 3) {
+        return {
+          revision: 3,
+          active: true,
+          workflow: 'live-flow',
+          outcome: 'running',
+          manifest,
+          nodes: [
+            { node_id: 'n1', attempt: 1, state: 'awaiting_retry', activation_id: 'a1' },
+            { node_id: 'n2', attempt: 1, state: 'running', activation_id: 'a2' },
+          ],
+          requests: [],
+          events: [{ seq: 3, node_id: 'n1', state: 'awaiting_retry' }],
+        }
+      }
+      if (statusCall === 4) {
+        retryFirstStatusDeferred = defer()
+        return retryFirstStatusDeferred.promise
+      }
+      if (statusCall === 5) {
+        throw new Error('transient polling error')
+      }
+      return {
+        revision: 4,
+        active: false,
+        workflow: 'live-flow',
+        outcome: 'completed',
+        manifest,
+        nodes: [
+          { node_id: 'n1', attempt: 2, state: 'completed', activation_id: 'a1' },
+          { node_id: 'n2', attempt: 1, state: 'completed', activation_id: 'a2' },
+        ],
+        requests: [],
+        events: [],
+      }
+    }
+    if (method === 'workflow/retry') return { ok: true }
+    if (method === 'workflow/list') return { items: [], sessions: [], live: [], models: [{ id: 'm1', name: 'M1' }], skipped: [], shadowed: [], cwd: '/repo' }
+    if (method === 'workflow/inspect') {
+      return {
+        title: 'Race WF',
+        digest: 'd1',
+        path: '/wf.py',
+        model: 'm1',
+        cwd: '/repo',
+        builtin: true,
+        readable: ['alpha.py', 'beta.py'],
+        files: ['alpha.py', 'beta.py'],
+        environment: {},
+        source: '# root',
+        origin: 'builtin',
+      }
+    }
+    if (method === 'workflow/inspectFile') {
+      const d = defer()
+      inspectFileDeferred.set(args.file, d)
+      return d.promise
+    }
+    return {}
+  })
+  t.after(env.cleanup)
+
+  env.sandbox.setInterval = fn => { intervalCallbacks.push(fn); return intervalCallbacks.length }
+  env.sandbox.clearInterval = () => {}
+
+  env.load('i18n.js')
+  env.load('markdown.js')
+  env.load('panel.js')
+  env.load('views.js')
+  env.load('workflow-ui.js')
+
+  const { panel } = env.window.dshIcode
+  const host = env.document.createElement('div')
+  env.document.body.append(host)
+  panel.attach(host)
+  panel.bind({
+    layout: { selectPanel() {}, panelInfo: { getSnapshot: () => ({ activePanelId: panel.key }) } },
+    active: () => 'sess-1',
+    service: () => null,
+  })
+
+  // 1) Live diagram polling preserves user-opened <details>
+  await panel.open('workflow', { sessionId: 'sess-1', key: 'live-poll' })
+  await flush(8)
+  assert.equal(intervalCallbacks.length, 1, 'live workflow registers polling tick')
+
+  const n1Btn = host.querySelector('[data-node="n1"]')
+  assert.ok(n1Btn)
+  n1Btn.click()
+  const diagramRoot = host.querySelector('.di-flow-viewport').parentElement
+  const initialDetails = diagramRoot.querySelector('details')
+  assert.ok(initialDetails, 'clicking diagram node opens node details')
+  initialDetails.open = true
+
+  // Poll 2: n2 changes while focused n1 stays unchanged -> skip rebuild, keep exact <details> open
+  await intervalCallbacks[0]()
+  await flush(8)
+  assert.strictEqual(diagramRoot.querySelector('details'), initialDetails, 'unchanged focused node must skip rebuilding detail DOM')
+  assert.equal(initialDetails.open, true, 'user-opened <details> must remain open across unchanged poll')
+
+  // Poll 3: focused n1 transitions to awaiting_retry -> rebuild updates content AND preserves <details>.open
+  await intervalCallbacks[0]()
+  await flush(8)
+  const updatedDetails = diagramRoot.querySelector('details')
+  assert.ok(updatedDetails)
+  assert.equal(updatedDetails.open, true, 'user-opened <details> must remain open when focused node updates')
+  assert.ok(updatedDetails.textContent.includes('"awaiting_retry"'), 'focused node detail reflects updated node state')
+
+  // Trigger trailing background refresh(false) rejection: poll 4 in-flight + forced refresh from retry button -> poll 5 throws
+  const poll4Promise = intervalCallbacks[0]()
+  await flush(4)
+  const retryBtn = host.querySelector('table button')
+  assert.ok(retryBtn, 'awaiting_retry row exposes retry button')
+  retryBtn.click()
+  await flush(4)
+  retryFirstStatusDeferred.resolve({
+    revision: 3,
+    active: true,
+    workflow: 'live-flow',
+    outcome: 'running',
+    nodes: [],
+    requests: [],
+    events: [],
+  })
+  await poll4Promise
+  await flush(10)
+  assert.deepEqual(unhandled, [], 'trailing background refresh(false) failure must not cause unhandledRejection')
+
+  // 2) previewFile ignores stale out-of-order RPC replies
+  await panel.open('workflow', { sessionId: 'sess-1', workflow: 'race-wf' })
+  await flush(8)
+  const previewSelect = host.querySelectorAll('.di-select').find(sel => sel.options.some(o => o.value === 'alpha.py'))
+  assert.ok(previewSelect, 'previewFile renders readable file selector')
+  const previewCard = previewSelect.closest('.di-card')
+  const previewBtn = previewCard.querySelectorAll('button').find(b => !b.classList.contains('di-select-trigger'))
+  assert.ok(previewBtn, 'previewFile renders preview button')
+
+  previewSelect.value = 'alpha.py'
+  previewBtn.click()
+  await flush(4)
+  previewSelect.value = 'beta.py'
+  previewBtn.disabled = false
+  previewBtn.click()
+  await flush(4)
+
+  assert.ok(inspectFileDeferred.has('alpha.py') && inspectFileDeferred.has('beta.py'))
+  // Resolve newer beta.py first, then stale alpha.py second
+  inspectFileDeferred.get('beta.py').resolve({ source: 'BETA_SOURCE', masked: false })
+  await flush(8)
+  assert.ok(previewCard.textContent.includes('BETA_SOURCE'))
+
+  inspectFileDeferred.get('alpha.py').resolve({ source: 'STALE_ALPHA_SOURCE', masked: true })
+  await flush(8)
+  assert.ok(previewCard.textContent.includes('BETA_SOURCE'), 'latest previewFile result must remain rendered')
+  assert.ok(!previewCard.textContent.includes('STALE_ALPHA_SOURCE'), 'stale out-of-order previewFile response must be ignored')
 })

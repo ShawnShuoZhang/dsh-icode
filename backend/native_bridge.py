@@ -20,7 +20,6 @@ import asyncio
 import base64
 import importlib
 import json
-import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,7 +36,7 @@ from engine import (
     resolve_dsh_proxy_profile,
     resolve_effort_profile,
 )
-from helpers import safe_err_message, to_plain
+from helpers import safe_err_message, to_plain, validate_session_id
 from interactions import normalized_question_answers
 from journal import now
 from rpc import ActionRouter
@@ -46,7 +45,6 @@ from tools_bridge import DshProvider
 VALID_MODES = frozenset({"manual", "auto", "bypass"})
 VALID_ENGINES = frozenset({"dsh", "icode"})
 _REASONING_EFFORTS = ("low", "medium", "high", "max")
-_SAFE_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,256}$")
 _MAX_DSH_INSTRUCTION_ENTRIES = 64
 _MAX_DSH_INSTRUCTION_CHARS = 65536
 _MAX_DSH_RUNTIME_CONTEXT_CHARS = 32768
@@ -176,26 +174,15 @@ def _kernel():
     return importlib.import_module("chrys.kernel")
 
 
-def _validate_session_id(session_id: str) -> str:
-    if (
-        not isinstance(session_id, str)
-        or not session_id
-        or session_id in (".", "..")
-        or ".." in session_id
-        or "/" in session_id
-        or "\\" in session_id
-        or "\x00" in session_id
-        or not _SAFE_SESSION_ID_RE.fullmatch(session_id)
-    ):
-        raise ValueError("Invalid sessionId")
-    return session_id
+def _validate_session_id(session_id: Any) -> str:
+    return validate_session_id(session_id)
 
 
 def _require_session_id(req: dict[str, Any]) -> str:
     session_id = req.get("sessionId")
     if not isinstance(session_id, str) or not session_id.strip():
         raise ValueError("Missing sessionId")
-    return _validate_session_id(session_id.strip())
+    return _validate_session_id(session_id)
 
 
 def _positive_int(value: Any) -> int | None:
@@ -1112,7 +1099,7 @@ async def _bridge_unbind(bridge: NativeBridge, req: dict[str, Any]):
         raise ValueError("Invalid sessionId")
     if not isinstance(raw_sid, str) or not raw_sid.strip():
         return {"ok": True, "removed": False}
-    session_id = _validate_session_id(raw_sid.strip())
+    session_id = _validate_session_id(raw_sid)
     async with bridge._bind_lock:
         if hasattr(bridge.app, "tools") and hasattr(bridge.app.tools, "cancel_for_session"):
             bridge.app.tools.cancel_for_session(session_id, reason="Session unbound")
@@ -1406,7 +1393,7 @@ class NativeBridge:
         """Return an existing or dshBindings-hydrated Chat without creating an unbound session."""
         if not isinstance(session_id, str) or not session_id.strip():
             return None
-        session_id = _validate_session_id(session_id.strip())
+        session_id = _validate_session_id(session_id)
         if session_id in self.app.chats:
             return self.app.chats[session_id]
         if not self.store.has_chat_binding(session_id):
@@ -1530,7 +1517,7 @@ class NativeBridge:
     ) -> Chat:
         if not isinstance(session_id, str) or not session_id.strip():
             raise ValueError("Missing sessionId")
-        session_id = _validate_session_id(session_id.strip())
+        session_id = _validate_session_id(session_id)
         if getattr(self.app.spaces, "snapshot", None) is None:
             await self.app.spaces.refresh()
 

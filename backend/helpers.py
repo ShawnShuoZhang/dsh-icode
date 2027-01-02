@@ -10,12 +10,14 @@ import math
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 _WINDOWS_RESERVED = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
     | {f"COM{i}" for i in range(1, 10)}
     | {f"LPT{i}" for i in range(1, 10)}
 )
+_SAFE_SESSION_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,200}")
 
 
 def ms_timestamp(dt) -> int:
@@ -57,6 +59,25 @@ def is_windows_reserved_name(name: str) -> bool:
     """Return True if a filename stem matches a Windows reserved device name."""
     stem = re.split(r"[.]", name.strip(), maxsplit=1)[0].upper()
     return stem in _WINDOWS_RESERVED
+
+
+def validate_session_id(session_id: Any) -> str:
+    """Validate a session ID against traversal, length, character set, and Windows reserved names."""
+    if (
+        not isinstance(session_id, str)
+        or not session_id
+        or session_id != session_id.strip()
+        or len(session_id) > 200
+        or session_id in (".", "..")
+        or ".." in session_id
+        or "/" in session_id
+        or "\\" in session_id
+        or "\x00" in session_id
+        or not _SAFE_SESSION_ID_RE.fullmatch(session_id)
+        or is_windows_reserved_name(session_id)
+    ):
+        raise ValueError("Invalid sessionId")
+    return session_id
 
 
 def utf16_len(text: str) -> int:

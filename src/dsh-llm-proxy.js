@@ -31,6 +31,17 @@ function writeJson(res, status, payload) {
   res.end(JSON.stringify(payload))
 }
 
+function destroyStreamingResponse(res, error) {
+  if (!res || res.destroyed) return
+  if (typeof res.listenerCount === 'function' && res.listenerCount('error') === 0) {
+    res.once('error', () => {})
+  }
+  const err = error instanceof Error ? error : new Error(String(error || 'Upstream LLM stream failed'))
+  try {
+    res.destroy(err)
+  } catch {}
+}
+
 function openAiError(message, type = 'invalid_request_error', code = null) {
   return {
     error: {
@@ -235,6 +246,7 @@ export class DshLlmProxy {
     } catch {
       info = null
     }
+    if (this._disposed) throw new Error('DshLlmProxy has been disposed')
 
     const name = typeof info?.name === 'string' && info.name.trim() ? info.name.trim() : undefined
     const contextWindow = positiveInt(info?.context?.contextWindow ?? info?.contextWindow ?? info?.context_window)
@@ -247,36 +259,62 @@ export class DshLlmProxy {
       : null
 
     const sid = typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : 'anon'
-    const routeModel = `dsh:${sid}:${++this._seq}`
-    this.routes.set(routeModel, {
+    let list = this._sessionRoutes.get(sid)
+    let routeModel = null
+    if (list) {
+      for (const existingKey of list) {
+        const existing = this.routes.get(existingKey)
+        if (
+          existing &&
+          existing.sessionId === sid &&
+          existing.provider === provider &&
+          existing.model === model &&
+          existing.reasoningEffort === reasoningEffort
+        ) {
+          routeModel = existingKey
+          break
+        }
+      }
+    }
+
+    const entry = {
       provider,
       model,
       reasoningEffort,
       sessionId: sid,
       supportedEfforts,
-    })
+    }
 
-    let list = this._sessionRoutes.get(sid)
-    if (!list) {
-      list = []
-      this._sessionRoutes.set(sid, list)
-    }
-    list.push(routeModel)
-    while (list.length > MAX_ROUTES_PER_SESSION) {
-      const evicted = list.shift()
-      if (evicted) this.routes.delete(evicted)
-    }
-    while (this.routes.size > MAX_TOTAL_ROUTES) {
-      const oldestKey = this.routes.keys().next().value
-      if (!oldestKey) break
-      const oldest = this.routes.get(oldestKey)
-      this.routes.delete(oldestKey)
-      if (oldest) {
-        const ownerList = this._sessionRoutes.get(oldest.sessionId)
-        if (ownerList) {
-          const idx = ownerList.indexOf(oldestKey)
-          if (idx >= 0) ownerList.splice(idx, 1)
-          if (ownerList.length === 0) this._sessionRoutes.delete(oldest.sessionId)
+    if (routeModel) {
+      this.routes.delete(routeModel)
+      this.routes.set(routeModel, entry)
+      const idx = list.indexOf(routeModel)
+      if (idx >= 0) list.splice(idx, 1)
+      list.push(routeModel)
+    } else {
+      routeModel = `dsh:${sid}:${++this._seq}`
+      this.routes.set(routeModel, entry)
+      if (!list) {
+        list = []
+        this._sessionRoutes.set(sid, list)
+      }
+      list.push(routeModel)
+      while (list.length > MAX_ROUTES_PER_SESSION) {
+        const evicted = list.shift()
+        if (evicted) this.routes.delete(evicted)
+      }
+      while (this.routes.size > MAX_TOTAL_ROUTES) {
+        const oldestKey = this.routes.keys().next().value
+        if (!oldestKey) break
+        const oldest = this.routes.get(oldestKey)
+        this.routes.delete(oldestKey)
+        if (oldest) {
+          const ownerList = this._sessionRoutes.get(oldest.sessionId)
+          if (ownerList) {
+            const idx = ownerList.indexOf(oldestKey)
+            if (idx >= 0) ownerList.splice(idx, 1)
+            if (ownerList.length === 0) this._sessionRoutes.delete(oldest.sessionId)
+          }
         }
       }
     }
@@ -560,10 +598,7 @@ export class DshLlmProxy {
       if (!res.headersSent) {
         writeJson(res, 502, openAiError(error?.message || 'Upstream LLM stream failed', 'upstream_error', 'upstream_failed'))
       } else if (!res.writableEnded && !res.destroyed) {
-        try {
-          res.write('data: [DONE]\n\n')
-          res.end()
-        } catch {}
+        destroyStreamingResponse(res, error)
       }
     } finally {
       res.off('close', onResClose)
@@ -572,13 +607,180 @@ export class DshLlmProxy {
     }
   }
 
-  async _serveSseStream(res, stream, { completionId, created, responseModel, signal }) {
-    let headersSent = false
-    let sentRole = false
+  async _consumeLlmStream(stream, { signal, shouldStop, onDelta, collectContent = !onDelta } = {}) {
+    const textParts = collectContent ? [] : null
+    const reasoningParts = collectContent ? [] : null
     let capturedUsage = null
     let finishReason = null
     let nextToolIndex = 0
     const toolCallsByBlock = new Map()
+
+    const emitDelta = delta => (onDelta ? onDelta(delta) !== false : true)
+
+    const getOrCreateTool = blockIndex => {
+      const key = Number.isInteger(blockIndex) ? blockIndex : nextToolIndex
+      let entry = toolCallsByBlock.get(key)
+      if (!entry) {
+        entry = {
+          tcIndex: nextToolIndex++,
+          id: '',
+          name: '',
+          arguments: '',
+          announced: false,
+        }
+        toolCallsByBlock.set(key, entry)
+      }
+      return entry
+    }
+
+    for await (const chunk of stream) {
+      if (signal?.aborted || shouldStop?.()) return { stopped: true }
+      if (!chunk || typeof chunk !== 'object') continue
+
+      if (chunk.type === 'block-start') {
+        if (chunk.blockType === 'tool-call') {
+          getOrCreateTool(chunk.index)
+        }
+        continue
+      }
+
+      if (chunk.type === 'text-delta') {
+        const text = typeof chunk.text === 'string' ? chunk.text : (typeof chunk.delta === 'string' ? chunk.delta : '')
+        if (text.length > 0) {
+          if (textParts) textParts.push(text)
+          if (!emitDelta({ content: text })) return { stopped: true }
+        }
+        continue
+      }
+
+      if (chunk.type === 'reasoning-delta') {
+        const text = typeof chunk.text === 'string' ? chunk.text : (typeof chunk.delta === 'string' ? chunk.delta : '')
+        if (text.length > 0) {
+          if (reasoningParts) reasoningParts.push(text)
+          if (!emitDelta({ reasoning_content: text })) return { stopped: true }
+        }
+        continue
+      }
+
+      if (chunk.type === 'tool-call-delta') {
+        const entry = getOrCreateTool(chunk.index)
+        if (typeof chunk.id === 'string' && chunk.id) entry.id = chunk.id
+        if (!entry.id) entry.id = `call_${randomUUID().replace(/-/g, '').slice(0, 24)}`
+        const hadName = Boolean(entry.name)
+        if (typeof chunk.name === 'string' && chunk.name) entry.name = chunk.name
+        const argsDelta = typeof chunk.argumentsDelta === 'string'
+          ? chunk.argumentsDelta
+          : (typeof chunk.arguments === 'string' ? chunk.arguments : '')
+        entry.arguments += argsDelta
+
+        if (!entry.announced) {
+          entry.announced = true
+          if (!emitDelta({
+            tool_calls: [{
+              index: entry.tcIndex,
+              id: entry.id,
+              type: 'function',
+              function: { name: entry.name, arguments: argsDelta },
+            }],
+          })) return { stopped: true }
+        } else if (argsDelta.length > 0 || (!hadName && entry.name)) {
+          if (!emitDelta({
+            tool_calls: [{
+              index: entry.tcIndex,
+              function: {
+                ...(!hadName && entry.name ? { name: entry.name } : {}),
+                arguments: argsDelta,
+              },
+            }],
+          })) return { stopped: true }
+        }
+        continue
+      }
+
+      if (chunk.type === 'block-end') {
+        const block = chunk.block
+        if (block?.type === 'tool-call') {
+          const entry = getOrCreateTool(chunk.index)
+          if (!entry.id && typeof block.id === 'string' && block.id) entry.id = block.id
+          if (!entry.id) entry.id = `call_${randomUUID().replace(/-/g, '').slice(0, 24)}`
+          if (!entry.name && typeof block.name === 'string' && block.name) entry.name = block.name
+          const finalArgs = typeof block.arguments === 'string'
+            ? block.arguments
+            : JSON.stringify(block.arguments ?? {})
+          if (!entry.announced) {
+            entry.announced = true
+            entry.arguments = finalArgs
+            if (!emitDelta({
+              tool_calls: [{
+                index: entry.tcIndex,
+                id: entry.id,
+                type: 'function',
+                function: { name: entry.name, arguments: finalArgs },
+              }],
+            })) return { stopped: true }
+          } else if (entry.arguments.length === 0 && finalArgs.length > 0) {
+            entry.arguments = finalArgs
+            if (!emitDelta({
+              tool_calls: [{
+                index: entry.tcIndex,
+                function: { arguments: finalArgs },
+              }],
+            })) return { stopped: true }
+          }
+        }
+        continue
+      }
+
+      if (chunk.type === 'usage') {
+        const mapped = mapUsageToOpenAi(chunk.usage)
+        if (mapped) capturedUsage = mapped
+        continue
+      }
+
+      if (chunk.type === 'finish') {
+        const mappedReason = mapFinishReason(chunk.reason, toolCallsByBlock.size > 0)
+        if (mappedReason === 'error' || mappedReason === 'aborted') {
+          const failure = chunk.reason?.failure
+          return {
+            stopped: false,
+            error: {
+              reason: mappedReason,
+              message: failure?.message || (mappedReason === 'aborted' ? 'Upstream LLM request aborted' : 'Upstream LLM error'),
+              code: failure?.code || mappedReason,
+            },
+            usage: capturedUsage,
+            finishReason: mappedReason,
+          }
+        }
+        finishReason = mappedReason
+        break
+      }
+    }
+
+    if (signal?.aborted || shouldStop?.()) return { stopped: true }
+
+    const toolCalls = [...toolCallsByBlock.values()]
+      .sort((a, b) => a.tcIndex - b.tcIndex)
+      .map(tc => ({
+        id: tc.id || `call_${randomUUID().replace(/-/g, '').slice(0, 24)}`,
+        type: 'function',
+        function: { name: tc.name, arguments: tc.arguments || '{}' },
+      }))
+
+    return {
+      stopped: false,
+      error: null,
+      content: textParts ? textParts.join('') : '',
+      reasoning: reasoningParts ? reasoningParts.join('') : '',
+      toolCalls,
+      usage: capturedUsage,
+      finishReason: finishReason || (toolCallsByBlock.size > 0 ? 'tool_calls' : 'stop'),
+    }
+  }
+
+  async _serveSseStream(res, stream, { completionId, created, responseModel, signal }) {
+    let headersSent = false
+    let sentRole = false
 
     const ensureHeaders = () => {
       if (headersSent || res.destroyed || res.writableEnded) return
@@ -616,161 +818,42 @@ export class DshLlmProxy {
       })
     }
 
-    const getOrCreateTool = blockIndex => {
-      const key = Number.isInteger(blockIndex) ? blockIndex : nextToolIndex
-      let entry = toolCallsByBlock.get(key)
-      if (!entry) {
-        entry = {
-          tcIndex: nextToolIndex++,
-          id: '',
-          name: '',
-          arguments: '',
-          announced: false,
-        }
-        toolCallsByBlock.set(key, entry)
+    const outcome = await this._consumeLlmStream(stream, {
+      signal,
+      shouldStop: () => res.destroyed || res.writableEnded,
+      onDelta: writeDelta,
+    })
+
+    if (outcome.stopped || res.destroyed || res.writableEnded) return
+
+    if (outcome.error) {
+      if (!headersSent && !res.headersSent) {
+        writeJson(
+          res,
+          502,
+          openAiError(outcome.error.message, 'upstream_error', outcome.error.code),
+        )
+        return
       }
-      return entry
+      destroyStreamingResponse(res, new Error(outcome.error.message || 'Upstream LLM stream failed'))
+      return
     }
 
-    for await (const chunk of stream) {
-      if (signal.aborted || res.destroyed || res.writableEnded) return
-      if (!chunk || typeof chunk !== 'object') continue
-
-      if (chunk.type === 'block-start') {
-        if (chunk.blockType === 'tool-call') {
-          getOrCreateTool(chunk.index)
-        }
-        continue
-      }
-
-      if (chunk.type === 'text-delta') {
-        const text = typeof chunk.text === 'string' ? chunk.text : (typeof chunk.delta === 'string' ? chunk.delta : '')
-        if (text.length > 0 && !writeDelta({ content: text })) return
-        continue
-      }
-
-      if (chunk.type === 'reasoning-delta') {
-        const text = typeof chunk.text === 'string' ? chunk.text : (typeof chunk.delta === 'string' ? chunk.delta : '')
-        if (text.length > 0 && !writeDelta({ reasoning_content: text })) return
-        continue
-      }
-
-      if (chunk.type === 'tool-call-delta') {
-        const entry = getOrCreateTool(chunk.index)
-        if (typeof chunk.id === 'string' && chunk.id) entry.id = chunk.id
-        if (!entry.id) entry.id = `call_${randomUUID().replace(/-/g, '').slice(0, 24)}`
-        const hadName = Boolean(entry.name)
-        if (typeof chunk.name === 'string' && chunk.name) entry.name = chunk.name
-        const argsDelta = typeof chunk.argumentsDelta === 'string'
-          ? chunk.argumentsDelta
-          : (typeof chunk.arguments === 'string' ? chunk.arguments : '')
-        entry.arguments += argsDelta
-
-        if (!entry.announced) {
-          entry.announced = true
-          if (!writeDelta({
-            tool_calls: [{
-              index: entry.tcIndex,
-              id: entry.id,
-              type: 'function',
-              function: { name: entry.name, arguments: argsDelta },
-            }],
-          })) return
-        } else if (argsDelta.length > 0 || (!hadName && entry.name)) {
-          if (!writeDelta({
-            tool_calls: [{
-              index: entry.tcIndex,
-              function: {
-                ...(!hadName && entry.name ? { name: entry.name } : {}),
-                arguments: argsDelta,
-              },
-            }],
-          })) return
-        }
-        continue
-      }
-
-      if (chunk.type === 'block-end') {
-        const block = chunk.block
-        if (block?.type === 'tool-call') {
-          const entry = getOrCreateTool(chunk.index)
-          if (!entry.id && typeof block.id === 'string' && block.id) entry.id = block.id
-          if (!entry.id) entry.id = `call_${randomUUID().replace(/-/g, '').slice(0, 24)}`
-          if (!entry.name && typeof block.name === 'string' && block.name) entry.name = block.name
-          const finalArgs = typeof block.arguments === 'string'
-            ? block.arguments
-            : JSON.stringify(block.arguments ?? {})
-          if (!entry.announced) {
-            entry.announced = true
-            entry.arguments = finalArgs
-            if (!writeDelta({
-              tool_calls: [{
-                index: entry.tcIndex,
-                id: entry.id,
-                type: 'function',
-                function: { name: entry.name, arguments: finalArgs },
-              }],
-            })) return
-          } else if (entry.arguments.length === 0 && finalArgs.length > 0) {
-            entry.arguments = finalArgs
-            if (!writeDelta({
-              tool_calls: [{
-                index: entry.tcIndex,
-                function: { arguments: finalArgs },
-              }],
-            })) return
-          }
-        }
-        continue
-      }
-
-      if (chunk.type === 'usage') {
-        const mapped = mapUsageToOpenAi(chunk.usage)
-        if (mapped) capturedUsage = mapped
-        continue
-      }
-
-      if (chunk.type === 'finish') {
-        const mappedReason = mapFinishReason(chunk.reason, toolCallsByBlock.size > 0)
-        if (mappedReason === 'error' || mappedReason === 'aborted') {
-          const failure = chunk.reason?.failure
-          if (!headersSent) {
-            writeJson(
-              res,
-              502,
-              openAiError(
-                failure?.message || (mappedReason === 'aborted' ? 'Upstream LLM request aborted' : 'Upstream LLM error'),
-                'upstream_error',
-                failure?.code || mappedReason,
-              ),
-            )
-            return
-          }
-          finishReason = 'stop'
-          break
-        }
-        finishReason = mappedReason
-        break
-      }
-    }
-
-    if (res.destroyed || res.writableEnded) return
-    const effectiveFinish = finishReason || (toolCallsByBlock.size > 0 ? 'tool_calls' : 'stop')
     writeChunk({
       id: completionId,
       object: 'chat.completion.chunk',
       created,
       model: responseModel,
-      choices: [{ index: 0, delta: {}, finish_reason: effectiveFinish }],
+      choices: [{ index: 0, delta: {}, finish_reason: outcome.finishReason }],
     })
-    if (capturedUsage) {
+    if (outcome.usage) {
       writeChunk({
         id: completionId,
         object: 'chat.completion.chunk',
         created,
         model: responseModel,
         choices: [],
-        usage: capturedUsage,
+        usage: outcome.usage,
       })
     }
     if (!res.destroyed && !res.writableEnded) {
@@ -780,128 +863,36 @@ export class DshLlmProxy {
   }
 
   async _serveJsonCompletion(res, stream, { completionId, created, responseModel, signal }) {
-    const textParts = []
-    const reasoningParts = []
-    let capturedUsage = null
-    let finishReason = null
-    let nextToolIndex = 0
-    const toolCallsByBlock = new Map()
+    const outcome = await this._consumeLlmStream(stream, {
+      signal,
+      shouldStop: () => res.destroyed || res.writableEnded,
+    })
 
-    const getOrCreateTool = blockIndex => {
-      const key = Number.isInteger(blockIndex) ? blockIndex : nextToolIndex
-      let entry = toolCallsByBlock.get(key)
-      if (!entry) {
-        entry = {
-          tcIndex: nextToolIndex++,
-          id: '',
-          name: '',
-          arguments: '',
-        }
-        toolCallsByBlock.set(key, entry)
-      }
-      return entry
+    if (outcome.stopped || res.destroyed || res.writableEnded) return
+
+    if (outcome.error) {
+      writeJson(
+        res,
+        502,
+        openAiError(outcome.error.message, 'upstream_error', outcome.error.code),
+      )
+      return
     }
 
-    for await (const chunk of stream) {
-      if (signal.aborted || res.destroyed || res.writableEnded) return
-      if (!chunk || typeof chunk !== 'object') continue
-
-      if (chunk.type === 'block-start') {
-        if (chunk.blockType === 'tool-call') getOrCreateTool(chunk.index)
-        continue
-      }
-
-      if (chunk.type === 'text-delta') {
-        const text = typeof chunk.text === 'string' ? chunk.text : (typeof chunk.delta === 'string' ? chunk.delta : '')
-        if (text.length > 0) textParts.push(text)
-        continue
-      }
-
-      if (chunk.type === 'reasoning-delta') {
-        const text = typeof chunk.text === 'string' ? chunk.text : (typeof chunk.delta === 'string' ? chunk.delta : '')
-        if (text.length > 0) reasoningParts.push(text)
-        continue
-      }
-
-      if (chunk.type === 'tool-call-delta') {
-        const entry = getOrCreateTool(chunk.index)
-        if (typeof chunk.id === 'string' && chunk.id) entry.id = chunk.id
-        if (!entry.id) entry.id = `call_${randomUUID().replace(/-/g, '').slice(0, 24)}`
-        if (typeof chunk.name === 'string' && chunk.name) entry.name = chunk.name
-        const argsDelta = typeof chunk.argumentsDelta === 'string'
-          ? chunk.argumentsDelta
-          : (typeof chunk.arguments === 'string' ? chunk.arguments : '')
-        entry.arguments += argsDelta
-        continue
-      }
-
-      if (chunk.type === 'block-end') {
-        const block = chunk.block
-        if (block?.type === 'tool-call') {
-          const entry = getOrCreateTool(chunk.index)
-          if (!entry.id && typeof block.id === 'string' && block.id) entry.id = block.id
-          if (!entry.id) entry.id = `call_${randomUUID().replace(/-/g, '').slice(0, 24)}`
-          if (!entry.name && typeof block.name === 'string' && block.name) entry.name = block.name
-          const finalArgs = typeof block.arguments === 'string'
-            ? block.arguments
-            : JSON.stringify(block.arguments ?? {})
-          if (entry.arguments.length === 0 && finalArgs.length > 0) {
-            entry.arguments = finalArgs
-          }
-        }
-        continue
-      }
-
-      if (chunk.type === 'usage') {
-        const mapped = mapUsageToOpenAi(chunk.usage)
-        if (mapped) capturedUsage = mapped
-        continue
-      }
-
-      if (chunk.type === 'finish') {
-        const mappedReason = mapFinishReason(chunk.reason, toolCallsByBlock.size > 0)
-        if (mappedReason === 'error' || mappedReason === 'aborted') {
-          const failure = chunk.reason?.failure
-          writeJson(
-            res,
-            502,
-            openAiError(
-              failure?.message || (mappedReason === 'aborted' ? 'Upstream LLM request aborted' : 'Upstream LLM error'),
-              'upstream_error',
-              failure?.code || mappedReason,
-            ),
-          )
-          return
-        }
-        finishReason = mappedReason
-        break
-      }
-    }
-
-    if (res.destroyed || res.writableEnded) return
-    const content = textParts.join('')
-    const reasoning = reasoningParts.join('')
-    const toolCalls = [...toolCallsByBlock.values()]
-      .sort((a, b) => a.tcIndex - b.tcIndex)
-      .map(tc => ({
-        id: tc.id || `call_${randomUUID().replace(/-/g, '').slice(0, 24)}`,
-        type: 'function',
-        function: { name: tc.name, arguments: tc.arguments || '{}' },
-      }))
+    const { content, reasoning, toolCalls, usage, finishReason } = outcome
     const message = {
       role: 'assistant',
       content: content.length > 0 ? content : (toolCalls.length > 0 ? null : ''),
       ...(reasoning.length > 0 ? { reasoning_content: reasoning } : {}),
       ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
     }
-    const effectiveFinish = finishReason || (toolCalls.length > 0 ? 'tool_calls' : 'stop')
     writeJson(res, 200, {
       id: completionId,
       object: 'chat.completion',
       created,
       model: responseModel,
-      choices: [{ index: 0, message, finish_reason: effectiveFinish }],
-      ...(capturedUsage ? { usage: capturedUsage } : {}),
+      choices: [{ index: 0, message, finish_reason: finishReason }],
+      ...(usage ? { usage } : {}),
     })
   }
 

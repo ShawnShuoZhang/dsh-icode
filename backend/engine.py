@@ -3,6 +3,7 @@ import asyncio
 import copy
 import dataclasses
 import importlib
+import inspect
 import json
 from collections import deque
 from contextlib import suppress
@@ -14,7 +15,7 @@ from uuid import uuid4
 
 import i18n
 import references
-from activity import Activity
+from activity import OBSERVE, Activity
 from chrys.foundation.config.settings_store import load_settings
 from chrys.foundation.config.spec import Source
 from chrys.foundation.events import types as ev
@@ -45,6 +46,7 @@ def failure(message):
 
 CANCELLED = {"kind": "aborted", "reason": {"kind": "user"}}
 SYNTHETIC_MODEL_PREFIXES = ("__dsh__:", "__effort__:")
+MAX_SYNTHETIC_PROFILES = 64
 
 
 def is_synthetic_model_id(mid) -> bool:
@@ -59,19 +61,72 @@ def _positive_int_or(value, default: int) -> int:
 
 def _is_loopback_url(raw_url: str) -> bool:
     try:
-        host = (urlsplit(raw_url).hostname or "").strip().lower()
+        parsed = urlsplit(raw_url)
+        scheme = (parsed.scheme or "").lower()
+        host = (parsed.hostname or "").strip().lower()
+        _ = parsed.port
     except ValueError:
         return False
+    if scheme not in ("http", "https"):
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
     return host in ("127.0.0.1", "localhost", "::1")
+
+
+def _referenced_synthetic_ids(app, keep_id: str) -> set[str]:
+    in_use: set[str] = {keep_id}
+    chats = getattr(app, "chats", None)
+    if isinstance(chats, dict):
+        for chat in chats.values():
+            chat_model = getattr(chat, "model", None)
+            if is_synthetic_model_id(chat_model):
+                in_use.add(chat_model)
+            host = getattr(chat, "host", None)
+            engine = getattr(host, "engine", None) if host is not None else None
+            active = getattr(engine, "active_model_profile", None) if engine is not None else None
+            active_id = getattr(active, "id", None) if active is not None else None
+            if is_synthetic_model_id(active_id):
+                in_use.add(active_id)
+    return in_use
+
+
+def _evict_synthetic_overflow(mapping: dict, protected: set[str], limit: int) -> list[str]:
+    synthetic_ids = [pid for pid in mapping if is_synthetic_model_id(pid)]
+    overflow = len(synthetic_ids) - limit
+    if overflow <= 0:
+        return []
+    evicted: list[str] = []
+    for pid in synthetic_ids:
+        if overflow <= 0:
+            break
+        if pid in protected:
+            continue
+        mapping.pop(pid, None)
+        evicted.append(pid)
+        overflow -= 1
+    return evicted
 
 
 def register_synthetic_profile(app, profile) -> str:
     """Register an in-memory synthetic ModelProfile without touching disk YAML sources."""
     reg = getattr(app, "model_registry", None)
-    if reg is not None and isinstance(getattr(reg, "_profiles", None), dict):
-        reg._profiles[profile.id] = profile
+    reg_profiles = getattr(reg, "_profiles", None) if reg is not None else None
+    if isinstance(reg_profiles, dict):
+        reg_profiles.pop(profile.id, None)
+        reg_profiles[profile.id] = profile
         reg.revision = getattr(reg, "revision", 0) + 1
+    app.models.pop(profile.id, None)
     app.models[profile.id] = profile
+
+    protected = _referenced_synthetic_ids(app, profile.id)
+    evicted_from_models = _evict_synthetic_overflow(app.models, protected, MAX_SYNTHETIC_PROFILES)
+    if isinstance(reg_profiles, dict):
+        for pid in evicted_from_models:
+            reg_profiles.pop(pid, None)
+        evicted_from_reg = _evict_synthetic_overflow(reg_profiles, protected, MAX_SYNTHETIC_PROFILES)
+        for pid in evicted_from_reg:
+            app.models.pop(pid, None)
     return profile.id
 
 
@@ -84,12 +139,14 @@ def resolve_dsh_proxy_profile(app, dsh_proxy: dict) -> str:
     route_model = dsh_proxy.get("routeModel")
     if not (isinstance(base_url, str) and base_url.strip()):
         raise ValueError("dshProxy.baseUrl must be a non-empty string")
+    base_url = base_url.strip()
+    if not _is_loopback_url(base_url):
+        raise ValueError("dshProxy.baseUrl must target a loopback address")
     if not (isinstance(api_key, str) and api_key.strip()):
         raise ValueError("dshProxy.apiKey must be a non-empty string")
     if not (isinstance(route_model, str) and route_model.strip()):
         raise ValueError("dshProxy.routeModel must be a non-empty string")
 
-    base_url = base_url.strip()
     api_key = api_key.strip()
     route_model = route_model.strip()
     provider_name = str(dsh_proxy.get("provider") or "").strip()
@@ -289,21 +346,26 @@ class Chat(SessionActions, Activity, Journal):
                 self.native_id = host.session_id
                 if self.custom_title:
                     await self.app.store.update_session_titles(self.native_id, custom_title=self.custom_title)
-                spaces.aliases[self.native_id] = self.id
-                alias_added = True
-                spaces.save()
             elif host.session_id != self.native_id:
                 raise ValueError("iCode 返回了不同的会话 ID")
             active_id = host.engine.active_model_profile.id if host.engine.active_model_profile else None
             if active_id != model.id:
                 await self.switch_host_model(host, model.id)
             record_directories(self.app, host.engine.workspace, self.native_id)
+            if not restoring:
+                spaces.aliases[self.native_id] = self.id
+                alias_added = True
+                spaces.save()
             self.host = host
         except BaseException:
             if alias_added and self.native_id:
                 spaces.aliases.pop(self.native_id, None)
+                with suppress(Exception):
+                    spaces.save()
             self.native_id = prev_native_id
             self.clear_questions()
+            with suppress(Exception):
+                await self.unsubscribe(host)
             if self.approvals:
                 self.approvals.reset()
                 self.approvals = None
@@ -756,17 +818,42 @@ class Chat(SessionActions, Activity, Journal):
             await self.host.cancel_current_turn()
         return {"accepted": True}
 
+    async def unsubscribe(self, host=None):
+        target = host if host is not None else self.host
+        bus = getattr(target, "event_bus", None) if target is not None else None
+        if bus is None or not hasattr(bus, "unsubscribe"):
+            return
+        for kind in OBSERVE:
+            with suppress(Exception):
+                await bus.unsubscribe(kind, self.observe)
+        if self.approvals is not None:
+            for kind in (ev.ApprovalRequest, ev.ApprovalReviewed, ev.ApprovalCancelled):
+                with suppress(Exception):
+                    await bus.unsubscribe(kind, self.approvals.receive)
+
     async def shutdown(self):
         task = self.task
         try:
             if task:
-                await self.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+                with suppress(Exception):
+                    await self.cancel()
+                try:
+                    await asyncio.wait_for(task, timeout=5.0)
+                except TimeoutError:
+                    task.cancel()
+                    with suppress(asyncio.CancelledError, Exception):
+                        await task
+                except (asyncio.CancelledError, Exception):
+                    pass
         finally:
+            host = self.host
+            with suppress(Exception):
+                res = self.unsubscribe()
+                if inspect.isawaitable(res):
+                    await res
             if self.approvals:
                 self.approvals.reset()
                 self.approvals = None
-            host = self.host
             self.host = None
             if host:
                 await host.shutdown()

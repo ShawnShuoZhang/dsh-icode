@@ -34,7 +34,7 @@
     plane.style.height=totalHeight+'px'
     const viewport=e('div',{class:'di-flow-viewport'},plane)
     const detail=stack(),size=small(),tip=small(tr('k1614'))
-    let scale=1,selection='',attempts=new Map()
+    let scale=1,selection='',focusedId='',focusedSnapshot=null,attempts=new Map()
     const zoom=adjust=>{
       scale=adjust?Math.min(1.6,Math.max(.4,scale+adjust)):1
       plane.style.zoom=String(scale)
@@ -46,13 +46,24 @@
       if(!entry)return
       selection=id
       const {definition}=entry
+      const n=attempts.get(id)
+      const nextSnapshot=JSON.stringify(n??null)
+      const sameNode=focusedId===id
+      if(sameNode&&focusedSnapshot===nextSnapshot&&detail.childNodes.length){
+        if(scroll)entry.button.scrollIntoView({block:'nearest',inline:'center'})
+        return
+      }
+      const openStates=sameNode?[...detail.querySelectorAll('details')].map(el=>Boolean(el.open)):[]
+      focusedId=id
+      focusedSnapshot=nextSnapshot
       const links=(spec.edges||[]).filter(edge=>edge.src===id||edge.dst===id)
       for(const [key,{button:node}] of vertices)node.setAttribute('aria-pressed',String(key===id))
       for(const {edge,path} of edges)path.classList.toggle('selected',edge.src===id||edge.dst===id)
-      const n=attempts.get(id)
       detail.replaceChildren(row(name(id),code(definition.kind),small(n?state(n.state):''),
         filler(),button(tr('k1615'),()=>{
           selection=''
+          focusedId=''
+          focusedSnapshot=null
           entry.button.setAttribute('aria-pressed','false')
           for(const {path} of edges)path.classList.remove('selected')
           detail.replaceChildren()
@@ -61,6 +72,10 @@
           return row(small(dest?tr('k1616'):tr('k1617')),button(peer,()=>focus(peer,true)),
             link.predicate?code(formatPredicate(link.predicate)):null)
         }),more(tr('k1618'),pre(definition),n?pre(n):null))
+      if(sameNode&&openStates.length){
+        const nextDetails=detail.querySelectorAll('details')
+        for(let i=0;i<openStates.length&&i<nextDetails.length;i++)nextDetails[i].open=openStates[i]
+      }
       if(scroll)entry.button.scrollIntoView({block:'nearest',inline:'center'})
     }
     const sortedLanes=[...lane].sort((a,b)=>a[0]-b[0])
@@ -267,7 +282,7 @@
           inFlight=false
           if(pendingRefresh&&!finished&&live()){
             pendingRefresh=false
-            void refresh(false)
+            void refresh(false).catch(()=>{})
           }
         }
       }
@@ -371,13 +386,15 @@
         const member=select(src.readable)
         member.setAttribute('aria-label',tr('k1705'))
         const body=stack()
+        let previewSeq=0
         return card(title(tr('k1706')),small(tr('k1707')),
           row(member,button(tr('k1708'),async()=>{
+            const seq=++previewSeq
             const file=member.value
             body.replaceChildren()
             const read=await rpc('inspectFile',{...ref,file})
-            body.append(small(file),pre(read.source))
-            if(read.masked)body.prepend(warn(tr('k1709')))
+            if(seq!==previewSeq||!live())return
+            body.replaceChildren(...[read.masked?warn(tr('k1709')):null,small(file),pre(read.source)].filter(Boolean))
           })),body)
       }
       const preview=async()=>{

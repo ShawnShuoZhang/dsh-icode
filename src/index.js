@@ -24,6 +24,7 @@ const read = file => readFileSync(new URL(file, import.meta.url), 'utf8')
 const styles = ['style.css', 'panel.css', 'settings.css']
 const scripts = ['i18n.js',
   'icode-bridge-client.js',
+  'markdown.js',
   'panel.js',
   'views.js',
   'aside-ui.js',
@@ -345,6 +346,33 @@ function postWorkerForwardSync(turnBridge, method, forwardArgs, value) {
   }
 }
 
+const BLOCKED_EXTERNAL_RPC_KEYS = new Set(['dshProxy', 'dsh_proxy'])
+
+function stripBlockedExternalRpcKeys(value) {
+  if (!value || typeof value !== 'object') return value
+  if (Array.isArray(value)) {
+    let changed = false
+    const out = value.map(item => {
+      const cleaned = stripBlockedExternalRpcKeys(item)
+      if (cleaned !== item) changed = true
+      return cleaned
+    })
+    return changed ? out : value
+  }
+  let changed = false
+  const out = {}
+  for (const [key, item] of Object.entries(value)) {
+    if (BLOCKED_EXTERNAL_RPC_KEYS.has(key)) {
+      changed = true
+      continue
+    }
+    const cleaned = stripBlockedExternalRpcKeys(item)
+    if (cleaned !== item) changed = true
+    out[key] = cleaned
+  }
+  return changed ? out : value
+}
+
 function createRpcHttpHandler({ ctx, worker, getTurnBridge, dispatchBridgeRpc, refreshAdapter }) {
   return async (req, res, peer) => {
     if (!isOwner(peer)) return res.writeHead(403).end()
@@ -355,12 +383,13 @@ function createRpcHttpHandler({ ctx, worker, getTurnBridge, dispatchBridgeRpc, r
     try { call = await readRpcFrame(req) } catch { return res.writeHead(400).end() }
     if (!isOwner(peer)) return res.writeHead(403).end()
     const { rpcId, method, args: rawArgs } = call
-    if (typeof rawArgs?.locale === 'string') i18n.setActive(rawArgs.locale)
+    const sanitizedArgs = stripBlockedExternalRpcKeys(rawArgs)
+    if (typeof sanitizedArgs?.locale === 'string') i18n.setActive(sanitizedArgs.locale)
 
     let result
     try {
       const signal = responseSignal(res, peer)
-      const args = enrichSessionArgs(ctx, getTurnBridge, rawArgs)
+      const args = enrichSessionArgs(ctx, getTurnBridge, sanitizedArgs)
       const localValue = await dispatchBridgeRpc(method, args, signal)
       let value
       if (localValue !== undefined) {

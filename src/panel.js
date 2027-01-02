@@ -96,282 +96,42 @@
   const card=(...children)=>e('div',{class:'di-card'},children)
   const title=text=>e('h3',{},text)
   const pre=(obj,cls='')=>e('pre',{class:cls},typeof obj==='string'?obj:JSON.stringify(obj,null,2))
-  // Safe pure-DOM GFM Markdown fallback (never uses innerHTML) + native ui.MarkdownText portal bridge.
-  function isSafeMarkdownUrl(raw){
-    const s=String(raw||'').trim()
-    if(!s||/[\u0000-\u001f\u007f]/.test(s))return false
-    try{
-      const parsed=new URL(s)
-      return parsed.protocol==='http:'||parsed.protocol==='https:'||parsed.protocol==='mailto:'
-    }catch{return false}
-  }
-  function appendInlineMarkdown(parent,raw,inLink=false){
-    const text=String(raw??'')
-    let i=0,buf=''
-    const flush=()=>{if(buf){parent.append(buf);buf=''}}
-    while(i<text.length){
-      const ch=text[i]
-      if(ch==='\\'&&i+1<text.length&&/[\\`*_{}[\]()#+\-.!~|]/.test(text[i+1])){
-        buf+=text[i+1];i+=2;continue
-      }
-      if(ch==='`'){
-        let ticks=1
-        while(text[i+ticks]==='`')ticks++
-        const fence='`'.repeat(ticks)
-        const end=text.indexOf(fence,i+ticks)
-        if(end>i+ticks){
-          flush()
-          let inner=text.slice(i+ticks,end)
-          if(ticks>1&&inner.startsWith(' ')&&inner.endsWith(' ')&&inner.trim())inner=inner.slice(1,-1)
-          parent.append(e('code',{},inner))
-          i=end+ticks
-          continue
-        }
-      }
-      if(ch==='['&&!inLink){
-        let depth=1,j=i+1
-        while(j<text.length&&depth>0){
-          if(text[j]==='\\'&&j+1<text.length){j+=2;continue}
-          if(text[j]==='[')depth++
-          else if(text[j]===']')depth--
-          j++
-        }
-        if(depth===0&&text[j]==='('){
-          let pDepth=1,k=j+1
-          while(k<text.length&&pDepth>0){
-            if(text[k]==='\\'&&k+1<text.length){k+=2;continue}
-            if(text[k]==='(')pDepth++
-            else if(text[k]===')')pDepth--
-            k++
-          }
-          if(pDepth===0){
-            const label=text.slice(i+1,j-1)
-            const url=text.slice(j+1,k-1).trim()
-            flush()
-            if(isSafeMarkdownUrl(url)){
-              const link=e('a',{href:url,target:'_blank',rel:'noopener noreferrer'})
-              appendInlineMarkdown(link,label,true)
-              parent.append(link)
-            }else{
-              appendInlineMarkdown(parent,label,true)
-            }
-            i=k
-            continue
-          }
-        }
-      }
-      if(ch==='*'&&text[i+1]==='*'){
-        const end=text.indexOf('**',i+2)
-        if(end>i+2){
-          flush()
-          const strong=e('strong',{})
-          appendInlineMarkdown(strong,text.slice(i+2,end),inLink)
-          parent.append(strong)
-          i=end+2
-          continue
-        }
-      }
-      if(ch==='~'&&text[i+1]==='~'){
-        const end=text.indexOf('~~',i+2)
-        if(end>i+2){
-          flush()
-          const del=e('del',{})
-          appendInlineMarkdown(del,text.slice(i+2,end),inLink)
-          parent.append(del)
-          i=end+2
-          continue
-        }
-      }
-      if(ch==='*'&&text[i+1]!=='*'&&text[i+1]&&!/\s/.test(text[i+1])){
-        let end=i+1
-        while(end<text.length){
-          end=text.indexOf('*',end)
-          if(end<0)break
-          if(text[end+1]==='*'){end+=2;continue}
-          if(end>i+1&&!/\s/.test(text[end-1]))break
-          end++
-        }
-        if(end>i+1){
-          flush()
-          const em=e('em',{})
-          appendInlineMarkdown(em,text.slice(i+1,end),inLink)
-          parent.append(em)
-          i=end+1
-          continue
-        }
-      }
-      if(ch==='_'&&text[i+1]!=='_'&&text[i+1]&&!/\s/.test(text[i+1])&&(i===0||!/[\w]/.test(text[i-1]))){
-        let end=i+1
-        while(end<text.length){
-          end=text.indexOf('_',end)
-          if(end<0)break
-          if(end>i+1&&!/\s/.test(text[end-1])&&(end+1>=text.length||!/[\w]/.test(text[end+1])))break
-          end++
-        }
-        if(end>i+1){
-          flush()
-          const em=e('em',{})
-          appendInlineMarkdown(em,text.slice(i+1,end),inLink)
-          parent.append(em)
-          i=end+1
-          continue
-        }
-      }
-      buf+=ch
-      i++
-    }
-    flush()
-  }
-  function splitMarkdownTableRow(line){
-    let s=String(line||'').trim()
-    if(s.startsWith('|'))s=s.slice(1)
-    if(s.endsWith('|')&&!s.endsWith('\\|'))s=s.slice(0,-1)
-    const cells=[]
-    let cur=''
-    for(let i=0;i<s.length;i++){
-      if(s[i]==='\\'&&s[i+1]==='|'){cur+='|';i++;continue}
-      if(s[i]==='|'){cells.push(cur.trim());cur='';continue}
-      cur+=s[i]
-    }
-    cells.push(cur.trim())
-    return cells
-  }
-  function isMarkdownTableSeparator(headerLine,sepLine){
-    if(!headerLine||!sepLine||!headerLine.includes('|')||!sepLine.includes('|'))return false
-    const sepCells=splitMarkdownTableRow(sepLine)
-    if(!sepCells.length)return false
-    if(!sepCells.every(c=>/^:?-{1,}:?$/.test(c)))return false
-    const headerCells=splitMarkdownTableRow(headerLine)
-    return headerCells.length>=2||headerLine.trim().startsWith('|')
-  }
+  // Delegate pure-DOM fallback Markdown rendering to src/markdown.js + native ui.MarkdownText portal bridge.
   function renderMarkdownFallback(container,rawText){
-    const lines=String(rawText??'').replace(/\r\n?/g,'\n').split('\n')
-    const isFence=line=>/^\s*(```|~~~)\s*([a-zA-Z0-9_+-]*)\s*$/.exec(line)
-    const isHeading=line=>/^\s*(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line)
-    const isHr=line=>/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)
-    const isQuote=line=>/^\s*>\s?(.*)$/.exec(line)
-    const isUl=line=>/^\s*[-*+]\s+(.*)$/.exec(line)
-    const isOl=line=>/^\s*(\d+)[.)]\s+(.*)$/.exec(line)
-    let i=0
-    while(i<lines.length){
-      const line=lines[i]
-      if(/^\s*$/.test(line)){i++;continue}
-      const fenceMatch=isFence(line)
-      if(fenceMatch){
-        const marker=fenceMatch[1],lang=fenceMatch[2]
-        const body=[]
-        i++
-        while(i<lines.length&&!(lines[i].trim().startsWith(marker)&&lines[i].trim().replace(new RegExp(marker[0],'g'),'')==='')){
-          body.push(lines[i++])
-        }
-        if(i<lines.length)i++
-        const codeNode=e('code',lang?{'data-lang':lang}:{},body.join('\n'))
-        container.append(e('pre',{class:'di-md-pre'},codeNode))
-        continue
-      }
-      const headingMatch=isHeading(line)
-      if(headingMatch){
-        const hNode=e('h'+headingMatch[1].length,{class:'di-md-h'})
-        appendInlineMarkdown(hNode,headingMatch[2])
-        container.append(hNode)
-        i++
-        continue
-      }
-      if(isHr(line)){
-        container.append(e('hr',{class:'di-md-hr'}))
-        i++
-        continue
-      }
-      if(isQuote(line)){
-        const qLines=[]
-        while(i<lines.length){
-          const qm=isQuote(lines[i])
-          if(!qm)break
-          qLines.push(qm[1])
-          i++
-        }
-        const bq=e('blockquote',{class:'di-md-quote'})
-        renderMarkdownFallback(bq,qLines.join('\n'))
-        container.append(bq)
-        continue
-      }
-      if(i+1<lines.length&&isMarkdownTableSeparator(line,lines[i+1])){
-        const headers=splitMarkdownTableRow(line)
-        const aligns=splitMarkdownTableRow(lines[i+1]).map(c=>
-          c.startsWith(':')&&c.endsWith(':')?'center':c.endsWith(':')?'right':c.startsWith(':')?'left':'')
-        i+=2
-        const theadRow=e('tr',{},headers.map((cell,idx)=>{
-          const th=e('th',aligns[idx]?{'data-align':aligns[idx]}:{})
-          appendInlineMarkdown(th,cell)
-          return th
-        }))
-        const tbody=e('tbody',{})
-        while(i<lines.length&&lines[i].trim()&&lines[i].includes('|')&&!isFence(lines[i])&&!isHeading(lines[i])&&!isHr(lines[i])){
-          const cols=splitMarkdownTableRow(lines[i])
-          const count=Math.max(headers.length,cols.length)
-          const trEl=e('tr',{},Array.from({length:count},(_,idx)=>{
-            const td=e('td',aligns[idx]?{'data-align':aligns[idx]}:{})
-            appendInlineMarkdown(td,cols[idx]??'')
-            return td
-          }))
-          tbody.append(trEl)
-          i++
-        }
-        container.append(e('div',{class:'di-md-table-wrap'},e('table',{class:'di-md-table'},e('thead',{},theadRow),tbody)))
-        continue
-      }
-      if(isUl(line)){
-        const ul=e('ul',{class:'di-md-list'})
-        while(i<lines.length){
-          const um=isUl(lines[i])
-          if(!um)break
-          const li=e('li',{})
-          appendInlineMarkdown(li,um[1])
-          ul.append(li)
-          i++
-        }
-        container.append(ul)
-        continue
-      }
-      const olFirst=isOl(line)
-      if(olFirst){
-        const startNum=Number(olFirst[1])
-        const ol=e('ol',startNum>1?{class:'di-md-list',start:startNum}:{class:'di-md-list'})
-        while(i<lines.length){
-          const om=isOl(lines[i])
-          if(!om)break
-          const li=e('li',{})
-          appendInlineMarkdown(li,om[2])
-          ol.append(li)
-          i++
-        }
-        container.append(ol)
-        continue
-      }
-      const paraLines=[]
-      while(i<lines.length&&!/^\s*$/.test(lines[i])){
-        if(paraLines.length&&(isFence(lines[i])||isHeading(lines[i])||isHr(lines[i])||isQuote(lines[i])||isUl(lines[i])||isOl(lines[i])||
-          (i+1<lines.length&&isMarkdownTableSeparator(lines[i],lines[i+1]))))break
-        paraLines.push(lines[i++])
-      }
-      const pNode=e('p',{class:'di-md-p'})
-      paraLines.forEach((pl,idx)=>{
-        if(idx>0)pNode.append(e('br',{}))
-        appendInlineMarkdown(pNode,pl)
-      })
-      container.append(pNode)
+    if(typeof window.dshIcodeMarkdown?.renderFallbackMarkdown==='function'){
+      window.dshIcodeMarkdown.renderFallbackMarkdown(container,rawText)
+      return
     }
+    const text=String(rawText??'')
+    if(text)container.append(e('p',{class:'di-md-p'},text))
   }
   let mdPortalSeq=0
   let mdPortalSink=null
   let mdSyncScheduled=false
   let mdLastEmittedKey=null
   const mdPortals=new Map()
+  function pruneDisconnectedMarkdownPortals(includeUnattached=false){
+    let removed=false
+    for(const [id,entry] of mdPortals){
+      if(entry.container.isConnected){
+        entry.wasConnected=true
+      }else if(includeUnattached||entry.wasConnected){
+        mdPortals.delete(id)
+        removed=true
+      }
+    }
+    return removed
+  }
   function emitMarkdownPortals(force=false){
     if(!mdPortalSink)return
     const active=[]
     for(const entry of mdPortals.values()){
       if(entry.container.isConnected){
+        entry.wasConnected=true
+        if(entry.fallback){
+          entry.container.replaceChildren()
+          entry.fallback=false
+        }
         active.push({id:entry.id,container:entry.container,text:entry.text,variant:entry.variant})
       }
     }
@@ -380,50 +140,44 @@
     mdLastEmittedKey=nextKey
     mdPortalSink(active)
   }
-  function pruneMarkdownPortals(force=false){
-    let removed=false
-    for(const [id,entry] of mdPortals){
-      if(!entry.container.isConnected){
-        mdPortals.delete(id)
-        removed=true
+  function pruneMarkdownPortals(force=false,includeUnattached=false){
+    const removed=pruneDisconnectedMarkdownPortals(includeUnattached)
+    if(mdPortalSink){
+      if(removed||force)emitMarkdownPortals(force)
+    }else{
+      for(const entry of mdPortals.values()){
+        if(entry.container.isConnected&&!entry.fallback){
+          entry.container.replaceChildren()
+          renderMarkdownFallback(entry.container,entry.text)
+          entry.fallback=true
+        }
       }
     }
-    if(mdPortalSink&&(removed||force))emitMarkdownPortals(force)
+  }
+  function flushMarkdownPortals(){
+    mdSyncScheduled=false
+    pruneDisconnectedMarkdownPortals(false)
+    if(mdPortalSink)emitMarkdownPortals(false)
   }
   function scheduleMarkdownSync(){
     if(mdSyncScheduled)return
     mdSyncScheduled=true
-    Promise.resolve().then(()=>{
-      mdSyncScheduled=false
-      for(const [id,entry] of mdPortals){
-        if(!entry.container.isConnected)mdPortals.delete(id)
-      }
-      if(mdPortalSink)emitMarkdownPortals(false)
-    })
+    Promise.resolve().then(flushMarkdownPortals)
   }
   function setMarkdownPortalSink(sink){
     mdPortalSink=typeof sink==='function'?sink:null
     mdLastEmittedKey=null
     if(mdPortalSink){
-      for(const [id,entry] of mdPortals){
-        if(!entry.container.isConnected){
-          mdPortals.delete(id)
-        }else if(entry.fallback){
-          entry.container.replaceChildren()
-          entry.fallback=false
-        }
-      }
+      pruneDisconnectedMarkdownPortals(false)
       emitMarkdownPortals(true)
     }else{
-      for(const [id,entry] of mdPortals){
-        if(!entry.container.isConnected)mdPortals.delete(id)
-      }
+      pruneDisconnectedMarkdownPortals(false)
       if(mdPortals.size){
         Promise.resolve().then(()=>{
           if(mdPortalSink)return
-          for(const [id,entry] of mdPortals){
-            if(!entry.container.isConnected){mdPortals.delete(id);continue}
-            if(!entry.fallback){
+          pruneDisconnectedMarkdownPortals(false)
+          for(const entry of mdPortals.values()){
+            if(entry.container.isConnected&&!entry.fallback){
               entry.container.replaceChildren()
               renderMarkdownFallback(entry.container,entry.text)
               entry.fallback=true
@@ -439,14 +193,14 @@
     const props=variant==='compact'?{class:'di-md-body','data-variant':'compact'}:{class:'di-md-body'}
     const container=e('div',props)
     const id='di-md-'+(++mdPortalSeq)
+    const wasConnected=Boolean(container.isConnected)
     if(mdPortalSink){
-      mdPortals.set(id,{id,container,text:raw,variant,fallback:false})
-      scheduleMarkdownSync()
+      mdPortals.set(id,{id,container,text:raw,variant,fallback:false,wasConnected})
     }else{
       renderMarkdownFallback(container,raw)
-      mdPortals.set(id,{id,container,text:raw,variant,fallback:true})
-      scheduleMarkdownSync()
+      mdPortals.set(id,{id,container,text:raw,variant,fallback:true,wasConnected})
     }
+    scheduleMarkdownSync()
     return container
   }
   const more=(label,...children)=>e('details',{},e('summary',{},label),children)
@@ -869,7 +623,10 @@
   const jump=(id,label=titleOf(id),opts={})=>button(label,()=>open(id,{sessionId:topView()?.sessionId,...opts}))
   function attach(node){
     host=node
-    if(activeView?.main&&activeView.frame)host.append(activeView.frame)
+    if(activeView?.main&&activeView.frame){
+      host.append(activeView.frame)
+      scheduleMarkdownSync()
+    }
     return ()=>{if(host===node)host=undefined}
   }
   function leftMain(){
@@ -888,7 +645,7 @@
       const observer=new MutationObserver(mutations=>{
         if(!mdPortals.size)return
         for(const m of mutations){
-          if(m.removedNodes&&m.removedNodes.length){scheduleMarkdownSync();break}
+          if((m.addedNodes&&m.addedNodes.length)||(m.removedNodes&&m.removedNodes.length)){scheduleMarkdownSync();break}
         }
       })
       observer.observe(contents,{childList:true,subtree:true})
@@ -960,7 +717,7 @@
     if(view.frame?.open)view.frame.close()
     view.frame?.remove()
     closeSelects()
-    pruneMarkdownPortals(true)
+    pruneMarkdownPortals(true,true)
     changed()
   }
   function close(){
@@ -971,7 +728,7 @@
     const main=view?.main
     dispose(view)
     closeSelects()
-    pruneMarkdownPortals()
+    pruneMarkdownPortals(false,true)
     if(!main)return
     const layout=services.layout
     let activePanelId=null
@@ -1196,7 +953,8 @@
       closeSelects(view.contents)
       view.contents.replaceChildren(...nodes.flat(Infinity).filter(n=>n!=null&&n!==false))
       closeSelects()
-      pruneMarkdownPortals(true)
+      pruneMarkdownPortals(true,view.contents.isConnected)
+      scheduleMarkdownSync()
     }
     const go=(id,more={})=>live()?(id===name&&view.slot?view.remount(more):open(id,{sessionId,...more})):undefined
     const tick=(fn,interval=1100)=>{
