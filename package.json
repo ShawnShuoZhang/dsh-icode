@@ -2,10 +2,11 @@
   "name": "dsh-icode",
   "version": "0.3.0",
   "private": true,
-  "description": "Switch between DeepSeek Harness and native iCode sessions in DSH Web and Desktop",
+  "description": "Native DeepSeek Harness Agent Preset, LLM Provider, and plugin bridge for iCode in DSH Web and Desktop",
   "type": "module",
   "exports": {
     ".": "./src/index.js",
+    "./native-tools": "./src/icode-native-tools.js",
     "./client": "./src/client.js",
     "./package.json": "./package.json",
     "./icon": "./icon.svg",

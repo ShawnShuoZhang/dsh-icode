@@ -1,34 +1,28 @@
-# DSH / iCode 双后端 · dsh-icode 0.3.0
+# DSH × iCode 原生融合架构 · dsh-icode 0.3.0
 
-在 **DeepSeek Harness Desktop / Web** 中同时使用 DSH 原 Agent 与本机 **iCode** 原生后端。左上角切换后端；工作区、会话、草稿、模型与运行状态各自独立，切走时任务继续运行。
+将本机 **iCode（`chrys 0.43.0`）** 作为一等公民无缝接入 **DeepSeek Harness Desktop / Web（`0.4.0-rc.2`）**——复用 DSH 原生前端、原生会话/Agent 体系与完整插件生态，并原生保留全部 iCode 特色能力（零 iframe、零传输劫持）。
 
-![Windows Desktop 中的双后端与伙伴](docs/desktop.png)
+## 新架构总览（方案 B + 模式 1 + iCode 特色功能优先）
 
-## 项目定位
-
-- **iCode 标签**直接调用本机 iCode 的 `ChrysSessionHost`、工具选择、上下文、审批、持久化与工作流，不使用 ACP；DSH 标签仍由 DSH 原 Agent 处理。
-- 面向本机所有者窗口的 Windows x64 插件。macOS/Linux、DSH TUI 与远程访客不在当前支持范围。
+- **一等 DSH Agent Preset（`preset-icode` / `id: icode`）与原生 `IcodeLlmAdapter`**：
+  - 在 [cordis.patch.yml](cordis.patch.yml) 中直接声明 `preset-icode`，用户可在 DSH 原生新建页、Composer 预设选择器或通用设置中直接选用 **iCode** 预设；同时在 `ctx.llm` 注册 `icode` Provider 适配器（[src/icode-llm-adapter.js](src/icode-llm-adapter.js)），将本机 iCode `ModelProfile` 直接暴露到 DSH 原生模型选择器并支持纯 LLM 流式透传。
+- **官方 `ReactLoopAgent` 上的 `llm/stream` 协程桥（[src/icode-turn-bridge.js](src/icode-turn-bridge.js) + [backend/native_bridge.py](backend/native_bridge.py)）**：
+  - 不替换 `ReactLoopAgent`、不劫持 `window.__DSH_TRANSPORT__` 或创建隔离 iframe；仅在当前 Agent 处于 `icode` 预设（且非 `purpose` 辅助请求）时由协程桥接管 `llm/stream`，所有 turn/step、消息、工具调用、用量统计、审批与提问全部按 DSH 标准事件落盘。
+- **模式 1 双引擎互补工具**：
+  - **iCode 原生内置工具**（`read_file`、`edit_file`、`write_file`、`glob`、`grep`、`bash`/`zsh`/`pwsh`/`git_bash`、`todo_write`、`ask_user`、`sub_agent`、`view_image` 等 24 个）继续由 iCode 原生执行（保留文件沙箱、LLM 自动审核裁判、Hooks、Skills、`/diff` 快照与 `/rollback`），并通过 [src/icode-native-tools.js](src/icode-native-tools.js) 作为一等 DSH 工具镜像渲染原生 Terminal/Diff/Read/Search 卡片。
+  - **全部 DSH 生态与插件工具**（`render_ui`、`sidebar_open`、`create_goal`/`get_goal`/`update_goal`、`agent_teams_*`、`team_task_*`、`mover_*`、`timeline_*`、`session_*`、`mcp__*` 等）保留**原始无前缀名**（仅实际冲突时消歧），通过官方 `ReactLoopAgent -> ctx.tools.execute` 在真实运行中 Agent 与 `ToolStep` 上下文内原生执行，`dsh-genui`、`dsh-better-sidebar`、`dsh-goal-round-driver`、`@nanmicoder/dsh-agent-teams` 与 `dsh-ops` 守卫全部开箱即用；策略后错误经 `ModelVisibleToolError` 透出。
+- **iCode 特色功能优先（原生 DSH Client Slots + 11 条原生斜杠命令）**：
+  - 无缝挂载至 DSH 官方插槽（[src/client.js](src/client.js)、[src/icode-bridge-client.js](src/icode-bridge-client.js)）：会话顶栏（iCode Agent/审批模式切换、Git/沙箱/Hooks、快捷 Diff/Btw/运行状态）、右侧栏（顺便问 `/btw`、改动审阅 `/diff`）、会话视图（执行轨迹、任务）、用户消息回滚（`/rollback`）、悬浮伙伴（`/buddy`）、模型菜单入口（`/models`、`/agents`）、右键菜单（终端交接 `/access`、用量、压缩历史）、侧栏底部入口（`/workflow`、`/plugins`、`/settings`、`/hookLog`、`/diagnostics`），并提供 11 条原生 `/icode-*` 斜杠命令（[src/icode-commands.js](src/icode-commands.js)）。
+  - Host 仅暴露所有者鉴权的 `/icode/rpc`、SSE `/icode/events` 与 `/icode/session.export`（无 `/dsh-icode-view`、无假 WebSocket 网关）。
 
 ## 支持基线
 
 | 项 | 当前基线 |
 | --- | --- |
-| 平台 | Windows x64 |
-| DSH | Desktop/Web **0.4.0-rc.2**（bundled CLI，真实 Chrome 实测） |
-| iCode | iCode-TUI **0.43.0**（Python 3.14.9；本机 uv 安装） |
-| Node | `^24.22.3 || >=26.13.1`（Desktop 内置 Node 24.22.3；低于门槛仅诊断） |
-| 插件 | `dsh-icode@0.3.0`，仅依赖 `ws 8.23.4`，DSH `engines.dsh=0.4.0-rc.2` |
-
-
-## 功能概览
-
-- **双后端与原生会话**：工作区、会话搜索、草稿、模型/Agent、伙伴、上下文/用量、审批、附件、终端、轨迹与导出；原生 28 条主命令、5 个别名、22 条扩展命令可从输入框或面板进入，详见 [功能核对表](docs/COVERAGE.md)。
-- **扩展能力**：/workflow 七阶段校验/运行/回退/导出，/guide 中英指南，/diagram 离线 Mermaid 子集，/rsi 管理，插件/MCP/技能/Hooks、回滚、顺便问、文件差异、迁移。
-- **隔离与稳健性**：配置根/原生数据分离；iframe 存储采用 dsh-icode: 命名空间、SW 注册显式拒绝；view.json 损坏有备份、安全默认与可见恢复诊断，持久恢复失败不静默。
-
-详见 [使用说明](docs/DETAIL.md)（[English](docs/DETAIL.en.md)）与 [入口核对](docs/ENTRY-AUDIT.md)。
-
-![会话标签与侧栏](docs/session-tabs.png)
+| DSH | Desktop/Web **0.4.0-rc.2**（真实 CLI & Cordis 端到端实测） |
+| iCode | iCode-TUI **0.43.0**（Python 3.14；本机 uv / venv） |
+| Node | `^24.22.3 || >=26.13.1` |
+| 插件 | `dsh-icode@0.3.0`，`engines.dsh=0.4.0-rc.2` |
 
 ## 安装与启动
 

@@ -92,6 +92,7 @@ from configuration import Configuration
 from resources import resource_rpc
 from management import Management
 from migration import Migration
+from native_bridge import NativeBridge
 from search import search_stream, fold_page
 
 
@@ -115,6 +116,7 @@ class Backend:
         self.config = Configuration(self)
         self.management = Management(self)
         self.migration = Migration(self)
+        self.native_bridge = NativeBridge(self)
         self.history_writer = support.PromptHistoryWriter()
         self.instance_id = uuid4().hex
         self.creation = asyncio.Lock()
@@ -172,6 +174,9 @@ class Backend:
                 model = meta.model_profile_id if meta.model_profile_id in self.models else self.default_model
                 previous = chat
                 chat = Chat(self, sid, path, model, meta.agent_profile or self.default_agent, meta)
+                binding = self.native_bridge.bindings.get(sid)
+                if isinstance(binding, dict) and binding.get("mode") in ("manual", "auto", "bypass"):
+                    chat.mode = binding["mode"]
                 if previous:
                     # Attachments belong to this Web draft, including while a
                     # separate iCode process writes to the same native chat.
@@ -251,6 +256,7 @@ class Backend:
 
     def profiles_changed(self):
         self.publish("$events", {"type": "emit", "event": "llm/models-updated", "args": []})
+        self.publish("$events", {"type": "emit", "event": "icode/models-updated", "args": []})
         self.publish("$events", {"type": "emit", "event": "settings/document-updated",
                                  "args": ["agent-preset-registry"]})
 
@@ -259,14 +265,26 @@ class Backend:
             raise ValueError("找不到 iCode 会话，请刷新页面")
         return self.chats[sid]
 
+    async def resolve_chat(self, sid):
+        if sid in self.chats:
+            return self.chats[sid]
+        chat = await self.native_bridge.resolve_chat(sid)
+        if chat is not None:
+            return chat
+        raise ValueError("找不到 iCode 会话，请刷新页面")
+
     async def open(self, stream_id, method, args):
         req = args.get("request", args)
         if not self.compat["ok"]:
             raise compat.IncompatibleIcode(self.compat["message"])
+        if method == "bridge/turn":
+            return await self.native_bridge.open_turn(stream_id, args)
+        if method == "bridge/llm-stream":
+            return await self.native_bridge.open_llm_stream(stream_id, args)
         sid = None
         if method == "session/follow":
             sid = req["address"]["sessionId"]
-            chat = self.chat(sid)
+            chat = await self.resolve_chat(sid)
             await chat.history()
             frame = chat.snapshot(req)
         elif method == "$events":
@@ -281,9 +299,9 @@ class Backend:
                                                   if c.read_state["completedTurn"] or c.read_state["manualUnread"]]}
         elif method == "job/list":
             sid = req["sessionId"]
-            frame = self.chat(sid).job_rows()
+            frame = (await self.resolve_chat(sid)).job_rows()
         elif method == "job/follow":
-            return await follow_job(self, stream_id, self.chat(req["sessionId"]), req)
+            return await follow_job(self, stream_id, await self.resolve_chat(req["sessionId"]), req)
         elif method == "session/searchStream":
             return await search_stream(self, stream_id, req)
         else:
@@ -331,10 +349,23 @@ class Backend:
             return {"sessionId": chat.id, "agentPreset": chat.preset}
 
     async def command(self, method, args, tools):
-        req = args.get("request", args)
+        req = args.get("request", args) if isinstance(args, dict) else {}
+        if req is None:
+            req = {}
         i18n.ensure_locale(args=args, persisted=getattr(self, "settings", None).locale if getattr(self, "settings", None) is not None else None)
         if method != "backend/info" and not self.compat["ok"]:
             raise compat.IncompatibleIcode(i18n.translate(self.compat["message"]))
+        if method.startswith("bridge/"):
+            return await self.native_bridge.command(method.split("/", 1)[1], req, tools)
+        if isinstance(req, dict):
+            addr = req.get("address")
+            bound_sid = (req.get("sessionId") or req.get("agentId")
+                         or (addr.get("sessionId") if isinstance(addr, dict) else None)
+                         or (args.get("agentId") if isinstance(args, dict) else None)
+                         or (args.get("sessionId") if isinstance(args, dict) else None))
+            if (isinstance(bound_sid, str) and bound_sid and bound_sid not in self.chats
+                    and self.native_bridge.has_chat_binding(bound_sid)):
+                await self.native_bridge.resolve_chat(bound_sid)
         if method.startswith("workflow/"):
             return await self.flows.command(method.split("/")[1], req, tools)
         if method.startswith("config/"):
@@ -585,7 +616,11 @@ class Backend:
                 # for chat.lock).
                 return await chat.fork(req)
             async with chat.lock:
-                return await chat.session_action(method.split("/")[1], req, tools)
+                result = await chat.session_action(method.split("/")[1], req, tools)
+                if method == "session/delete" and sid in self.native_bridge.bindings:
+                    self.native_bridge.bindings.pop(sid, None)
+                    self.spaces.save()
+                return result
         # No DSH account, credential management, computer control or scheduled
         # tasks are delegated through iCode. These describe unavailable features.
         optional = {
@@ -635,8 +670,13 @@ class Backend:
             kind = msg["kind"]
             if kind == "close":
                 self.streams.pop(msg["id"], None)
+                self.native_bridge.on_stream_closed(msg["id"])
             elif kind == "tool-result":
                 self.tools.receive(msg)
+            elif kind == "bridge-reply":
+                task = asyncio.create_task(self.native_bridge.handle_reply(msg))
+                self.ops.add(task)
+                task.add_done_callback(self.ops.discard)
             elif kind in ("call", "open"):
                 if kind == "open":
                     self.streams[msg["id"]] = ("", None)

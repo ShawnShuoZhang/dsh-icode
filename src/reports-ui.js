@@ -381,7 +381,7 @@
     const markdown=await session('export')
     const url=new URL('icode/session.export',document.baseURI)
     url.searchParams.set('sessionId',sessionId)
-    show(row(primary(tr('k0863'),()=>e('a',{href:url.href,download:sessionId+'.zip'}).click()),
+    show(row(primary(tr('k0863'),()=>api.downloadUrl?api.downloadUrl(url.href,sessionId+'.zip'):e('a',{href:url.href,download:sessionId+'.zip'}).click()),
       action('download',tr('k0864'),()=>download(sessionId+'.md',markdown,'text/markdown')),
       copyButton(tr('k0865'),markdown),jump('trajectory')),
       p(tr('k0866')),pre(markdown))

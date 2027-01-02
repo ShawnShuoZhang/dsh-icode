@@ -118,8 +118,6 @@ export async function desktop(action) {
   }
   const runtime = findDesktop()
   if (!installed || !linkedHere(profile)) {
-    try { import.meta.resolve('ws') }
-    catch { throw new Error('插件缺少 ws。请使用完整 ZIP，或先在源码目录运行 npm ci。') }
     const path = relative(root,runtime.exe)
     if (!path.startsWith('..'+sep) && !isAbsolute(path))
       throw new Error('请把插件目录与 Desktop 安装目录分开存放。')

@@ -4,10 +4,6 @@ pushd "%~dp0"
 set "action=start"
 if /I "%~1"=="install" set "action=install"
 if /I "%~1"=="remove" set "action=remove"
-if not "%action%"=="remove" if not exist "node_modules\ws\package.json" (
-  call npm.cmd ci --omit=dev --no-audit --no-fund
-  if errorlevel 1 goto failed
-)
 if defined DSH_DESKTOP_EXE if not exist "%DSH_DESKTOP_EXE%" (
   echo DSH_DESKTOP_EXE does not point to DeepSeek Harness.exe.
   goto failed

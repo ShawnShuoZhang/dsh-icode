@@ -19,13 +19,12 @@
   }
   api.panel.alert=info=>{
     const {sessionId,flow,sound,popup,suppress,type}=info
-    if(suppress&&document.hasFocus()&&!document.hidden&&!window.frameElement?.hidden)return
+    if(suppress&&document.hasFocus()&&!document.hidden)return
     const labels={approval_required:tr('k1126'),ask_user:tr('k1127'),turn_complete:tr('k1128'),turn_error:tr('k1129')}
     const text=(flow?tr('k1130'):'iCode')+' · '+labels[type]
     if(popup){
       const select=async()=>{
         window.top.focus()
-        if(window.frameElement?.hidden)await parent.dshIcode.activate('icode')
         if(flow)await api.panel.open('workflow',{key:flow})
         else{
           await api.panel.choose(sessionId)

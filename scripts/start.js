@@ -1,4 +1,4 @@
-import {existsSync, mkdirSync, writeFileSync} from 'node:fs'
+import {mkdirSync, readFileSync, writeFileSync} from 'node:fs'
 import {spawnSync} from 'node:child_process'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
@@ -45,14 +45,14 @@ async function run() {
     if (!isInstalled(profile)) {
       const dir = join(root, '.local')
       const path = join(dir, 'dsh-icode.yml')
-      const url = pathToFileURL(join(root, 'src', 'index.js')).href
+      const entryUrl = pathToFileURL(join(root, 'src', 'index.js')).href
+      const nativeToolsUrl = pathToFileURL(join(root, 'src', 'icode-native-tools.js')).href
       mkdirSync(dir, {recursive:true})
-      writeFileSync(path, '- insert:\n    - id: dsh-icode\n      name: ' + JSON.stringify(url) + '\n')
+      const patchText = readFileSync(join(root, 'cordis.patch.yml'), 'utf8')
+        .replace(/^(\s*name:\s*)dsh-icode$/m, '$1' + JSON.stringify(entryUrl))
+        .replace(/^(\s*name:\s*)dsh-icode\/native-tools$/m, '$1' + JSON.stringify(nativeToolsUrl))
+      writeFileSync(path, patchText)
       overlay.push('--patch', path)
-    }
-    if (!existsSync(join(root, 'node_modules', 'ws', 'package.json'))) {
-      // A bundled installation can also resolve ws from its parent.
-      try { import.meta.resolve('ws') } catch { throw new Error('请在插件目录执行 npm ci。') }
     }
     cliArgs = ['web', ...overlay, ...args]
   }

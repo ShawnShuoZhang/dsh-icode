@@ -58,9 +58,9 @@ export function pythonPath() {
 // A single, lazy, private pipe. Browser input can only make UI requests.
 // Tool execution messages are accepted exclusively from this child.
 export class Worker {
-  constructor(tools, logger) {
-    this.tools = tools
-    this.logger = logger
+  constructor(tools = null, logger = console) {
+    this.tools = tools ?? null
+    this.logger = logger ?? console
     this.pending = new Map()
     this.streams = new Map()
     this.calls = new Map()
@@ -84,25 +84,28 @@ export class Worker {
       this.child = undefined
       if (proc.exitCode === null) proc.kill()
       for (const item of this.pending.values()) item.reject(error)
-      for (const item of this.streams.values()) item.fail(error)
+      for (const item of this.streams.values()) {
+        try { item?.fail?.(error) } catch { /* ignore failing sink during teardown */ }
+      }
       for (const call of this.calls.values()) call.abort()
       this.pending.clear()
       this.calls.clear()
       this.streams.clear()
-      if (!this.closed) this.logger.warn(error.message)
+      if (!this.closed) this.logger?.warn?.(error.message)
     }
     proc.on('error', () => fail(new Error(tr('k1599'))))
     proc.stdin.on('error', () => fail(new Error(tr('k1600'))))
     proc.on('exit', code => fail(new Error(code===78?tr('k1601'):
       tr('k1602') + code + tr('k1603'))))
-    createInterface({ input: proc.stderr }).on('line', line => {
+    createInterface({ input: proc.stderr, crlfDelay: Infinity }).on('line', line => {
       // Never forward model configuration or raw tool output to the browser.
-      if (process.env.DSH_ICODE_DEBUG === '1') this.logger.warn('[iCode] ' + line.slice(0, 500))
+      if (process.env.DSH_ICODE_DEBUG === '1') this.logger?.warn?.('[iCode] ' + line.slice(0, 500))
     })
-    createInterface({ input: proc.stdout }).on('line', line => {
-      if (this.child !== proc) return
+    createInterface({ input: proc.stdout, crlfDelay: Infinity }).on('line', line => {
+      if (this.child !== proc || !line) return
       let message
       try { message = JSON.parse(line) } catch { return }
+      if (!message || typeof message !== 'object') return
       const { kind, id, result, error, value } = message
       if (kind === 'reply') {
         const item = this.pending.get(id)
@@ -111,12 +114,20 @@ export class Worker {
         if (error) item.reject(new Error(error))
         else item.resolve(result)
       }
-      if (kind === 'data') this.streams.get(id)?.send(value)
+      if (kind === 'data') {
+        try { this.streams.get(id)?.send?.(value) } catch (err) {
+          this.logger?.warn?.('[dsh-icode] stream sink error: ' + (err?.message || String(err)))
+        }
+      }
       if (kind === 'end') {
         const item = this.streams.get(id)
         this.streams.delete(id)
-        if (error) item?.fail(new Error(error))
-        else item?.end()
+        try {
+          if (error) item?.fail?.(new Error(error))
+          else item?.end?.()
+        } catch (err) {
+          this.logger?.warn?.('[dsh-icode] stream end sink error: ' + (err?.message || String(err)))
+        }
       }
       if (kind === 'tool') void this.execute(proc, message)
       if (kind === 'cancel-tool') this.calls.get(id)?.abort()
@@ -125,6 +136,12 @@ export class Worker {
 
   async execute(proc, message) {
     const {id, name, args, sessionId, cwd} = message
+    if (!this.tools || typeof this.tools.execute !== 'function') {
+      if (this.child === proc) {
+        this.sendToolResult(id, { error: 'DSH tool bridge is unavailable', modelVisible: true })
+      }
+      return
+    }
     const controller = new AbortController()
     this.calls.set(id, controller)
     try {
@@ -139,7 +156,18 @@ export class Worker {
   }
 
   write(message) {
-    if (this.child?.stdin.writable) this.child.stdin.write(JSON.stringify(message) + '\n')
+    if (this.child?.stdin?.writable) this.child.stdin.write(JSON.stringify(message) + '\n')
+  }
+
+  sendBridgeReply(payload) {
+    const { kind: _kind, ...rest } = payload && typeof payload === 'object' ? payload : {}
+    this.write({ kind: 'bridge-reply', ...rest })
+  }
+
+  sendToolResult(id, payload = {}) {
+    const body = payload && typeof payload === 'object' ? payload : { result: payload }
+    const { kind: _kind, id: _id, ...rest } = body
+    this.write({ kind: 'tool-result', id, ...rest })
   }
 
   async call(method, args, signal) {
@@ -153,12 +181,12 @@ export class Worker {
       'icode/runtime', 'workflow/start', 'workflow/retry'].includes(method)
     const request=args?.request??args??{}
     const context={sessionId:args?.sessionId??request?.sessionId??'', cwd:args?.cwd??request?.cwd??''}
-    let tools = wantsTools ? this.tools.catalog(context) : undefined
+    let tools = wantsTools && typeof this.tools?.catalog === 'function' ? this.tools.catalog(context) : undefined
     if (tools && typeof tools.then === 'function') tools = await tools
     signal?.throwIfAborted()
-    const toolStatus = wantsTools ? this.tools.status?.() : undefined
+    const toolStatus = wantsTools ? this.tools?.status?.() : undefined
     if (toolStatus?.problem) this.logger?.warn?.('[dsh-icode] ' + toolStatus.summary)
-    if (tools && process.env.DSH_ICODE_DEBUG === '1') this.logger.info('iCode tools: ' + tools.map(t => t.name).join(', '))
+    if (tools && process.env.DSH_ICODE_DEBUG === '1') this.logger?.info?.('iCode tools: ' + tools.map(t => t.name).join(', '))
     const id = randomUUID()
     const pending = Promise.withResolvers()
     this.pending.set(id, pending)
@@ -185,10 +213,30 @@ export class Worker {
     this.ensure()
     const id = randomUUID()
     this.streams.set(id, sinks)
-    this.write({kind:'open', method, args, id, ...(locale?{locale}:{})})
+    try {
+      this.write({kind:'open', method, args: args ?? {}, id, ...(locale?{locale}:{})})
+    } catch (error) {
+      this.streams.delete(id)
+      throw error
+    }
     return () => {
       if (this.streams.delete(id)) this.write({kind:'close', id})
     }
+  }
+
+  async restart() {
+    if (this.closed) throw new Error('iCode plugin unloaded')
+    for (const call of this.calls.values()) call.abort()
+    const proc = this.child
+    if (proc) {
+      const done = new Promise(resolve => proc.once('close', resolve))
+      try { proc.stdin.end() } catch {}
+      const timer = setTimeout(() => {
+        try { proc.kill() } catch {}
+      }, 5000)
+      try { await done } finally { clearTimeout(timer) }
+    }
+    this.ensure()
   }
 
   async close() {

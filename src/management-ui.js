@@ -110,8 +110,44 @@
   pages.sandbox=async ctx=>{
     if(ctx.job)return watch(ctx,ctx.job)
     const {call,show,go}=ctx
+    const bi=(zh,en)=>((globalThis.__DSH_ICODE_I18N__?.active||'zh')==='zh'?zh:en)
     const run=(op,extra)=>call('manage/run',{area:'sandbox',op,...extra})
-    const [data,grants,{sandbox}]=await Promise.all([run('status'),run('grants'),call('backend/info')])
+    const [data,grants,info]=await Promise.all([
+      run('status').catch(err=>({supported:false,error:err?.message||String(err)})),
+      run('grants').catch(()=>[]),
+      call('backend/info'),
+    ])
+    const sandbox=info?.sandbox||{state:'inactive',requested:false,mechanism:'',reasons:[]}
+    const grantList=Array.isArray(grants)?grants:[]
+    const eventList=Array.isArray(data?.events)?data.events:[]
+    const backends=data?.backends&&typeof data.backends==='object'?data.backends:{}
+    const backendChoices=[['process',bi('process（本地进程沙箱）','process (OS file sandbox)')],
+      ['jiuwenbox',bi('jiuwenbox（容器沙箱）','jiuwenbox (container sandbox)')]]
+    const currentBackend=data?.selected_backend&&['process','jiuwenbox'].includes(data.selected_backend)
+      ?data.selected_backend:'process'
+    const backendPicker=select(backendChoices,currentBackend)
+    const enabledNext=Boolean(data?.enabled_at_next_start||data?.selected_enabled)
+    const activeNow=sandbox.state==='active'||Boolean(data?.active_in_this_process)
+    const needsRestart=enabledNext!==activeNow
+    const applyToggle=async enable=>{
+      const chosen=backendPicker.value||'process'
+      const values=enable
+        ?{'sandbox.backend':chosen,'sandbox.enabled':true,'sandbox.files.enabled':chosen==='process'}
+        :{'sandbox.enabled':false,'sandbox.files.enabled':false}
+      await call('config/saveSettings',{scope:'user',values})
+      notify(enable
+        ?bi('已开启沙箱配置（'+chosen+'），点击「重启后端立即生效」应用。','Sandbox enabled ('+chosen+'). Restart iCode backend to activate.')
+        :bi('已关闭沙箱配置，点击「重启后端立即生效」解除隔离。','Sandbox disabled. Restart iCode backend to apply.'))
+      await go('sandbox')
+    }
+    const restartBackend=async()=>{
+      if(!confirm(bi('立即重启 iCode 后端进程以应用最新沙箱隔离配置？（不会重启 DSH）',
+        'Restart the iCode backend worker now to apply sandbox settings? (DSH stays open)')))return
+      const res=await call('bridge/restartWorker',{})
+      const st=res?.sandbox?.state||'inactive'
+      notify(bi('iCode 后端已重启 · 当前沙箱状态：'+st,'iCode backend restarted · Sandbox: '+st))
+      await go('sandbox')
+    }
     const probe=async()=>{
       if(!confirm(tr('k0556')))return
       const r=await run('probe',{confirm:true,background:true})
@@ -119,12 +155,25 @@
     }
     show(row(name(tr('k0557')),code(sandbox.state),small(sandbox.mechanism||''),filler(),jump('settings',tr('k0558'),{filter:'sandbox.'})),
       sandbox.requested&&sandbox.state!=='active'?warn(tr('k0559')):null,
-      sandbox.reasons.map(reason=>small(reason)),small(tr('k0560')),
-      row(name(tr('k0561')),code(data.selected_backend||tr('k0562'))),
-      Object.entries(data.backends||{}).map(([key,r])=>card(row(name(key),code(r.supported?tr('k0563'):tr('k0564'))),
+      needsRestart?warn(bi('沙箱配置与当前运行状态不一致，请点击「重启后端立即生效」应用最新隔离策略。',
+        'Sandbox configuration differs from the running worker. Restart the iCode backend to apply.')):null,
+      (sandbox.reasons||[]).map(reason=>small(reason)),small(tr('k0560')),
+      card(
+        row(name(bi('沙箱快速控制','Sandbox quick control')),filler(),
+          code(activeNow?bi('运行中','Active'):bi('未激活','Inactive'))),
+        row(backendPicker,
+          enabledNext
+            ?danger(bi('关闭沙箱','Disable sandbox'),()=>applyToggle(false))
+            :primary(bi('开启沙箱','Enable sandbox'),()=>applyToggle(true)),
+          needsRestart
+            ?primary(bi('重启后端立即生效','Restart backend now'),restartBackend)
+            :button(bi('重启 iCode 后端','Restart iCode backend'),restartBackend))),
+      row(name(tr('k0561')),code(data?.selected_backend||tr('k0562'))),
+      Object.entries(backends).map(([key,r])=>card(row(name(key),code(r.supported?tr('k0563'):tr('k0564'))),
         small(r.live_check||r.mechanism))),more(tr('k0565'),pre(data)),
       row(button(tr('k0566'),probe),jump('approval')),await jobs(ctx,'sandbox'),
-      title(tr('k0567')),grants.length?grants.map(g=>card(row(code(g.kind),name(g.path),filler(),
+      eventList.length?card(title(bi('最近沙箱拦截/审计事件','Recent sandbox events')),pre(eventList)):null,
+      title(tr('k0567')),grantList.length?grantList.map(g=>card(row(code(g.kind),name(g.path),filler(),
         danger(tr('k0568'),async()=>{
           if(!confirm(tr('k0569')+g.id+tr('k0432')))return
           const out=await run('grants',{revoke:g.id,confirm:true})

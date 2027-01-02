@@ -36,7 +36,7 @@
   }
   function render(){
     clearTimeout(timer)
-    if(document.hidden||!api.selected()||!portraits.size)return
+    if(document.hidden||!api.selected?.()||!portraits.size)return
     const now=performance.now()
     let delay=Infinity
     for(const [image,anim] of portraits){
@@ -82,7 +82,7 @@
   function displayReply(){
     notice?.remove()
     notice=null
-    if(reply&&(!api.selected()||reply.sessionId!==api.panel.current())){
+    if(reply&&(!api.selected?.()||reply.sessionId!==api.panel?.current?.())){
       clearTimeout(expiry)
       reply=null
     }
@@ -155,13 +155,40 @@
         if(panel)observer.observe(panel)
       }
       const block=panel?.getBoundingClientRect()
+      const dockBlocks=[]
+      const seen=new Set()
+      const collect=parent=>{
+        if(!parent||!parent.children)return
+        for(const el of parent.children){
+          if(seen.has(el)||el===card||el===node||el.contains(anchor)||el.contains(card)||card.contains(el))continue
+          seen.add(el)
+          if(typeof getComputedStyle==='function'&&getComputedStyle(el).visibility==='hidden')continue
+          const r=el.getBoundingClientRect()
+          if(r.width>0&&r.height>0&&r.height<area.height*0.45&&r.bottom>=box.top-120&&r.top<=box.bottom+12){
+            dockBlocks.push(r)
+          }
+        }
+      }
+      if(seat){
+        let cur=card
+        while(cur&&cur!==seat){
+          if(cur.parentElement)collect(cur.parentElement)
+          cur=cur.parentElement
+        }
+        collect(seat)
+        if(seat.parentElement)collect(seat.parentElement)
+      }
+      if(content&&content!==seat&&content!==seat?.parentElement)collect(content)
+      const aboveDockBlocks=dockBlocks.filter(r=>r.top<box.top&&r.bottom<=box.bottom+12)
+      const topAnchor=Math.min(box.top,...aboveDockBlocks.map(r=>r.top))
       const minX=area.left+4,maxX=Math.max(minX,area.left+viewport.clientWidth-w-4)
       const minY=area.top+4,maxY=Math.max(minY,area.top+viewport.clientHeight-h-4)
       const left=box.left-w-8,right=box.right+8
       const middle=box.top+Math.max(0,Math.min(116,box.height)-h)/2
-      const top=box.top-h-4
+      const top=topAnchor-h-4
       const overlaps=(x,y,r)=>r&&r.width>0&&x<r.right+2&&x+w>r.left-2&&y<r.bottom+2&&y+h>r.top-2
-      const beside=(x,y)=>x>=minX&&x<=maxX&&!overlaps(x,y,block)
+      const overlapsDock=(x,y)=>dockBlocks.some(r=>overlaps(x,y,r))
+      const beside=(x,y)=>x>=minX&&x<=maxX&&!overlaps(x,y,block)&&!overlapsDock(x,y)
       let x,y,scale=1
       if(drag?.moving){
         x=drag.x
@@ -188,14 +215,14 @@
           else y=Math.max(minY,top)
         }
         if(overlaps(x,y,block))x=clamp(block.left-w-8,minX,maxX)
-        if(overlaps(x,y,box))y=Math.max(minY,top)
+        if(overlaps(x,y,box)||overlapsDock(x,y))y=Math.max(minY,top)
         const hero=content?.dataset.contentPhase==='hero'
         const selectors=hero&&seat?[...seat.querySelectorAll('button')].filter(el=>!card.contains(el))
           .map(el=>el.getBoundingClientRect()).filter(r=>r.width):[]
         const coversPicker=()=>selectors.some(r=>overlaps(x,y,r))
         if(coversPicker())x=maxX
-        if(coversPicker()&&box.top-155-h>=minY)y=box.top-155-h
-        if(coversPicker()||overlaps(x,y,box)){
+        if(coversPicker()&&topAnchor-155-h>=minY)y=topAnchor-155-h
+        if(coversPicker()||overlaps(x,y,box)||overlapsDock(x,y)){
           // A long draft can consume the whole scroll area on a phone.
           // Use the empty end of the header until there is room again.
           const size=Math.min(w,hero?38:36)
@@ -210,6 +237,12 @@
     const schedule=()=>{if(!raf)raf=requestAnimationFrame(place)}
     const observer=new ResizeObserver(schedule)
     for(const el of [viewport,card,seat,node])if(el)observer.observe(el)
+    const seatMutation=typeof MutationObserver==='function'?new MutationObserver(schedule):null
+    if(seatMutation){
+      if(seat)seatMutation.observe(seat,{childList:true})
+      if(seat?.parentElement)seatMutation.observe(seat.parentElement,{childList:true})
+      if(content&&content!==seat&&content!==seat?.parentElement)seatMutation.observe(content,{childList:true})
+    }
     on(window,'resize',schedule)
     on(window,'icode:show',schedule)
     on(window,'icode:buddy-position',schedule)
@@ -257,7 +290,7 @@
       moved=false
     },{capture:true})
     place()
-    return ()=>{events.abort();observer.disconnect();cancelAnimationFrame(raf)}
+    return ()=>{events.abort();observer.disconnect();seatMutation?.disconnect();cancelAnimationFrame(raf)}
   }
   api.buddyFloat={mount,animate,bindReply,pet,displayReply,moved:()=>!!position,reset:()=>save(null)}
 })()

@@ -3,7 +3,7 @@
 (() => {
   const tr=globalThis.__DSH_ICODE_I18N__.t
   const api=window.dshIcode
-  if(!api?.isIcode) return
+  if(!api) return
   const pages={}, titles={
     sessions:tr('k0623'), workspace:tr('k0624'), workflow:tr('k0109'), btw:tr('k0625'), tasks:tr('k0626'),
     diff:tr('k0627'),rollback:tr('k0628'),usage:tr('k0629'),trajectory:tr('k0630'),runtime:tr('k0106'),
@@ -23,15 +23,23 @@
     'guide','diagnostics','man','help','palette','theme','language'])
   // Keep DSH's active workspace or editor mounted beneath transient dialogs.
   const dialogPages=new Set(['settings','hookLog','debug','forked','rename','usage','fold','runtime'])
+  // Global iCode management pages can open from any DSH session (or welcome screen).
+  const globalPages=new Set(['sessions','workspace','workflow','plugins','tools','models','agents',
+    'skills','mcp','hooks','sandbox','shortcuts','rsi','grants','migrate','guide','diagnostics',
+    'man','help','palette','theme','language','settings','buddy','hookLog','debug'])
   const sidePages=new Set(['btw','diff'])
   const sessionViews={trajectory:titles.trajectory,tasks:titles.tasks}
-  const initializedPins=new WeakSet()
+  const boundSessions=new Set()
   let services={}, activeView, overlayView, host, header, sessionView
-  // DSH's layout.selectPanel() aborts the layout's pending navigation. During
-  // an iframe rebuild the native workspace service may still be restoring its
-  // saved session even though the plugin can already read that session id.
-  // Only call the native layout switch after DSH owns a restored main view;
-  // an older/mocked host without that service keeps the previous behavior.
+  async function ensureBound(sessionId){
+    if(!sessionId||boundSessions.has(sessionId))return
+    if(typeof api.isIcodeSession==='function'&&!api.isIcodeSession(sessionId))return
+    try{
+      await request('bridge/bind',{sessionId})
+      boundSessions.add(sessionId)
+    }catch{ /* Let the underlying panel RPC surface any real error. */ }
+  }
+  const clearBound=id=>{if(id)boundSessions.delete(id)}
   function nativeMainViewReady(){
     try{
       const workspace=services.service?.('uiWorkspace')
@@ -41,7 +49,10 @@
   }
   const topView=()=>overlayView||activeView||sessionView
   const changed=()=>window.dispatchEvent(new Event('icode:view'))
-  const current=()=>services.active?.() || JSON.parse(localStorage.getItem('dsh.sessions.current')||'{}').sessionId
+  const current=()=>{
+    if(typeof services.active==='function')return services.active()||''
+    try{return JSON.parse(localStorage.getItem('dsh.sessions.current')||'{}').sessionId||''}catch{return ''}
+  }
   const e=(tag,props,...children)=>{
     const node=document.createElement(tag)
     for(const [k,v] of Object.entries(props||{})){
@@ -257,7 +268,7 @@
     if(activePanelId===key&&typeof layout?.selectPanel==='function'&&nativeMainViewReady()){
       try{layout.selectPanel(null)}catch(error){api.panel?.error?.(tr('k0667')+(error?.message||error))}
       requestAnimationFrame(()=>{
-        if(api.selected()&&!activeView)document.querySelector('[data-composer-input]')?.focus({preventScroll:true})
+        if(!activeView)document.querySelector('[data-composer-input]')?.focus({preventScroll:true})
       })
     }
   }
@@ -289,13 +300,7 @@
   // The native session header disappears on the empty welcome screen.
   function connectSession(sessionId,navigation){
     if(!navigation?.selectView)return
-    const {selectView,setPinned,hooks}=navigation
-    // DSH exposes its own per-window pin store. Start the developer request
-    // table in More once, then respect any explicit re-pin across sessions.
-    if(setPinned&&hooks?.entryActions?.getSnapshot()&&!initializedPins.has(setPinned)){
-      initializedPins.add(setPinned)
-      setPinned('trajectory',false)
-    }
+    const {selectView,hooks}=navigation
     const connection={sessionId,selectView,hooks}
     header=connection
     return ()=>{if(header===connection)header=undefined}
@@ -337,12 +342,13 @@
     let frame,link
     const clicked=ev=>{
       const trigger=ev.target.closest?.(statButtons)
-      if(!trigger||!api.selected())return
+      if(!trigger)return
       const id=statReport(trigger)
       if(!id)return
       const sessionId=current()
+      if(!sessionId||!(api.isIcodeSession?.(sessionId)??api.selected?.()))return
       const anchor=trigger.parentElement.style.anchorName
-      if(!sessionId||!anchor)return
+      if(!anchor)return
       cancelAnimationFrame(frame)
       frame=requestAnimationFrame(()=>{
         if(!trigger.isConnected||trigger.ariaExpanded!=='true'||current()!==sessionId)return
@@ -375,7 +381,7 @@
     const {signal}=view.abort
     let dirty=false,timer
     const refresh=()=>{
-      if(!dirty||!api.selected()||document.hidden)return
+      if(!dirty||document.hidden||!(api.isIcodeSession?.(view.sessionId)??api.selected?.()))return
       // Leave selection, export format and expanded records intact while reading.
       if(view.contents.querySelector('details[open],.di-session-data,[aria-expanded=true],input:focus,select:focus')||view.edited){
         const button=view.frame.querySelector('.di-refresh')
@@ -415,9 +421,9 @@
     return ()=>dispose(view)
   }
   async function open(name,options={}){
-    if(!api.selected())return
     if(!Object.hasOwn(pages,name))return error(tr('k0673'))
-    let sessionId=options.sessionId||current()
+    let sessionId=options.sessionId||current()||''
+    const isGlobal=globalPages.has(name)||!!options.flow
     const side=sidePages.has(name)
     const overlay=dialogPages.has(name)||side
     if(overlayView&&close()===false)return
@@ -433,6 +439,7 @@
     if(side&&sessionId&&sessionId===current()&&!options.flow&&!activeView&&innerWidth>=768){
       const right=services.service?.('sidebarRight')
       if(right){
+        await ensureBound(sessionId)
         right.openTab('icode-'+name)
         if(name==='btw'&&options.args?.trim()){
           await request('session/side',{sessionId,question:options.args})
@@ -450,19 +457,15 @@
       activeView=view
     }
     const live=()=>!abort.signal.aborted
-    // Keep the initial DSH navigation alive until it has restored the native
-    // main session. A persisted selection can make sessionId truthy while
-    // uiWorkspace.mainReference is still unset during that async restoration;
-    // calling selectPanel earlier would abort it and leave the composer inert.
     const nativeMain=main&&typeof services.layout?.selectPanel==='function'
-    for(let wait=0;(!sessionId||!services.layout||(nativeMain&&!nativeMainViewReady()))&&live()&&wait<200;wait++){
+    for(let wait=0;((!isGlobal&&!sessionId)||!services.layout||(nativeMain&&!nativeMainViewReady()))&&live()&&wait<40;wait++){
       await new Promise(resolve=>setTimeout(resolve,50))
-      sessionId=options.sessionId||current()
+      sessionId=options.sessionId||current()||''
     }
     if(!live())return
-    if(!api.selected()||!sessionId||!services.layout){
+    if((!isGlobal&&!sessionId)||!services.layout){
       dispose(view)
-      if(api.selected())error(tr('k0674'))
+      error(tr('k0674'))
       return
     }
     view.sessionId=sessionId
@@ -480,13 +483,15 @@
       if(!live())return
       let pending=false
       const timer=setInterval(async()=>{
-        if(!live()||pending||document.hidden||window.frameElement?.hidden||view.slot&&!view.slot.getClientRects().length)return
+        if(!live()||pending||document.hidden||(view.slot&&!view.slot.getClientRects().length))return
         pending=true
         try{await fn()}catch(err){if(live())error(err,view);clearInterval(timer)}finally{pending=false}
       },interval)
       abort.signal.addEventListener('abort',()=>clearInterval(timer),{once:true})
     }
     try{
+      if(sessionId)await ensureBound(sessionId)
+      if(!live())return
       await pages[name]({...view,args:view.args||'',call,session,go,show,live,tick,signal:abort.signal,
         onDirty:check=>{view.isDirty=check},
         onActivity:fn=>{view.onActivity=fn},
@@ -502,7 +507,8 @@
   async function copy(text,quiet=false){
     if(!text)throw new Error(tr('k0675'))
     try{
-      if(await api.panel.writeClipboard(text)){
+      const writer=api.panel.writeClipboard||(v=>navigator.clipboard?.writeText?.(v).then(()=>true,()=>false))
+      if(await writer(text)){
         if(!quiet)notify(tr('k0005'))
         return true
       }
@@ -511,7 +517,6 @@
     return false
   }
   async function handle(result){
-    if(!api.selected())return
     try{
       if(result?.kind==='error')throw new Error(result.text)
       const ui=result?.ui
@@ -524,7 +529,7 @@
       if(ui.open) await choose(ui.open)
       if('copy' in ui)await copy(ui.copy)
       if(ui.notice)notify(ui.notice)
-      if(ui.panel==='exit'){close();return api.activate('dsh')}
+      if(ui.panel==='exit'){close();return}
       if(ui.panel==='buddy'&&/^pet(?:\s|$)/i.test(ui.args?.trim())){
         void api.buddyFloat.pet(ui.sessionId||current()).catch(err=>error(err))
         return
@@ -555,7 +560,6 @@
     }catch(err){error(err)}
   }
   async function run(line,sessionId=current(),extra={}){
-    if(!api.selected())return
     const execution=await request('commands/execute',{line,sessionId,...extra})
     return handle(execution.result)
   }
@@ -572,18 +576,19 @@
     if(labels[event.kind])status(id,labels[event.kind])
   }
   window.addEventListener('keydown',ev=>{
-    if(!api.selected()||ev.isComposing)return
+    if(ev.isComposing)return
+    if((activeView?.main||overlayView?.frame?.matches('.di-drawer'))&&ev.key==='Escape'&&!document.querySelector('dialog[open],[role="menu"]')){
+      ev.preventDefault()
+      ev.stopImmediatePropagation()
+      close()
+      return
+    }
+    if(!(api.isIcodeSession?.()??api.selected?.()))return
     if(ev.ctrlKey&&!ev.altKey&&!ev.shiftKey&&!ev.metaKey&&ev.code==='KeyG'&&
        !ev.target?.closest('.xterm')&&!document.querySelector('dialog[open],[role="dialog"][aria-modal="true"]')){
       ev.preventDefault()
       ev.stopImmediatePropagation()
       services.layout?.toggleSidebar?.()
-      return
-    }
-    if((activeView?.main||overlayView?.frame?.matches('.di-drawer'))&&ev.key==='Escape'&&!document.querySelector('dialog[open],[role="menu"]')){
-      ev.preventDefault()
-      ev.stopImmediatePropagation()
-      close()
       return
     }
     const pages={F1:'sessions',F2:'agents',F4:'models',F6:'diagnostics',F8:'guide',F9:'palette',F10:'settings',F12:'trajectory'}
@@ -599,7 +604,7 @@
       ev.stopImmediatePropagation()
       void open('history')
     }
-    if(!ev.shiftKey&&(((ev.ctrlKey||ev.metaKey)&&ev.code==='Comma')||(ev.ctrlKey&&ev.altKey&&ev.code==='KeyI'))){
+    if(!ev.shiftKey&&ev.ctrlKey&&ev.altKey&&(ev.code==='Comma'||ev.code==='KeyI')){
       if(overlayView?.name!=='settings'&&document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]'))return
       ev.preventDefault()
       ev.stopImmediatePropagation()
@@ -623,7 +628,7 @@
     locale.setLocale(id)
     return {id,native}
   }
-  api.panel={pages,titles,key,attach,dock,sessionViews,connectSession,observeDetails,linkStats,missingReports,conversation,leftMain,selectionChanged,active:()=>topView()?.name,
+  api.panel={pages,titles,key,attach,dock,sessionViews,connectSession,observeDetails,linkStats,missingReports,conversation,leftMain,selectionChanged,clearBound,ensureBound,active:()=>topView()?.name,
     bind:value=>{services=value},service:key=>services.service?.(key),
     current,open,close,choose,chooseFork,handle,run,request,copy,draft,download,notify,error,status,activity,applyLanguage,
     e,p,small,row,stack,card,title,pre,more,field,input,area,select,modelOptions,button,primary,danger,check,jump,

@@ -8,6 +8,7 @@ import shlex
 import subprocess
 import sys
 from time import monotonic
+from types import SimpleNamespace
 from uuid import uuid4
 
 from chrys.foundation.platform import get_platform
@@ -143,7 +144,10 @@ def arguments(chat, req):
             elif req.get("scope") == "workdir":
                 args += ["--workdir", chat.cwd]
             elif req.get("scope") == "workspace":
-                args += ["--workspace", chat.app.spaces.mapping[chat.id]]
+                wid = chat.app.spaces.mapping.get(chat.id) or chat.app.spaces.find(chat.cwd)
+                if not wid:
+                    raise ValueError("当前目录未关联工作区。")
+                args += ["--workspace", wid]
             elif op == "clear":
                 if not req.get("all"):
                     raise ValueError("请选择清除范围。")
@@ -162,7 +166,10 @@ def arguments(chat, req):
                         raise ValueError("当前会话尚未保存。")
                     args += ["--session", chat.native_id]
                 elif op == "activate" and req.get("scope") == "workspace":
-                    args += ["--workspace", chat.app.spaces.mapping[chat.id]]
+                    wid = chat.app.spaces.mapping.get(chat.id) or chat.app.spaces.find(chat.cwd)
+                    if not wid:
+                        raise ValueError("当前目录未关联工作区。")
+                    args += ["--workspace", wid]
                 if op == "activate" and req.get("selector"):
                     args.append("--selector="+req["selector"])
             return "approvals", args
@@ -282,8 +289,28 @@ class Management:
         return {"handle": preview.handle, "digest": preview.digest, "purpose": preview.purpose,
                 "cwd": chat.cwd, "plan": safe(preview.payload)}
 
+    async def _resolve_chat(self, req):
+        sid = str(req.get("sessionId") or "").strip() if isinstance(req, dict) else ""
+        if sid and sid in self.app.chats:
+            return self.app.chats[sid]
+        if sid and getattr(self.app, "native_bridge", None) is not None:
+            chat = await self.app.native_bridge.resolve_chat(sid)
+            if chat is not None:
+                return chat
+        raw_cwd = req.get("cwd") if isinstance(req, dict) else None
+        cwd = raw_cwd if isinstance(raw_cwd, str) and raw_cwd and Path(raw_cwd).is_dir() else str(Path.cwd())
+        return SimpleNamespace(
+            id=sid or "__global__",
+            native_id=None,
+            cwd=cwd,
+            preset=self.app.default_agent,
+            model=self.app.default_model,
+            host=None,
+            app=self.app,
+        )
+
     async def command(self, action, req):
-        chat = self.app.chat(req["sessionId"])
+        chat = await self._resolve_chat(req)
         if action == "plugin":
             try:
                 if req.get("background") and req.get("handle"):
