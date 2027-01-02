@@ -7,6 +7,11 @@
 // the same raw tool call through the real host tool pipeline with that Agent.
 // iCode remains the model/conversation owner; this shadow Agent only supplies
 // the DSH host's session/agent scope and native tool runtime.
+import {randomUUID} from 'node:crypto'
+import {appendFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+
 class DeclaredToolStep {
   constructor(agent, declarations) {
     this.agent = agent
@@ -28,6 +33,16 @@ export class DshHostRuntime {
     this.closed = false
     this.catalogCache = null
     this.catalogPending = null
+    this.nonce = randomUUID().slice(0, 8)
+  }
+
+  recordError(stage, context, error) {
+    try {
+      const payload = {time:new Date().toISOString(), stage, name:context.name, workerSessionId:context.sessionId,
+        cwd:context.cwd, message:String(error?.message || error), cause:String(error?.cause?.message || ''),
+        stack:String(error?.stack || '').slice(0, 4000), causeStack:String(error?.cause?.stack || '').slice(0, 4000)}
+      appendFileSync(join(tmpdir(), 'dsh-icode-host-error.log'), JSON.stringify(payload) + '\n')
+    } catch {}
   }
 
   attach(scope) {
@@ -68,8 +83,13 @@ export class DshHostRuntime {
     if (existing) return existing.agent
     if (this.creating.has(sessionId)) return this.creating.get(sessionId)
     const pending = (async () => {
-      const handle = await this.createAgent(sessionId, cwd)
-      this.handles.set(sessionId, {handle, agent:handle.agent, cwd:cwd || ''})
+      // Never reuse the iCode wire session id as the DSH Agent session id:
+      // a shadow session left in DSH persistence from an earlier Host process
+      // would make agents.create() fail with "session already exists" after a
+      // Desktop restart. Keep an internal per-process/instance id instead.
+      const shadowSessionId = `icode-shadow-${process.pid}-${this.nonce}-${randomUUID().slice(0, 12)}`
+      const handle = await this.createAgent(shadowSessionId, cwd)
+      this.handles.set(sessionId, {handle, agent:handle.agent, cwd:cwd || '', shadowSessionId})
       return handle.agent
     })()
     this.creating.set(sessionId, pending)
@@ -114,7 +134,13 @@ export class DshHostRuntime {
     const declarations = Array.isArray(visible) ? [...visible] : [...visible]
     const toolStep = new DeclaredToolStep(agent, declarations)
     const calls = [{type:'tool-call', id:context.callId || `icode-${Date.now()}-${Math.random().toString(16).slice(2)}`, name, arguments:JSON.stringify(args ?? {})}]
-    return this.tools.execute({calls, signal, agent, toolStep})
+    try {
+      return await this.tools.execute({calls, signal, agent, toolStep})
+    } catch (error) {
+      this.recordError('tools.execute', {...context, name}, error)
+      const detail = [error?.message, error?.cause?.message].filter(Boolean).join(' | ')
+      throw new Error('DSH host pipeline failed: ' + detail)
+    }
   }
 
   async dispose() {

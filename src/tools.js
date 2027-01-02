@@ -224,7 +224,12 @@ export class DshTools {
       // Real DSH Host pipeline with the iCode session's shadow Agent. This
       // supplies exec.agent/session, scoped root tools, guards and native
       // presentation metadata without faking an Agentless execution.
-      outcome = await this.hostRuntime.execute(name, args, signal, {...context, callId:calls[0].id})
+      try {
+        outcome = await this.hostRuntime.execute(name, args, signal, {...context, callId:calls[0].id})
+      } catch (error) {
+        this.logger?.warn?.('[dsh-icode] DSH host execute failed for ' + name + ': ' + (error?.message || error))
+        throw error
+      }
     } else {
       outcome = await this.registry.execute({calls, signal})
     }
@@ -245,6 +250,7 @@ export class DshTools {
     const text = result.content.filter(x => x.type === 'text').map(x => x.text).join('\n')
     if (result.isError) {
       const errorInfo = result.error?.info
+      try { this.hostRuntime?.recordError?.('tool-result', {...context, name}, {message:[text, result.error?.message].filter(Boolean).join(' | '), cause:{message:[errorInfo?.code, errorInfo?.reason].filter(Boolean).join(' | ')}}) } catch {}
       const detail = errorInfo?.reason || result.error?.message || errorInfo?.message || errorInfo?.code
       if (errorInfo?.code === 'APPROVAL_UNAVAILABLE') {
         if (!this.askUnavailableNoted) {
