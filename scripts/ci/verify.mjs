@@ -18,6 +18,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url'
 import {gunzipSync} from 'node:zlib'
 import {findCli, parseSupportedDshVersions, root as repoRoot} from '../../scripts/dsh.js'
 import {findDesktop} from '../../scripts/desktop.js'
+import {compareSemver, parseSemver, satisfiesSemver} from '../runtime.js'
 import {pythonPath} from '../../src/worker.js'
 
 export const ROOT = resolve(repoRoot)
@@ -110,66 +111,23 @@ export function parseArgs(argv) {
 }
 
 // ---------------------------------------------------------------------------
-// Runtime policy: small semver range evaluator for package.json engines.node.
-// No dependency on the network or on npm's private semver module.
+// Runtime policy: delegates SemVer parsing, comparison and range checks to the
+// single shared evaluator in scripts/runtime.js.
 // ---------------------------------------------------------------------------
 export function parseVersion(value) {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(String(value).trim())
-  if (!match) throw new Error('Not a numeric Node version: ' + value)
-  return match.slice(1, 4).map(Number)
+  const parsed = parseSemver(value)
+  if (!parsed) throw new Error('Not a numeric Node version: ' + value)
+  return parsed.core
 }
 
 export function compareVersions(a, b) {
-  const left = Array.isArray(a) ? a : parseVersion(a)
-  const right = Array.isArray(b) ? b : parseVersion(b)
-  for (let i = 0; i < 3; i++) if (left[i] !== right[i]) return left[i] < right[i] ? -1 : 1
-  return 0
-}
-
-function caretBounds([major, minor, patch]) {
-  if (major > 0) return [[major, minor, patch], [major + 1, 0, 0]]
-  if (minor > 0) return [[0, minor, patch], [0, minor + 1, 0]]
-  return [[0, 0, patch], [0, 0, patch + 1]]
-}
-
-function tildeBounds([major, minor, patch]) {
-  return [[major, minor, patch], [major, minor + 1, 0]]
+  return compareSemver(a, b)
 }
 
 /** Supports the comparator forms used by engines: ||, ^, ~, >=, >, <=, <, =, bare. */
 export function satisfies(version, range) {
-  const current = parseVersion(version)
-  for (const alternative of String(range).split('||').map(value => value.trim()).filter(Boolean)) {
-    let matched = true
-    for (const token of alternative.split(/\s+/)) {
-      const match = /^(\^|~|>=|>|<=|<|=)?(\d+\.\d+\.\d+)$/.exec(token)
-      if (!match) throw new Error('Unsupported engines.node comparator: ' + token)
-      const operator = match[1] || '='
-      const base = parseVersion(match[2])
-      let ok
-      if (operator === '^') {
-        const [lower, upper] = caretBounds(base)
-        ok = compareVersions(current, lower) >= 0 && compareVersions(current, upper) < 0
-      } else if (operator === '~') {
-        const [lower, upper] = tildeBounds(base)
-        ok = compareVersions(current, lower) >= 0 && compareVersions(current, upper) < 0
-      } else {
-        ok = {
-          '>=': compareVersions(current, base) >= 0,
-          '>': compareVersions(current, base) > 0,
-          '<=': compareVersions(current, base) <= 0,
-          '<': compareVersions(current, base) < 0,
-          '=': compareVersions(current, base) === 0,
-        }[operator]
-      }
-      if (!ok) {
-        matched = false
-        break
-      }
-    }
-    if (matched) return true
-  }
-  return false
+  if (!parseSemver(version)) throw new Error('Not a numeric Node version: ' + version)
+  return satisfiesSemver(version, range)
 }
 
 export function nodePolicy(version, engines, requireSupported = false) {
@@ -315,7 +273,7 @@ export function checkJsRelativeImports(root, files = listFiles(root, ['.js', '.m
   const checked = []
   const patterns = [
     /^\s*import\s+['"](\.[^'"]+)['"]/gm,
-    /^\s*(?:import|export)\s+(?:type\s+)?(?:[^;{}]*|\{[^;{}]*\})\s+from\s+['"](\.[^'"]+)['"]/gm,
+    /^\s*(?:import|export)\b\s*(?:type\s+)?(?:[A-Za-z_$][\w$]*\s*,\s*)?(?:\{[^;{}]*\}\s*|\*(?:\s+as\s+[A-Za-z_$][\w$]*)?\s+|[A-Za-z_$][\w$]*\s+)from\s*['"](\.[^'"]+)['"]/gm,
     /\bimport\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g,
   ]
   const cleanRoot = resolve(root)
@@ -499,6 +457,101 @@ export function extractWorkflowRunBlocks(yml) {
   return blocks
 }
 
+/** Extract top-level job definitions from a GitHub Actions workflow YAML text. */
+export function extractWorkflowJobs(yml) {
+  const lines = String(yml || '').split(/\r?\n/)
+  const jobs = []
+  let inJobs = false
+  let jobIndent = null
+  let current = null
+  for (const line of lines) {
+    if (!inJobs) {
+      if (/^jobs:\s*(?:#.*)?$/.test(line)) inJobs = true
+      continue
+    }
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) {
+      if (current) current.lines.push(line)
+      continue
+    }
+    const indent = /^(\s*)/.exec(line)[1].length
+    if (indent === 0) break
+    if (jobIndent === null) jobIndent = indent
+    if (indent === jobIndent) {
+      const match = /^([A-Za-z0-9_-]+):\s*(?:#.*)?$/.exec(trimmed)
+      if (match) {
+        current = {name: match[1], indent, lines: []}
+        jobs.push(current)
+      }
+      continue
+    }
+    if (current && indent > jobIndent) current.lines.push(line)
+  }
+  return jobs
+}
+
+function jobHasTimeoutMinutes(job) {
+  let propIndent = null
+  for (const line of job.lines) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const indent = /^(\s*)/.exec(line)[1].length
+    if (propIndent === null || indent < propIndent) propIndent = indent
+  }
+  if (propIndent === null) return false
+  return job.lines.some(line => {
+    const indent = /^(\s*)/.exec(line)[1].length
+    return indent === propIndent && /^timeout-minutes:\s*[1-9]\d*(?:\s*#.*)?$/.test(line.trim())
+  })
+}
+
+const MATRIX_VERSION_RE = /^['"]?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)['"]?(?:\s*#.*)?$/
+
+/** Extract explicit Node versions declared under strategy.matrix node/node-version lists. */
+export function extractWorkflowMatrixNodeVersions(yml) {
+  const lines = String(yml || '').split(/\r?\n/)
+  const versions = []
+  let matrixIndent = null
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const indent = /^(\s*)/.exec(line)[1].length
+    if (matrixIndent !== null && indent <= matrixIndent) matrixIndent = null
+    if (matrixIndent === null) {
+      if (/^matrix:\s*(?:#.*)?$/.test(trimmed)) matrixIndent = indent
+      continue
+    }
+    const keyMatch = /^(?:-\s+)?(?:node|node-version):\s*(.*)$/.exec(trimmed)
+    if (!keyMatch) continue
+    const rest = keyMatch[1].replace(/\s+#.*$/, '').trim()
+    if (rest.startsWith('[')) {
+      for (const m of rest.matchAll(/['"]?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)['"]?/g)) versions.push(m[1])
+      continue
+    }
+    if (rest) {
+      const scalar = MATRIX_VERSION_RE.exec(rest)
+      if (scalar) versions.push(scalar[1])
+      continue
+    }
+    const keyIndent = indent
+    for (let j = i + 1; j < lines.length; j++) {
+      const next = lines[j]
+      const nextTrimmed = next.trim()
+      if (!nextTrimmed || nextTrimmed.startsWith('#')) continue
+      const nextIndent = /^(\s*)/.exec(next)[1].length
+      if (nextIndent < keyIndent) break
+      if (nextIndent === keyIndent && !nextTrimmed.startsWith('-')) break
+      const itemMatch = /^-\s+(.*)$/.exec(nextTrimmed)
+      if (!itemMatch) break
+      const ver = MATRIX_VERSION_RE.exec(itemMatch[1].trim())
+      if (ver) versions.push(ver[1])
+      i = j
+    }
+  }
+  return versions
+}
+
 /** Validate repo-wide JSON, .cmd CRLF/BOM, cross-file version pins, Markdown links, workflow YAML/security and secret hygiene. */
 export function checkRepoHygiene(root, python = null) {
   const pkg = readJson(join(root, 'package.json'))
@@ -623,22 +676,26 @@ export function checkRepoHygiene(root, python = null) {
     if (checkoutCount > 0 && noPersistCount !== checkoutCount) {
       fail(`${rel} has ${checkoutCount} checkout step(s) but only ${noPersistCount} set persist-credentials: false`)
     }
-    if (!/^\s{4}timeout-minutes:\s*\d+/m.test(text)) {
-      fail(`${rel} jobs must declare timeout-minutes`)
+    const jobs = extractWorkflowJobs(text)
+    if (!jobs.length) fail(`${rel} must declare at least one job`)
+    for (const job of jobs) {
+      if (!jobHasTimeoutMinutes(job)) {
+        fail(`${rel} job "${job.name}" must declare timeout-minutes`)
+      }
     }
     for (const block of extractWorkflowRunBlocks(text)) {
       if (/\$\{\{\s*(?:inputs\.|github\.ref_name|github\.event\.)/.test(block)) {
         fail(`${rel} interpolates untrusted GitHub expression directly inside a run: block`)
       }
     }
-    for (const match of text.matchAll(/^\s+node-version:\s*['"]?(\d+\.\d+\.\d+)['"]?/gm)) {
+    for (const match of text.matchAll(/^\s+node-version:\s*['"]?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)['"]?/gm)) {
       if (!satisfies(match[1], pkg.engines.node)) {
         fail(`${rel} uses Node ${match[1]} outside package.json engines.node (${pkg.engines.node})`)
       }
     }
-    for (const match of text.matchAll(/^\s+-\s*['"](\d+\.\d+\.\d+)['"]/gm)) {
-      if (!satisfies(match[1], pkg.engines.node)) {
-        fail(`${rel} matrix Node ${match[1]} is outside package.json engines.node (${pkg.engines.node})`)
+    for (const version of extractWorkflowMatrixNodeVersions(text)) {
+      if (!satisfies(version, pkg.engines.node)) {
+        fail(`${rel} matrix Node ${version} is outside package.json engines.node (${pkg.engines.node})`)
       }
     }
   }
@@ -795,7 +852,11 @@ export function verifyPackageArtifacts(
     const path = name.slice('package/'.length)
     const parts = path.split('/')
     if (!path || parts.some(part => part === '' || part === '.' || part === '..')) throw new Error('unsafe or unexpected archive member ' + name)
-    if (parts.some(part => ['.local', '__pycache__', 'dist'].includes(part)) || path.endsWith('.pyc') || path.endsWith('.log')) {
+    if (
+      parts.some(part => ['.local', '__pycache__', 'dist', '.pytest_cache', '.DS_Store'].includes(part))
+      || path === 'tests/qa/live-llm.json'
+      || path.endsWith('.pyc') || path.endsWith('.log') || path.endsWith('.swp')
+    ) {
       throw new Error('unexpected generated/local archive member ' + name)
     }
     if (parts[0] === 'node_modules') throw new Error('unexpected bundled dependency ' + name)
@@ -942,12 +1003,17 @@ async function runReleaseDryRun(root, pkg) {
     const meta = Object.fromEntries(
       readFileSync(metaOut, 'utf8').trim().split(/\r?\n/).filter(Boolean).map(line => line.split('=')),
     )
-    // Smoke-import src/index.js directly from the isolated slim dist tree with
-    // zero node_modules, proving true zero-dependency runtime.
+    // Smoke-import src/index.js and src/icode-native-tools.js (./native-tools)
+    // directly from the isolated slim dist tree with zero node_modules,
+    // proving true zero-dependency runtime for every public Node export.
     const indexUrl = JSON.stringify(pathToFileURL(join(slimDir, 'src', 'index.js')).href)
+    const nativeToolsUrl = JSON.stringify(pathToFileURL(join(slimDir, 'src', 'icode-native-tools.js')).href)
     const smoke = await runNode([
       '--input-type=module', '-e',
-      `const m = await import(${indexUrl}); if (m.name !== 'dsh-icode' || typeof m.apply !== 'function' || !m.Config) throw new Error('unexpected slim exports');`,
+      `const m = await import(${indexUrl}); ` +
+      `if (m.name !== 'dsh-icode' || typeof m.apply !== 'function' || !m.Config) throw new Error('unexpected slim exports'); ` +
+      `const nt = await import(${nativeToolsUrl}); ` +
+      `if (nt.name !== 'dsh-icode-native-tools' || typeof nt.apply !== 'function' || typeof nt.createNativeToolDefinitions !== 'function') throw new Error('unexpected slim native-tools exports');`,
     ], {cwd: slimDir})
     if (smoke.code !== 0) {
       fail('slim dist live ESM smoke import failed: ' + tail(smoke.stderr || smoke.stdout || smoke.error?.message))

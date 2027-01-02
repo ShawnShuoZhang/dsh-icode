@@ -10,7 +10,7 @@ from chrys.service.prompt_shortcuts.template import expand_template
 from sessions import publish, require_idle
 import i18n
 from configuration import version
-from helpers import safe_err_message
+from helpers import resolve_chat_or_fallback, safe_err_message
 from rpc import ActionRouter
 
 # Argument hints register DSH's leading-input claims.
@@ -100,7 +100,7 @@ async def catalog(chat):
 
 
 @lru_cache(maxsize=4)
-def manuals(locale=None):
+def _manuals_cached(locale=None):
     """Read manual specifications rendered by the real Localizer for locale."""
     from chrys.app.tui.screens.main.commands import MainSlashCommandRegistry
     lang = i18n.target_locale(locale)
@@ -141,6 +141,17 @@ def manuals(locale=None):
     return rows
 
 
+def manuals(locale=None):
+    return [
+        {**row, "aliases": list(row["aliases"])} if isinstance(row.get("aliases"), list) else dict(row)
+        for row in _manuals_cached(locale)
+    ]
+
+
+manuals.cache_clear = _manuals_cached.cache_clear
+manuals.cache_info = _manuals_cached.cache_info
+
+
 async def skill_list(chat):
     if not chat:
         return {"skills": []}
@@ -151,6 +162,10 @@ async def skill_list(chat):
 
 async def run_shortcut(chat, name, args, line, tools, attachments, approved):
     from chrys.service.prompt_shortcuts.shell import shell_commands
+    if attachments is None:
+        attachments = []
+    elif not isinstance(attachments, list):
+        raise ValueError("附件列表格式无效")
     if chat.native_id and not chat.host and not chat.running:
         await chat.app.refresh()
         chat = chat.app.chat(chat.id)
@@ -249,10 +264,41 @@ async def _cmd_permission(_app, _chat, args, action):
     return {"notice": i18n.translate("iCode 审批模式 · ") + mode}
 
 
-@_BUILTIN_COMMANDS.handle("reload")
-async def _cmd_reload(_app, _chat, _args, action):
-    await action("reload")
+_SESSION_AGNOSTIC_COMMANDS = frozenset({
+    "reload", "resume", "sessions", "theme", "language", "models", "buddy",
+    "agents", "usage", "settings", "plugins", "workflow", "help", "man",
+    "guide", "history", "diagnostics", "migrate", "skills", "mcp", "hooks",
+    "sandbox", "shortcuts", "grants", "rsi", "tools",
+})
+
+
+def _parse_command(line):
+    parts = (line or "").strip().split(maxsplit=1) if isinstance(line, str) else []
+    if not parts:
+        raise ValueError("请输入有效的 iCode 命令")
+    token, *tail = parts
+    raw = token.removeprefix("/")
+    return ALIASES.get(raw, raw), (tail[0] if tail else "")
+
+
+async def _reload_global(app):
+    if hasattr(app, "refresh_backend"):
+        await app.refresh_backend()
+    elif hasattr(app, "reload_catalogs"):
+        await app.reload_catalogs()
+        if hasattr(app, "profiles_changed"):
+            app.profiles_changed()
     return {"notice": i18n.translate("已重新加载 iCode 配置")}
+
+
+@_BUILTIN_COMMANDS.handle("reload")
+async def _cmd_reload(app, chat, _args, action):
+    chats = getattr(app, "chats", None)
+    is_bound = isinstance(chats, dict) and getattr(chat, "id", None) in chats
+    if is_bound or hasattr(chat, "reload"):
+        await action("reload")
+        return {"notice": i18n.translate("已重新加载 iCode 配置")}
+    return await _reload_global(app)
 
 
 @_BUILTIN_COMMANDS.handle("retry")
@@ -293,13 +339,14 @@ async def _cmd_agents(app, _chat, args, action):
     return {"panel": "agents", "args": args}
 
 
-async def execute(app, chat, line, tools, attachments=(), approved=False):
-    parts = (line or "").strip().split(maxsplit=1) if isinstance(line, str) else []
-    if not parts:
-        raise ValueError("请输入有效的 iCode 命令")
-    token, *tail = parts
-    raw = token.removeprefix("/")
-    name, args = ALIASES.get(raw, raw), tail[0] if tail else ""
+async def execute(app, chat, line, tools, attachments=None, approved=False):
+    name, args = _parse_command(line)
+    if attachments is None:
+        attachments = []
+    elif isinstance(attachments, tuple):
+        attachments = list(attachments)
+    elif not isinstance(attachments, list):
+        raise ValueError("附件列表格式无效")
     sid = chat.id
 
     async def action(key, **extra):
@@ -337,9 +384,27 @@ async def _rpc_execute(app, _chat, sid, req, tools):
     try:
         raw_attachments = req.get("submittedAttachments")
         if raw_attachments is None:
-            raw_attachments = req.get("attachments") or ()
-        ui = await execute(app, app.chat(sid), req.get("line", ""), tools,
-                           raw_attachments, req.get("approved"))
+            raw_attachments = req.get("attachments")
+        if raw_attachments is None:
+            raw_attachments = []
+        if not isinstance(raw_attachments, list):
+            raise ValueError("附件列表格式无效")
+        line = req.get("line", "")
+        name, _args = _parse_command(line)
+        lookup_req = {**req, "sessionId": sid} if sid and "sessionId" not in req else req
+        if name in _SESSION_AGNOSTIC_COMMANDS:
+            try:
+                chat = await resolve_chat_or_fallback(app, lookup_req)
+            except (KeyError, ValueError):
+                if name != "reload":
+                    raise
+                if raw_attachments:
+                    raise ValueError("内置命令不接收附件")
+                ui = await _reload_global(app)
+                return {"commandId": str(uuid4()), "result": {"kind": "success", "ui": {**ui, "sessionId": sid}}}
+        else:
+            chat = app.chat(sid)
+        ui = await execute(app, chat, line, tools, raw_attachments, req.get("approved"))
         result = {"kind": "success", "ui": {**ui, "sessionId": sid}}
     except Exception as exc:
         result = {"kind": "error", "text": i18n.translate(safe_err_message(exc))[:1000]}

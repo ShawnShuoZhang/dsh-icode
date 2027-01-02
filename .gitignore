@@ -8,3 +8,7 @@ __pycache__/
 .env.*
 !.env.example
 *.log
+tests/qa/live-llm.json
+.DS_Store
+.pytest_cache/
+*.swp

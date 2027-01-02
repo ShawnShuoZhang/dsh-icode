@@ -1,42 +1,121 @@
-// Runtime support gates shared by product launchers.
+// Runtime support gates and SemVer 2.0.0 evaluator shared by launchers and CI.
 // The declared ranges come from package.json; no single version is hard-coded here.
 import {readFileSync} from 'node:fs'
 
 const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 export const engines = Object.freeze({...manifest.engines})
 
-function compare(a, b) {
+const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+const COMPARATOR_RE = /^(\^|~|>=|>|<=|<|=)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)$/
+
+function compareCore(a, b) {
   for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1
   return 0
 }
-function parse(version) {
-  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(version).trim())
-  return m ? {core: m.slice(1, 4).map(Number), prerelease: m[4] || ''} : null
+
+export function parseSemver(version) {
+  if (version && typeof version === 'object' && Array.isArray(version.core)) {
+    return {core: version.core, prerelease: Array.isArray(version.prerelease) ? version.prerelease : []}
+  }
+  const match = SEMVER_RE.exec(String(version ?? '').trim())
+  if (!match) return null
+  return {
+    core: match.slice(1, 4).map(Number),
+    prerelease: match[4] ? match[4].split('.') : [],
+  }
 }
-function inRange(version, alternatives) {
-  const parsed = parse(version)
-  if (!parsed) return false
-  const v = parsed.core
-  for (const raw of alternatives.split('||').map(s => s.trim()).filter(Boolean)) {
-    // Semver prereleases (e.g. 24.22.3-rc.1) do not satisfy release-only ranges.
-    if (raw.startsWith('^')) {
-      const b = parse(raw.slice(1))
-      if (!b || (parsed.prerelease && !b.prerelease)) continue
-      const upper = b.core[0] > 0 ? [b.core[0] + 1, 0, 0] : b.core[1] > 0 ? [0, b.core[1] + 1, 0] : [0, 0, b.core[2] + 1]
-      if (compare(v, b.core) >= 0 && compare(v, upper) < 0) return true
-    } else if (raw.startsWith('>=')) {
-      const b = parse(raw.slice(2))
-      if (!b || (parsed.prerelease && !b.prerelease)) continue
-      if (compare(v, b.core) >= 0) return true
-    } else {
-      const b = parse(raw)
-      if (b && compare(v, b.core) === 0 && parsed.prerelease === b.prerelease) return true
+
+function coerceSemver(value) {
+  if (Array.isArray(value) && value.length === 3) return {core: value.map(Number), prerelease: []}
+  const parsed = parseSemver(value)
+  if (!parsed) throw new Error('Invalid SemVer version: ' + value)
+  return parsed
+}
+
+/** SemVer 2.0.0 precedence comparator (<0 if a<b, 0 if equal, >0 if a>b). */
+export function compareSemver(a, b) {
+  const left = coerceSemver(a)
+  const right = coerceSemver(b)
+  const coreDiff = compareCore(left.core, right.core)
+  if (coreDiff !== 0) return coreDiff
+  if (!left.prerelease.length && !right.prerelease.length) return 0
+  if (!left.prerelease.length) return 1
+  if (!right.prerelease.length) return -1
+  const len = Math.max(left.prerelease.length, right.prerelease.length)
+  for (let i = 0; i < len; i++) {
+    if (i >= left.prerelease.length) return -1
+    if (i >= right.prerelease.length) return 1
+    const x = left.prerelease[i]
+    const y = right.prerelease[i]
+    if (x === y) continue
+    const xNum = /^\d+$/.test(x)
+    const yNum = /^\d+$/.test(y)
+    if (xNum && yNum) return Number(x) < Number(y) ? -1 : 1
+    if (xNum !== yNum) return xNum ? -1 : 1
+    return x < y ? -1 : 1
+  }
+  return 0
+}
+
+function caretUpper([major, minor, patch]) {
+  if (major > 0) return {core: [major + 1, 0, 0], prerelease: []}
+  if (minor > 0) return {core: [0, minor + 1, 0], prerelease: []}
+  return {core: [0, 0, patch + 1], prerelease: []}
+}
+
+function tildeUpper([major, minor]) {
+  return {core: [major, minor + 1, 0], prerelease: []}
+}
+
+function parseRange(range) {
+  const parts = String(range ?? '').split('||').map(s => s.trim())
+  if (!parts.length || parts.some(part => !part)) {
+    throw new Error('Unsupported engines.node comparator: ' + range)
+  }
+  return parts.map(alt => alt.split(/\s+/).map(token => {
+    const match = COMPARATOR_RE.exec(token)
+    if (!match) throw new Error('Unsupported engines.node comparator: ' + token)
+    return {operator: match[1] || '=', base: parseSemver(match[2])}
+  }))
+}
+
+function matchesComparator(current, {operator, base}) {
+  if (operator === '^') {
+    return compareSemver(current, base) >= 0 && compareSemver(current, caretUpper(base.core)) < 0
+  }
+  if (operator === '~') {
+    return compareSemver(current, base) >= 0 && compareSemver(current, tildeUpper(base.core)) < 0
+  }
+  const cmp = compareSemver(current, base)
+  if (operator === '>=') return cmp >= 0
+  if (operator === '>') return cmp > 0
+  if (operator === '<=') return cmp <= 0
+  if (operator === '<') return cmp < 0
+  return cmp === 0
+}
+
+/**
+ * Evaluate SemVer 2.0.0 ranges: ^, ~, >=, >, <=, <, =, exact, space-separated
+ * AND comparators, || OR unions, and standard prerelease isolation.
+ */
+export function satisfiesSemver(version, range) {
+  const current = parseSemver(version)
+  if (!current) throw new Error('Not a valid SemVer version: ' + version)
+  const sets = parseRange(range)
+  for (const comparators of sets) {
+    if (current.prerelease.length > 0) {
+      const allowsPrerelease = comparators.some(
+        c => c.base.prerelease.length > 0 && compareCore(current.core, c.base.core) === 0,
+      )
+      if (!allowsPrerelease) continue
     }
+    if (comparators.every(c => matchesComparator(current, c))) return true
   }
   return false
 }
+
 export function isSupportedNode(version = process.versions.node) {
-  return typeof engines.node === 'string' && inRange(version, engines.node)
+  return typeof engines.node === 'string' && parseSemver(version) !== null && satisfiesSemver(version, engines.node)
 }
 
 // Support is declared only for Windows x64 where the real DSH Desktop/Web/CLI

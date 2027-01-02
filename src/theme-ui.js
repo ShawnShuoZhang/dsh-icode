@@ -11,6 +11,15 @@
     if(value&&CSS.supports('color',value))node.style[key]=value
     return node
   }
+  async function saveSettingsWithCleanup(call,payload){
+    const submit=cleanup=>call('config/saveSettings',{...payload,confirm:true,cleanup})
+    const result=await submit()
+    if(!result?.cleanup)return true
+    if(!confirm(tr('k1121')+print(result.cleanup)))return false
+    const checked=await submit(result.cleanup)
+    if(checked?.cleanup)throw new Error(tr('k1122'))
+    return true
+  }
   function preview(palette){
     const text=(key,label)=>color(e('span',{},label),'color',palette[key])
     const sample=e('div',{class:'di-theme-preview'},row(text('primary','iCode'),text('secondary','~/project'),
@@ -22,47 +31,20 @@
       e('span',{class:'di-swatch',title:label+' · '+palette[key]}),'backgroundColor',palette[key]))),
       Object.values(palette).some(v=>v?.startsWith('ansi_'))?small(tr('k1242')):null)
   }
-  pages.palette=async({show,call,go,selected,edit,clone})=>{
-    const rpc=(action,data={})=>call('config/themes',{action,...data})
-    const [options,settings]=await Promise.all([rpc('list'),call('config/settings')])
-    const active=settings.fields.find(s=>s.key==='ui.theme')?.value
-    const names=[...options.user,...options.builtin]
-    const name=selected||active
-    const current=names.includes(name)?name:options.builtin[0]
-    const item=await rpc('open',{name:current})
-    const open=(params={})=>go('palette',{selected:current,...params})
-    const back=()=>open()
-    const details=preview(item.palette)
-    const remove=async()=>{
-      if(!confirm(tr('k1243')+current+tr('k1244')))return
-      await rpc('delete',{name:current,revision:item.revision,confirm:true})
-      await go('palette')
-    }
-    const apply=async()=>{
-      if(!confirm(tr('k1245')+current+tr('k1246')))return
-      const save=cleanup=>call('config/saveSettings',{updates:{'ui.theme':current},revision:settings.revision,confirm:true,cleanup})
-      const result=await save()
-      if(result.cleanup){
-        if(!confirm(tr('k1121')+print(result.cleanup)))return
-        const checked=await save(result.cleanup)
-        if(checked.cleanup)throw new Error(tr('k1122'))
-      }
-      await back()
-      notify(tr('k1247'))
-    }
-    if(!edit){
-      const picker=select(names.map(v=>[v,v+(options.user.includes(v)?tr('k1248'):'')+(v===active?tr('k0470'):'')]),
-        current,()=>open({selected:picker.value}))
-      picker.setAttribute('aria-label',tr('k1249'))
-      return show(row(jump('theme',tr('k1250')),picker,filler(),current!==active?primary(tr('k1251'),apply):code(tr('k1252'))),
-        name!==current?warn(tr('k1253')+name+tr('k1254')):null,
-        card(title(current),details,row(action('copy',tr('k1255'),()=>open({edit:true,clone:true}),{showLabel:true}),
-          item.builtin?null:action('edit',tr('k1256'),()=>open({edit:true})),
-          action('download',tr('k1257'),()=>download(current+'.json',JSON.stringify(item.data,null,2),'application/json')),
-          item.builtin||current===active?null:danger(tr('k1258'),remove))),
-        small(options.folder),options.warnings.length?more(tr('k1259'),pre(options.warnings)):null,
-        more(tr('k1260'),pre(item.data)),p(tr('k1261')))
-    }
+  function renderPaletteViewer({show,options,names,name,active,current,item,details,open,apply,remove}){
+    const picker=select(names.map(v=>[v,v+(options.user.includes(v)?tr('k1248'):'')+(v===active?tr('k0470'):'')]),
+      current,()=>open({selected:picker.value}))
+    picker.setAttribute('aria-label',tr('k1249'))
+    return show(row(jump('theme',tr('k1250')),picker,filler(),current!==active?primary(tr('k1251'),apply):code(tr('k1252'))),
+      name!==current?warn(tr('k1253')+name+tr('k1254')):null,
+      card(title(current),details,row(action('copy',tr('k1255'),()=>open({edit:true,clone:true}),{showLabel:true}),
+        item.builtin?null:action('edit',tr('k1256'),()=>open({edit:true})),
+        action('download',tr('k1257'),()=>download(current+'.json',JSON.stringify(item.data,null,2),'application/json')),
+        item.builtin||current===active?null:danger(tr('k1258'),remove))),
+      small(options.folder),options.warnings.length?more(tr('k1259'),pre(options.warnings)):null,
+      more(tr('k1260'),pre(item.data)),p(tr('k1261')))
+  }
+  function renderPaletteEditor({show,rpc,current,item,clone,details,open,back}){
     const nameInput=input(tr('k1262'),clone?item.suggest:current)
     nameInput.disabled=!clone
     const dark=check(tr('k0968'),item.data.dark),ansi=check(tr('k1263'),item.data.ansi)
@@ -92,5 +74,31 @@
     show(row(button(tr('k0259'),back),nameInput,button(tr('k1268'),()=>submit(false)),primary(tr('k1269'),()=>submit(true))),
       details,row(dark.node,ansi.node),columns(...inputs.map(x=>x.node)),
       columns(spread.node,alpha.node),variables.node)
+  }
+  pages.palette=async({show,call,go,selected,edit,clone})=>{
+    const rpc=(actionKind,data={})=>call('config/themes',{action:actionKind,...data})
+    const [options,settings]=await Promise.all([rpc('list'),call('config/settings')])
+    const active=settings.fields.find(s=>s.key==='ui.theme')?.value
+    const names=[...options.user,...options.builtin]
+    const name=selected||active
+    const current=names.includes(name)?name:options.builtin[0]
+    const item=await rpc('open',{name:current})
+    const open=(params={})=>go('palette',{selected:current,...params})
+    const back=()=>open()
+    const details=preview(item.palette)
+    const remove=async()=>{
+      if(!confirm(tr('k1243')+current+tr('k1244')))return
+      await rpc('delete',{name:current,revision:item.revision,confirm:true})
+      await go('palette')
+    }
+    const apply=async()=>{
+      if(!confirm(tr('k1245')+current+tr('k1246')))return
+      const saved=await saveSettingsWithCleanup(call,{updates:{'ui.theme':current},revision:settings.revision})
+      if(!saved)return
+      await back()
+      notify(tr('k1247'))
+    }
+    if(!edit)return renderPaletteViewer({show,options,names,name,active,current,item,details,open,apply,remove})
+    return renderPaletteEditor({show,rpc,current,item,clone,details,open,back})
   }
 })()

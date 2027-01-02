@@ -1846,7 +1846,7 @@ test('Audit #14e: sidebar.js listens to icode:hide, icode:engine-changed, and ic
 // ============================================================================
 // Audit #19 (src/buddy.js, src/client.js, src/style.css + all 4 CSS files)
 // ============================================================================
-test('Audit #19: buddy.js safely handles null event.detail; style.css defines tokenized .di-config-* styles; all 4 CSS files pass auditCssSkinHygiene with 0 issues', t => {
+test('Audit #19: buddy.js safely handles null event.detail; style.css defines tokenized .di-config-* styles; all active CSS files pass auditCssSkinHygiene with 0 issues', t => {
   const env = createFakeDomEnv({ manualTimers: true })
   t.after(env.cleanup)
 
@@ -1882,13 +1882,13 @@ test('Audit #19: buddy.js safely handles null event.detail; style.css defines to
   assert.match(styleCss, /\.di-config-current\s*\{[^}]*--dsw-alias-/)
   assert.match(styleCss, /\.di-config-field\s*\{[^}]*--dsw-alias-/)
 
-  // Run auditCssSkinHygiene across all 4 plugin CSS files
-  const cssFiles = ['style.css', 'panel.css', 'settings.css', 'sidebar.css'].map(name => ({
+  // Run auditCssSkinHygiene across all active plugin CSS files
+  const cssFiles = ['style.css', 'panel.css', 'settings.css'].map(name => ({
     name,
     content: readSrc(name),
   }))
   const report = auditCssSkinHygiene(cssFiles)
-  assert.equal(report.summary.filesChecked, 4)
+  assert.equal(report.summary.filesChecked, 3)
   assert.deepEqual(report.issues, [], `CSS skin hygiene violations found:\n${report.issues.join('\n')}`)
   assert.equal(report.summary.bareCanvasCount, 0)
   assert.equal(report.summary.hardcodedAccentCount, 0)

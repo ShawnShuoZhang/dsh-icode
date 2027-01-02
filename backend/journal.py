@@ -12,6 +12,7 @@ from uuid import uuid4, uuid5, NAMESPACE_URL
 from chrys.foundation.models.history_markers import HistoryMarkerKind as Marker
 from chrys.foundation.models.todos import parse_todo_items, serialize_todo_items
 from chrys.service.session.runtime_metadata import SessionRuntimeMetadata
+from helpers import req_dict, req_int
 import i18n
 
 
@@ -77,7 +78,7 @@ def replay_result(part):
         images = [i for i in value if (i.get("uri") or "").startswith("data:image/")]
         if images or any("text" in v for v in value):
             value = "\n".join(i["text"] for i in value if i.get("text"))
-    return (value if isinstance(value, str) else json.dumps(value, ensure_ascii=False))[:65536], images
+    return (value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str))[:65536], images
 
 
 def user_message(content, request_id=None):
@@ -174,18 +175,28 @@ class Journal:
                 "projections": {"kind": "sequenced" if self.loaded else "cached", **self.projections()}}
 
     def page(self, request):
-        before = request.get("beforeSeq")
-        through = request.get("throughSeq")
-        max_messages = request.get("maxMessages")
-        end = max(0, min(len(self.records),
-                         len(self.records) if before is None else before,
-                         (self.seq if through is None else through) + 1))
-        maximum = max(1, min(500, 500 if max_messages is None else max_messages))
+        req = req_dict(request, "分页参数必须是对象")
+        raw_before = req.get("beforeSeq")
+        raw_through = req.get("throughSeq")
+        raw_max = req.get("maxMessages")
+        before = len(self.records) if raw_before is None else req_int(raw_before, "beforeSeq 必须是整数")
+        through = self.seq if raw_through is None else req_int(raw_through, "throughSeq 必须是整数")
+        max_messages = 500 if raw_max is None else req_int(raw_max, "maxMessages 必须是整数")
+        end = max(0, min(len(self.records), before, through + 1))
+        maximum = max(1, min(500, max_messages))
         start = end
         messages = turns = 0
-        window = request.get("turnWindow")
-        min_turns = window.get("minTurns", 0) if isinstance(window, dict) else 0
-        min_messages = window.get("minMessages", 0) if isinstance(window, dict) else 0
+        raw_window = req.get("turnWindow")
+        has_window = raw_window is not None
+        min_turns = min_messages = 0
+        if has_window:
+            window = req_dict(raw_window, "turnWindow 必须是对象")
+            raw_min_turns = window.get("minTurns")
+            raw_min_messages = window.get("minMessages")
+            if raw_min_turns is not None:
+                min_turns = req_int(raw_min_turns, "turnWindow.minTurns 必须是整数")
+            if raw_min_messages is not None:
+                min_messages = req_int(raw_min_messages, "turnWindow.minMessages 必须是整数")
         while start:
             start -= 1
             kind = self.records[start]["event"]["type"]
@@ -195,7 +206,7 @@ class Journal:
                     break
             if kind == "turn/start":
                 turns += 1
-                if isinstance(window, dict) and turns >= min_turns and messages >= min_messages:
+                if has_window and turns >= min_turns and messages >= min_messages:
                     break
         return {"records": self.records[start:end], "hasMore": start > 0}
 
@@ -324,10 +335,12 @@ class Journal:
         if text:
             self.answer_number += 1
             message_id = uuid5(NAMESPACE_URL, f"{self.id}/{self.turn}/{self.answer_number}/{text}")
-        message = {"role": "assistant", "id": str(message_id), "content": content,
+        message = {"role": "assistant", "id": str(message_id), "content": list(content),
                    "source": {"kind": "model", **self.selection}}
-        # The v4 client iterates stream even on tool-only or restored messages.
-        data = {"turn": self.turn, "step": self.step, "message": message, "stream": stream or []}
+        # The v4 client iterates stream even on tool-only or restored messages,
+        # while finalized content blocks live in message["content"]; omit raw
+        # per-token chunks from committed records to prevent unbounded growth.
+        data = {"turn": self.turn, "step": self.step, "message": message, "stream": []}
         if self.outline and text:
             self.outline[-1]["response"] = text[:180]
         return self.event("assistant/message", data, surfaceOp="append")
@@ -339,13 +352,14 @@ class Journal:
         if not discard:
             self.close_block()
             self.chunk({"type": "finish", "reason": {"kind": "stop"}})
-            seq = self.assistant(self.blocks, self.active["stream"])
+            seq = self.assistant(self.blocks)
             outcome = {"kind": "committed", "eventType": "assistant/message", "seq": seq}
         else:
             self.first_token = 0.0
             self.last_token = 0.0
         self.stream("end", index=self.active["nextIndex"], outcome=outcome)
         self.active = None
+        self.blocks = []
 
     def tool(self, call_id, name, arguments):
         if not call_id or call_id in self.calls:
@@ -353,7 +367,7 @@ class Journal:
         self.settle()
         self.start_step()
         shown = projection_tool_name(name)
-        raw = arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False)
+        raw = arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False, default=str)
         self.assistant([{"type": "tool-call", "id": call_id, "name": shown, "arguments": raw}])
         seq = self.event("tool/call", {"turn": self.turn, "step": self.step, "callId": call_id,
                                         "name": shown, "arguments": raw})

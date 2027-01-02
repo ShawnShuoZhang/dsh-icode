@@ -1,10 +1,11 @@
 """Native workflow sessions are independent of chat. A preview is a single-use capability."""
 import asyncio
+import json
 import math
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
+from inspect import isawaitable
 from pathlib import Path
-from time import monotonic
 from uuid import uuid4
 
 import reports
@@ -34,7 +35,15 @@ from chrys.service.workflows.discovery import (
     read_source,
 )
 from chrys.service.workflows.store import read_run_output
-from helpers import ms_timestamp, resolve_chat_or_fallback
+from helpers import (
+    PreviewStore,
+    ms_timestamp,
+    req_int,
+    req_str,
+    resolve_chat_or_fallback,
+    safe_err_message,
+    scrub_secret_text,
+)
 from helpers import to_plain as plain
 from interactions import ApprovalInbox, approval_reply, file_preview, question_answers
 from journal import now
@@ -49,8 +58,59 @@ from tools_bridge import (
 from workspaces import record_directories
 
 
+_LIVE_INTERACT_EVENTS = (
+    ev.WorkflowNodeAskUser,
+    ev.WorkflowNodeAnswered,
+    ev.QuestionToUser,
+    ev.HookConfirmationRequest,
+    ev.HookConfirmationWithdrawn,
+    ev.AskUserTimedOut,
+)
+_SID_REQUIRED_HOST_ACTIONS = frozenset({"model", "rollback"})
+_MAX_LIVE_FLOWS = 24
+_MAX_ARGS_CHARS = 16000
+
+
 def uid():
     return uuid4().hex
+
+
+def _bounded_args(args, limit=_MAX_ARGS_CHARS):
+    sanitized = plain(args)
+    try:
+        encoded = json.dumps(sanitized, ensure_ascii=False)
+    except (TypeError, ValueError):
+        encoded = str(sanitized)
+    if len(encoded) <= limit:
+        return sanitized
+    return {"_truncated": True, "preview": encoded[:limit]}
+
+
+async def _shield_cleanup(coro):
+    task = asyncio.ensure_future(coro)
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            pass
+    return task.result()
+
+
+def _parse_start_options(req):
+    text = req_str(req.get("input", ""), "工作流输入必须是文本。")
+    raw_timeout = req.get("timeout", 0)
+    if isinstance(raw_timeout, bool):
+        raise ValueError("超时时间必须是有限的数字秒（0 表示不限），不能使用布尔值。")
+    if raw_timeout in (None, ""):
+        duration = 0.0
+    else:
+        try:
+            duration = float(raw_timeout)
+        except (TypeError, ValueError):
+            raise ValueError("超时时间必须是有限的数字秒（0 表示不限）。") from None
+    if not math.isfinite(duration) or not 0 <= duration <= 86400 * 30:
+        raise ValueError("超时时间必须是 0 到 2592000 秒之间的有限数字。")
+    return text, duration
 
 
 def flow_row(m):
@@ -215,7 +275,9 @@ def read_history(directory, req):
         raise ValueError("此工作流会话中没有该次运行。")
     observed = read_observed_run(record)
     if req.get("activation"):
-        key = (req["activation"], int(req["attempt"]))
+        activation = req_str(req.get("activation"), "节点激活 ID 必须是字符串。")
+        attempt = req_int(req.get("attempt"), "尝试次数必须是整数。")
+        key = (activation, attempt)
         if key not in observed.attempts:
             raise ValueError("找不到指定节点或尝试次数。")
         node = observed.attempts[key]
@@ -276,14 +338,18 @@ class Live:
 
     def snapshot(self):
         questions = []
+        approvals = self.approvals
         for key, event in self.pending.items():
             item = {"key": key, "node": getattr(event, "node_id", ""), "kind": type(event).__name__}
-            item.update(self.approvals.details(event))
+            if approvals is not None:
+                item.update(approvals.details(event))
             questions.append(item)
         return {**self.brief(), "manifest": self.manifest, "events": self.rows, "requests": questions, "end": self.end,
                 "error": self.error, "nodes": list(self.nodes.values())}
 
     def show_approval(self, event):
+        if not self.active or self.approvals is None:
+            return
         self.pending[event.request_id] = event
         if not self.approvals.details(event)["judging"]:
             self.app.alert(self.host, "approval_required", flow=self.key)
@@ -294,6 +360,8 @@ class Live:
         self.changed()
 
     async def interact(self, event):
+        if not self.active:
+            return
         if isinstance(event, ev.HookConfirmationRequest) and not event.claim.try_claim():
             return
         if isinstance(event, ev.AskUserTimedOut | ev.HookConfirmationWithdrawn |
@@ -306,7 +374,8 @@ class Live:
         self.changed()
 
     async def answer(self, req):
-        event = self.pending.get(req.get("requestId"))
+        rid = req.get("requestId")
+        event = self.pending.get(rid) if isinstance(rid, str) and rid else None
         if event is None:
             raise ValueError("请求已结束。")
         ids = dict(session_id=event.session_id, request_id=event.request_id)
@@ -320,16 +389,33 @@ class Live:
             else:
                 reply = ev.AskUserResponse(**ids, answers=answers)
         if isinstance(reply, ev.ApprovalResponse):
+            if self.approvals is None:
+                raise ValueError("请求已结束。")
             await self.approvals.reply(reply)
             return
-        await self.host.event_bus.publish(reply, raise_handler_errors=True)
-        self.pending.pop(event.request_id, None)
+        if self.host is None:
+            raise ValueError("请求已结束。")
+        reserved = self.pending.pop(event.request_id, None)
+        if reserved is None:
+            raise ValueError("请求已结束。")
+        try:
+            await self.host.event_bus.publish(reply, raise_handler_errors=True)
+        except BaseException:
+            if self.active and event.request_id not in self.pending:
+                self.pending[event.request_id] = reserved
+            raise
         self.changed()
 
     async def retry(self, req):
-        node = self.nodes.get(req.get("activation"))
-        if not node or node["state"] != "awaiting_retry" or node["attempt"] != req["attempt"]:
+        activation = req.get("activation")
+        if not isinstance(activation, str) or not activation:
             raise ValueError("没有等待重试的对应节点。")
+        attempt = req_int(req.get("attempt"), "尝试次数必须是整数。")
+        node = self.nodes.get(activation)
+        if not node or node["state"] != "awaiting_retry" or node["attempt"] != attempt:
+            raise ValueError("没有等待重试的对应节点。")
+        if self.host is None:
+            raise ValueError("运行已结束。")
         await self.host.event_bus.publish(ev.WorkflowNodeRetryRequest(
             run_id=self.run, node_id=node["node_id"], activation_id=node["activation_id"],
             request_id=uid(), expected_failed_attempt=node["attempt"]), raise_handler_errors=True)
@@ -357,7 +443,7 @@ class Live:
                 return
             row.update(inv=inv, text=event.text)
         elif isinstance(event, ev.InvocationToolCallStart):
-            row.update(tool=event.tool_name, args=event.args)
+            row.update(tool=event.tool_name, args=_bounded_args(event.args))
         elif isinstance(event, ev.InvocationToolCallResult):
             row.update(result=str(event.result)[:16000])
         elif isinstance(event, ev.Warning | ev.Error):
@@ -373,6 +459,43 @@ class Live:
         del self.rows[:-500]
         self.changed()
 
+    async def _teardown(self):
+        bus = getattr(self.host, "event_bus", None)
+        unsub_bus = getattr(bus, "unsubscribe", None)
+        if callable(unsub_bus):
+            for kind in _LIVE_INTERACT_EVENTS:
+                try:
+                    res = unsub_bus(kind, self.interact)
+                    if isawaitable(res):
+                        await _shield_cleanup(res)
+                except Exception:
+                    pass
+        if self.approvals is not None:
+            unsub_approvals = getattr(self.approvals, "unsubscribe", None)
+            if callable(unsub_approvals):
+                try:
+                    res = unsub_approvals()
+                    if isawaitable(res):
+                        await _shield_cleanup(res)
+                except Exception:
+                    pass
+            try:
+                self.approvals.reset()
+            except Exception:
+                pass
+        self.pending.clear()
+        ctx = getattr(self, "context", None)
+        try:
+            if ctx is not None:
+                await _shield_cleanup(ctx.__aexit__(None, None, None))
+        except Exception as exc:
+            self.error = self.error or scrub_secret_text(safe_err_message(exc))[:2000]
+        finally:
+            self.approvals = None
+            self.host = None
+            self.context = None
+            self.changed()
+
     async def execute(self, prepared, text, timeout, tools, children):
         self.entered = True
         scope_sid = self.id or f"icode-flow-{self.key}"
@@ -386,8 +509,7 @@ class Live:
                 if children:
                     register_child_provider()
             await self.approvals.subscribe()
-            for kind in (ev.WorkflowNodeAskUser, ev.WorkflowNodeAnswered, ev.QuestionToUser,
-                         ev.HookConfirmationRequest, ev.HookConfirmationWithdrawn, ev.AskUserTimedOut):
+            for kind in _LIVE_INTERACT_EVENTS:
                 await self.host.event_bus.subscribe(kind, self.interact)
             async for event in self.host.iter_workflow_events(prepared, input_text=text, timeout=timeout,
                                                                include_node_activity=True):
@@ -395,31 +517,19 @@ class Live:
         except asyncio.CancelledError:
             self.stop_requested = True
         except Exception as exc:
-            self.error = str(exc)[:2000] or type(exc).__name__
+            self.error = scrub_secret_text(safe_err_message(exc))[:2000]
         finally:
             self.active = False
             child_tools.reset(sub)
             workflow_tools.reset(token)
-            if self.approvals:
-                self.approvals.reset()
-                self.approvals = None
-            self.pending.clear()
-            ctx = self.context
-            self.host = self.context = None
-            try:
-                if ctx is not None:
-                    await ctx.__aexit__(None, None, None)
-            except Exception as exc:
-                self.error = self.error or str(exc)[:2000]
-            finally:
-                self.changed()
+            await self._teardown()
 
     async def cancel(self):
         if self.active and not self.stop_requested and self.end is None:
             self.stop_requested = True
-            if self.run:
+            if self.run and self.host is not None:
                 await self.host.cancel_workflow()
-            elif self.entered:
+            elif self.entered and getattr(self, "task", None) is not None:
                 # Cancelling an unscheduled task skips its finally block.
                 # execute owns the already entered session context.
                 self.task.cancel()
@@ -428,8 +538,9 @@ class Live:
 class Flows:
     def __init__(self, app):
         self.app = app
-        self.previews = {}
+        self.previews = PreviewStore(maxsize=12, ttl=900.0)
         self.live = {}
+        self._starting: set[str] = set()
         self.generation = 0
 
     def invalidate(self):
@@ -478,11 +589,7 @@ class Flows:
     def remember(self, chat, prepared, scope):
         if self.scope(chat) != scope:
             raise ValueError("预览期间配置发生变化，请重新检查。")
-        token = uid()
-        self.previews = {k: v for k, v in self.previews.items() if v[0] > monotonic()}
-        while len(self.previews) >= 12:
-            self.previews.pop(next(iter(self.previews)))
-        self.previews[token] = (monotonic()+900, scope, prepared)
+        token = self.previews.put(uid(), (scope, prepared))
         preview = prepared.preview
         return plain({"token": token, "manifest": preview.manifest,
                       "environment": asdict(preview.environment), "model": getattr(prepared.target.model, "name", ""),
@@ -490,63 +597,70 @@ class Flows:
                       "warnings": [asdict(w) for w in preview.warnings], "bindings": preview.plugin_bindings,
                       "nodes": preview.resolved_nodes, "digest": preview.spec_digest})
 
+    def _require_live_slot(self):
+        while len(self.live) >= _MAX_LIVE_FLOWS:
+            oldest = next((k for k, f in self.live.items() if not f.active), None)
+            if not oldest:
+                raise ValueError("当前运行中的工作流已达上限，请等待部分工作流完成后再启动。")
+            self.live.pop(oldest)
+
+    async def _verify_prepared(self, host, chat, prepared, sid, scope):
+        if not await asyncio.to_thread(host.workflow_catalog.is_current, prepared.preview):
+            raise ValueError("预览后工作流定义有变，请重新检查。")
+        if sid and host.workflow_target(prepared.target.workflow_id) != prepared.target:
+            raise ValueError("预览后会话模型或工作区发生变化。")
+        current = await resolve_nodes(host, prepared.target, prepared.preview)
+        if (current.resolved_nodes != prepared.preview.resolved_nodes
+                or current.plugin_bindings != prepared.preview.plugin_bindings
+                or scope != self.scope(chat)):
+            raise ValueError("预览后 Agent、模型、插件或工作区发生变化，请重新检查。")
+
     async def start(self, chat, req, tools):
         require_confirm(req)
+        text, duration = _parse_start_options(req)
         saved = self.previews.pop(req.get("token"), None)
-        if not saved or saved[0] <= monotonic() or saved[1] != self.scope(chat):
+        if not saved or saved[0] != self.scope(chat):
             raise ValueError("工作流预览已失效，请重新检查。")
-        prepared = saved[-1]
+        scope, prepared = saved
         sid = getattr(prepared.target, "session_id", "")
-        raw_timeout = req.get("timeout", 0)
-        if isinstance(raw_timeout, bool):
-            raise ValueError("超时时间必须是有限的数字秒（0 表示不限），不能使用布尔值。")
-        if raw_timeout in (None, ""):
-            duration = 0.0
-        else:
-            try:
-                duration = float(raw_timeout)
-            except (TypeError, ValueError):
-                raise ValueError("超时时间必须是有限的数字秒（0 表示不限）。") from None
-        if not math.isfinite(duration) or not 0 <= duration <= 86400*30:
-            raise ValueError("超时时间必须是 0 到 2592000 秒之间的有限数字。")
+        if sid and (sid in self._starting or self._is_session_running(sid)):
+            raise ValueError("请等待工作流完成。")
         directory = prepared.target.workspace.primary_cwd
         if not Path(directory).is_dir():
             raise ValueError("工作流运行目录已失效，请重新选择。")
-        ctx = self.host(chat, sid, directory)
-        host = await ctx.__aenter__()
+        self._require_live_slot()
+        if sid:
+            self._starting.add(sid)
         try:
-            if not await asyncio.to_thread(host.workflow_catalog.is_current, prepared.preview):
-                raise ValueError("预览后工作流定义有变，请重新检查。")
-            if sid and host.workflow_target(prepared.target.workflow_id) != prepared.target:
-                raise ValueError("预览后会话模型或工作区发生变化。")
-            current = await resolve_nodes(host, prepared.target, prepared.preview)
-            if (current.resolved_nodes != prepared.preview.resolved_nodes
-                    or current.plugin_bindings != prepared.preview.plugin_bindings
-                    or saved[1] != self.scope(chat)):
-                raise ValueError("预览后 Agent、模型、插件或工作区发生变化，请重新检查。")
-            host.confirm_workflow(prepared)
-            while len(self.live) >= 24:
-                oldest = next((k for k, f in self.live.items() if not f.active), None)
-                if not oldest:
-                    break
-                self.live.pop(oldest)
-            flow = Live(self.app, host, prepared)
-            flow.context = ctx
-            if req.get("dshTools") is True:
-                selector = getattr(chat, "selected_tools", None)
-                allowed = selector(tools) if callable(selector) else list(tools)
-            else:
-                allowed = []
-            flow.task = asyncio.create_task(flow.execute(prepared, req.get("input", ""), duration, allowed,
-                                                         req.get("dshChildren") is True))
-            self.live[flow.key] = flow
-            return flow.brief()
-        except BaseException:
-            await ctx.__aexit__(None, None, None)
-            raise
+            ctx = self.host(chat, sid, directory)
+            host = await ctx.__aenter__()
+            try:
+                await self._verify_prepared(host, chat, prepared, sid, scope)
+                host.confirm_workflow(prepared)
+                self._require_live_slot()
+                flow = Live(self.app, host, prepared)
+                flow.context = ctx
+                if req.get("dshTools") is True:
+                    selector = getattr(chat, "selected_tools", None)
+                    allowed = selector(tools) if callable(selector) else list(tools)
+                else:
+                    allowed = []
+                flow.task = asyncio.create_task(
+                    flow.execute(prepared, text, duration, allowed, req.get("dshChildren") is True)
+                )
+                self.live[flow.key] = flow
+                return flow.brief()
+            except BaseException:
+                await _shield_cleanup(ctx.__aexit__(None, None, None))
+                raise
+        finally:
+            if sid:
+                self._starting.discard(sid)
 
     def _is_session_running(self, sid):
-        return any(f.active and f.id == sid for f in self.live.values())
+        return bool(sid) and (
+            sid in self._starting or any(f.active and f.id == sid for f in self.live.values())
+        )
 
     async def _resolve_directory(self, chat, sid, action, req):
         if action not in ("preview", "validate") or not req.get("directory"):
@@ -566,7 +680,8 @@ class Flows:
         return str(candidate)
 
     async def _live_command(self, action, req):
-        flow = self.live.get(req.get("key"))
+        key = req.get("key")
+        flow = self.live.get(key) if isinstance(key, str) else None
         if not flow:
             raise ValueError("请从工作流历史中重新打开。")
         if action != "status" and not flow.active:
@@ -582,14 +697,23 @@ class Flows:
         chat = await resolve_chat_or_fallback(self.app, req)
         if action == "start":
             return await self.start(chat, req, tools)
-        sid = req.get("id", "")
+        if not _SESSION_FLOW_ACTIONS.has(action) and not _HOST_FLOW_ACTIONS.has(action):
+            raise ValueError("未知工作流操作。")
+        raw_id = req.get("id", "")
+        if raw_id is None:
+            raw_id = ""
+        if not isinstance(raw_id, str):
+            raise ValueError("工作流会话 ID 必须是字符串。")
+        sid = raw_id.strip()
+        if (_SESSION_FLOW_ACTIONS.has(action) or action in _SID_REQUIRED_HOST_ACTIONS) and not sid:
+            raise ValueError("缺少工作流会话 ID。")
         if sid:
             meta = next((m for m in await self.app.store.list_sessions(kind="workflow") if m.session_id == sid), None)
             if not meta:
                 raise ValueError("找不到 iCode 工作流会话。")
             if _SESSION_FLOW_ACTIONS.has(action):
                 return await _SESSION_FLOW_ACTIONS.dispatch(action, self, sid, meta, req)
-            if action in ("model", "rollback") and self._is_session_running(sid):
+            if action in _SID_REQUIRED_HOST_ACTIONS and self._is_session_running(sid):
                 raise ValueError("请等待工作流完成。")
         scope = self.scope(chat)
         directory = await self._resolve_directory(chat, sid, action, req)
@@ -609,7 +733,9 @@ def _flow_live_status(_flow, _req):
 
 @_LIVE_FLOW_ACTIONS.handle("filePreview")
 async def _flow_live_preview(flow, req):
-    return await file_preview(flow.pending.get(req["requestId"]))
+    rid = req.get("requestId")
+    event = flow.pending.get(rid) if isinstance(rid, str) else None
+    return await file_preview(event)
 
 
 @_LIVE_FLOW_ACTIONS.handle("cancel")

@@ -1,5 +1,6 @@
 """Cooperative, owner-confirmed handoff through the native iCode client."""
 import asyncio
+from pathlib import Path
 from time import monotonic
 from uuid import uuid4
 
@@ -31,6 +32,27 @@ def interactive_owner(chat):
     return None, None
 
 
+_QUERY_OWNER_TIMEOUT = 3.0
+
+
+async def _query_owner(peer, action):
+    try:
+        return await asyncio.wait_for(query_owner(peer, action), timeout=_QUERY_OWNER_TIMEOUT)
+    except TimeoutError:
+        return False
+
+
+def _is_safe_session_folder(store, folder):
+    if not folder or folder.is_symlink() or folder.is_junction() or not folder.is_dir():
+        return False
+    try:
+        root = Path(store.sessions_root).resolve(strict=True)
+        resolved = folder.resolve(strict=True)
+    except OSError:
+        return False
+    return resolved != root and resolved.is_relative_to(root)
+
+
 async def access(chat):
     info = {"id": chat.native_id, "title": chat.title, "cwd": chat.cwd}
     if chat.host or chat.running:
@@ -40,7 +62,7 @@ async def access(chat):
     if not await asyncio.to_thread(occupied, chat):
         return {**info, "state": "free"}
     identity, peer = await asyncio.to_thread(interactive_owner, chat)
-    if not peer or not await query_owner(peer, "status"):
+    if not peer or not await _query_owner(peer, "status"):
         return {**info, "state": "busy"}
     offer = getattr(chat, "handoff_offer", None)
     if not offer or offer[0] < monotonic() or offer[1] != identity:
@@ -57,9 +79,9 @@ async def request_release(chat, req):
         raise ValueError("交接确认已过期，请刷新后核对。")
     chat.handoff_offer = None
     identity, peer = await asyncio.to_thread(interactive_owner, chat)
-    if identity != offer[1] or not peer or not await query_owner(peer, "status"):
+    if identity != offer[1] or not peer or not await _query_owner(peer, "status"):
         raise ValueError("另一端已切换或正在工作，请重新检查。")
-    if not await query_owner(peer, "take"):
+    if not await _query_owner(peer, "take"):
         raise ValueError("另一端未确认释放会话，请重新检查。")
     # W2/P2-18: allow a slow native peer up to 10s to finish releasing; still
     # bounded and returns a precise refresh message if it remains occupied.
@@ -81,24 +103,30 @@ async def session_action(chat, method, req):
     uid = chat.native_id
     meta = await chat.app.store.load_session_meta(uid) if uid else None
     folder = chat.app.store.session_dir(uid) if meta else None
+    safe_folder = _is_safe_session_folder(chat.app.store, folder)
     ready = bool(folder and folder.is_dir())
     resumable = bool(meta and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", uid))
     if method == "identity":
         return {"id": uid, "title": chat.title, "custom": meta.custom_title if meta else chat.custom_title,
                 "automatic": (meta.generated_title or summary_text(meta.title)) if meta else "",
                 "turns": meta.turn_count if meta else 0, "bytes": meta.size_bytes if meta else 0,
-                "path": str(folder) if ready else "", "canOpen": ready and can_open_in_file_manager(),
+                "path": str(folder) if ready else "", "canOpen": safe_folder and can_open_in_file_manager(),
                 "resume": f"{APP_COMMAND} -s {uid}" if resumable else "",
                 "terminal": resumable and not chat.running and can_open_new_chrys_window()}
     if not ready or req.get("id") != uid or req.get("confirm") is not True:
         raise ValueError("请重新核对已保存的会话。")
     if method == "openFolder":
+        if not safe_folder:
+            raise ValueError("无法打开链接到其他位置的会话目录。")
         if not can_open_in_file_manager():
             raise ValueError("当前系统无法打开文件管理器，可复制存档路径。")
         await asyncio.to_thread(open_in_file_manager, folder)
         return {"opened": uid}
     if method != "openTerminal" or not resumable or not can_open_new_chrys_window():
         raise ValueError("当前环境无法打开新终端，可复制恢复命令。")
+    cwd_path = Path(chat.cwd) if isinstance(chat.cwd, (str, Path)) and str(chat.cwd) else None
+    if cwd_path is None or not cwd_path.is_dir():
+        raise ValueError("iCode 工作目录不存在：" + str(chat.cwd or ""))
     if hasattr(chat, "require_releasable"):
         chat.require_releasable()
     if chat.host:
