@@ -52,6 +52,9 @@ function sharedStateTool(name) {
 // module-load-time string would freeze Chinese into English diagnostics.
 export const agentlessAskGuidance = () => tr('k1270')
 export const safeModeGuidance = () => tr('k1271')
+// Errors marked modelVisible carry post-policy DSH tool messages safe for the
+// iCode model to read (mapped to chrys ModelVisibleToolError across the bridge).
+const modelVisibleError = message => Object.assign(new Error(message), {modelVisible: true})
 
 // Evidence trace privacy (W1-R-07). DSH_ICODE_BRIDGE_TRACE is test-only and
 // must point at a regular file created by this process under the canonical OS
@@ -216,7 +219,7 @@ export class DshTools {
     } catch (e) {
       throw new Error(tr('k1279') + (e?.message || String(e)).slice(0, 300))
     }
-    if (!this.allowed(definition, context)) throw new Error(tr('k1280'))
+    if (!this.allowed(definition, context)) throw modelVisibleError(tr('k1280'))
     this.trace({phase:'execute-start', name, args})
     const calls = [{ type:'tool-call', id:context.callId || randomUUID(), name, arguments: JSON.stringify(args) }]
     let outcome
@@ -259,14 +262,17 @@ export class DshTools {
         }
         const original = text || result.error?.message || result.error?.info?.reason || ''
     this.trace({phase:'agentless-ask', name, code:'APPROVAL_UNAVAILABLE', guidance:agentlessAskGuidance(), original})
-    throw new Error(agentlessAskGuidance() + (original ? tr('k1281') + original + tr('k0283') : ''))
+    throw modelVisibleError(agentlessAskGuidance() + (original ? tr('k1281') + original + tr('k0283') : ''))
       }
       const base = text || detail || 'DSH tool failed'
-      // Preserve the model-visible text verbatim when it already carries the
-      // error. Only expose the structured reason when a generic projection
-      // (for example "Function failed.") swallowed the real cause.
+      // Preserve the post-policy model-visible text verbatim when it already
+      // carries the error; append any omitted structured reason or error code
+      // so the iCode model sees the real DSH failure instead of a generic error.
       const supplementary = text && detail && detail !== text && !text.includes(detail) ? detail : ''
-      throw new Error(supplementary ? base + ' · ' + supplementary : base)
+      const combined = supplementary ? base + ' · ' + supplementary : base
+      const code = typeof errorInfo?.code === 'string' && errorInfo.code && !combined.includes(errorInfo.code)
+        ? errorInfo.code : ''
+      throw modelVisibleError(code ? `${combined} (${code})` : combined)
     }
     const content=[]
     let remaining=16*1024*1024

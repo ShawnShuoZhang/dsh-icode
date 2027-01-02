@@ -131,7 +131,8 @@ export class Worker {
       const result = await this.tools.execute(name, args, controller.signal, {sessionId, cwd, callId:id})
       if (this.child === proc) this.write({kind:'tool-result', id, result})
     } catch (e) {
-      if (this.child === proc) this.write({kind:'tool-result', id, error:e.message})
+      if (this.child === proc) this.write({kind:'tool-result', id, error:e?.message || String(e),
+        ...(e?.modelVisible === true ? {modelVisible:true} : {})})
     } finally {
       this.calls.delete(id)
     }

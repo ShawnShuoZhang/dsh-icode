@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {join} from 'node:path'
 import test from 'node:test'
 import {DshTools,safeModeGuidance} from '../src/tools.js'
+import {DshHostRuntime} from '../src/host-runtime.js'
 import {fileScope} from '../src/files.js'
 import {resolveTerminalModules} from '../src/terminal.js'
 
@@ -250,4 +251,81 @@ test('terminal dependency resolution reports a readable degradation when no Host
   const temp=join(import.meta.dirname,'fixtures','missing-terminal-modules')
   assert.throws(()=>resolveTerminalModules([join(temp,'anchor.js')]),
     error=>/DSH 终端依赖不可用（node-pty \/ @xterm）/.test(error.message)&&/请在 DSH 标签使用终端/.test(error.message)&&/MODULE_NOT_FOUND/.test(error.message))
+})
+
+test('DshTools marks post-policy DSH tool failures model-visible with structured codes, while keeping host pipeline faults internal', async () => {
+  const reg=registry()
+  reg.map.set('agent_teams_status',definition('agent_teams_status'))
+  reg.map.set('get_goal',definition('get_goal'))
+  reg.map.get('agent_teams_status').executeResult=()=>({
+    isError:true,
+    content:[{type:'text',text:'Error: you do not lead or belong to any active team yet'}],
+    error:{message:'you do not lead or belong to any active team yet'},
+  })
+  reg.map.get('get_goal').executeResult=()=>({
+    isError:true,
+    content:[{type:'text',text:'Error: goal tools require the exact live calling agent inside its active driver'}],
+    error:{message:'goal tools require the exact live calling agent inside its active driver',info:{name:'HarnessError',code:'GOAL_TOOL_DRIVER_REQUIRED'}},
+  })
+  const sig=new AbortController().signal
+  const tools=new DshTools(reg,{allow:['agent_teams_status','get_goal','demo']})
+  await assert.rejects(tools.execute('agent_teams_status',{},sig),error=>{
+    assert.equal(error.modelVisible,true)
+    assert.equal(error.message,'Error: you do not lead or belong to any active team yet')
+    return true
+  })
+  await assert.rejects(tools.execute('get_goal',{},sig),error=>{
+    assert.equal(error.modelVisible,true)
+    assert.equal(error.message,'Error: goal tools require the exact live calling agent inside its active driver (GOAL_TOOL_DRIVER_REQUIRED)')
+    return true
+  })
+  await assert.rejects(tools.execute('spare',{},sig),error=>{
+    assert.equal(error.modelVisible,true)
+    assert.match(error.message,/不可用或未授权/)
+    return true
+  })
+  const failingRuntime={
+    available:ctx=>!!ctx?.sessionId,
+    definition:async name=>reg.get(name),
+    execute:async()=>{throw new Error('DSH host pipeline failed: internal socket path /secret')},
+  }
+  const bridged=new DshTools(reg,{},null,{warn(){}},failingRuntime)
+  await assert.rejects(bridged.execute('demo',{},sig,{sessionId:'icode-1'}),error=>{
+    assert.notEqual(error.modelVisible,true,'unexpected Host runtime crashes must not leak to the model')
+    assert.match(error.message,/DSH host pipeline failed/)
+    return true
+  })
+})
+
+test('DshHostRuntime executes tools inside agents.withInitiator and captures agent-scoped ToolStep', async () => {
+  const def=definition('probe_tool')
+  let activeInitiator=null
+  let observedInitiator=null
+  let observedStep=null
+  const fakeAgent={id:'shadow-1'}
+  const toolsService={
+    getAll:agent=>{assert.equal(agent,fakeAgent);return [def]},
+    execute:async({agent,toolStep})=>{
+      observedInitiator=activeInitiator
+      observedStep=toolStep
+      assert.equal(agent,fakeAgent)
+      return {results:[{result:{isError:false,content:[{type:'text',text:'ok'}]}}]}
+    },
+  }
+  const agentsService={
+    create:async({sessionId})=>({agent:fakeAgent,sessionId,async dispose(){}}),
+    withInitiator:(agent,fn)=>{
+      const prev=activeInitiator
+      activeInitiator=agent
+      return Promise.resolve().then(fn).finally(()=>{activeInitiator=prev})
+    },
+  }
+  const runtime=new DshHostRuntime(toolsService,{warn(){}})
+  runtime.attach({agents:agentsService})
+  const outcome=await runtime.execute('probe_tool',{x:1},new AbortController().signal,{sessionId:'icode-1',cwd:'/tmp'})
+  assert.equal(outcome.results[0].result.content[0].text,'ok')
+  assert.equal(observedInitiator,fakeAgent,'tools.execute must run under agents.withInitiator(shadowAgent)')
+  assert.equal(activeInitiator,null,'initiator scope must unwind after execution')
+  assert.ok(observedStep?.declares(def),'ToolStep must declare the visible agent-scoped tool definition')
+  await runtime.dispose()
 })

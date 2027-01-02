@@ -414,7 +414,8 @@ class Chat(SessionActions, Activity, Journal):
                 answered = False
             elif isinstance(event, ev.InvocationToolCallResult):
                 metadata = event.metadata if isinstance(event.metadata, dict) else {}
-                self.result(event.call_id, event.result, bool(metadata.get("failed") or metadata.get("is_error")),
+                self.result(event.call_id, event.result,
+                            bool(metadata.get("failed") or metadata.get("errored") or metadata.get("is_error")),
                             images=event.image_contents, meta=metadata.get("dsh_icode_meta"))
                 for key, pending in list(self.pending.items()):
                     if getattr(pending, "call_id", None) == event.call_id:

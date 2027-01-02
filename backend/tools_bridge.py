@@ -4,6 +4,7 @@ import base64
 from contextvars import ContextVar
 from functools import wraps
 import hashlib
+import importlib
 import re
 from pathlib import Path
 from urllib.parse import urlparse
@@ -59,6 +60,21 @@ def public_name(name):
     return key
 
 
+def _model_visible_error(message):
+    """Wrap post-policy DSH tool failures in chrys ModelVisibleToolError.
+
+    iCode 0.43 replaces any non-ModelVisibleToolError exception raised by a
+    FunctionTool with the fixed 'Error: Function failed.' string. Only errors
+    explicitly flagged as model-visible across the bridge use this path so
+    internal Host exceptions never leak to the model.
+    """
+    try:
+        cls = importlib.import_module("chrys.kernel.exceptions").ModelVisibleToolError
+    except Exception:
+        return RuntimeError(message)
+    return cls(str(message))
+
+
 class ToolBridge:
     def __init__(self, send):
         self.send = send
@@ -82,7 +98,9 @@ class ToolBridge:
         fut = self.pending.get(message.get("id"))
         if fut and not fut.done():
             if message.get("error"):
-                fut.set_exception(RuntimeError(message["error"]))
+                exc = (_model_visible_error(message["error"]) if message.get("modelVisible")
+                       else RuntimeError(message["error"]))
+                fut.set_exception(exc)
             else:
                 fut.set_result(message.get("result", ""))
 
@@ -152,7 +170,10 @@ class DshProvider(ContextProvider):
             # record, so resolve and emit it here for the active iCode cwd and
             # let the iCode client toolview open the real better-sidebar tab.
             if name == "sidebar_open":
-                result = self.sidebar_open(kwargs)
+                try:
+                    result = self.sidebar_open(kwargs)
+                except ValueError as exc:
+                    raise _model_visible_error(str(exc)) from exc
             else:
                 result = await self.bridge.call(name, kwargs, session_id=self.session_id, cwd=self.cwd)
             if not isinstance(result, dict):

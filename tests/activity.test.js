@@ -145,6 +145,64 @@ test('sidebar_open resolves against the active iCode cwd and emits a real sideba
   assert.ok(replayed.every(r=>r.event.data.meta===undefined),'replaying history must not reopen the sidebar as a side effect')
 })
 
+test('DSH post-policy tool errors surface to the iCode model while internal Host faults stay masked',async t=>{
+  const {rt,id,req}=await setup(t)
+  rt.fx.model.actions=[
+    {trigger:'probe-team-err',name:'dsh_agent_teams_status',args:{}},
+    {trigger:'probe-goal-err',name:'dsh_get_goal',args:{}},
+    {trigger:'probe-internal-err',name:'dsh_host_crash',args:{}},
+    {trigger:'probe-sidebar-err',name:'dsh_sidebar_open',args:{target:'missing-does-not-exist.txt'}},
+  ]
+  rt.worker.tools={
+    catalog:()=>[
+      {name:'agent_teams_status',description:'Team status',parameters:{type:'object',properties:{}}},
+      {name:'get_goal',description:'Read current goal',parameters:{type:'object',properties:{}}},
+      {name:'host_crash',description:'Internal failure',parameters:{type:'object',properties:{}}},
+      {name:'sidebar_open',description:'Open in sidebar',parameters:{type:'object',properties:{target:{type:'string'}},required:['target']}},
+    ],
+    execute:async name=>{
+      if(name==='agent_teams_status'){
+        throw Object.assign(new Error('Error: you do not lead or belong to any active team yet'),{modelVisible:true})
+      }
+      if(name==='get_goal'){
+        throw Object.assign(new Error('Error: goal tools require the exact live calling agent inside its active driver (GOAL_TOOL_DRIVER_REQUIRED)'),{modelVisible:true})
+      }
+      throw new Error('DSH host pipeline failed: internal /secret/host/path')
+    },
+  }
+  const run=async trigger=>{
+    await rt.prompt(id,trigger)
+    const approval=await rt.take(e=>e.event==='approval/request','approval '+trigger)
+    await rt.answer(approval.eventId,'allowed-once')
+    await rt.done(id)
+    const toolMessage=rt.fx.model.calls.at(-1)?.messages?.findLast(m=>m.role==='tool')
+    const journalResult=(await req('events')).records.findLast(r=>r.event.type==='tool/result')
+    return {
+      modelText:typeof toolMessage?.content==='string'?toolMessage.content:JSON.stringify(toolMessage?.content),
+      journalText:journalResult?.event?.data?.message?.content?.[0]?.text||'',
+      isError:journalResult?.event?.data?.message?.isError,
+    }
+  }
+  const team=await run('probe-team-err')
+  assert.equal(team.isError,true)
+  assert.match(team.modelText,/you do not lead or belong to any active team yet/)
+  assert.doesNotMatch(team.modelText,/Function failed/)
+  assert.match(team.journalText,/you do not lead or belong to any active team yet/)
+  const goal=await run('probe-goal-err')
+  assert.equal(goal.isError,true)
+  assert.match(goal.modelText,/goal tools require the exact live calling agent inside its active driver.*GOAL_TOOL_DRIVER_REQUIRED/)
+  assert.doesNotMatch(goal.modelText,/Function failed/)
+  assert.match(goal.journalText,/GOAL_TOOL_DRIVER_REQUIRED/)
+  const crash=await run('probe-internal-err')
+  assert.equal(crash.isError,true)
+  assert.equal(crash.modelText,'Error: Function failed.','non-model-visible Host faults must stay masked from the model')
+  assert.doesNotMatch(crash.modelText,/\/secret\/host\/path/)
+  const sidebar=await run('probe-sidebar-err')
+  assert.equal(sidebar.isError,true)
+  assert.match(sidebar.modelText,/sidebar_open target not found: missing-does-not-exist\.txt/)
+  assert.doesNotMatch(sidebar.modelText,/Function failed/)
+})
+
 test('real blocking user_prompt_submit hook calls into the DSH approval channel',async t=>{
   const {rt,id,req,invoke}=await setup(t)
   const file=join(rt.fx.cwd,'ask.cjs')

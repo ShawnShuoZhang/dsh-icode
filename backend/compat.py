@@ -122,6 +122,7 @@ RUNTIME_EXPORTS = (
     ("chrys.service.mutations.rollback_entries", ("_entries_for_target",)),
     ("chrys.service.mutations.rollback_preview", ("plan_for_target",)),
     ("chrys.service.mutations.diff_entries", ("filter_and_dedupe_entries",)),
+    ("chrys.kernel.exceptions", ("ModelVisibleToolError",)),
 )
 
 # Dataclass fields that the plugin reads or writes.  Checked as a subset: a

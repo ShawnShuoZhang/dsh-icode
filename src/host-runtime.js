@@ -126,16 +126,19 @@ export class DshHostRuntime {
   async execute(name, args, signal, context) {
     const agent = await this.agentFor(context.sessionId, context.cwd)
     // Real DSH agent-loop captures ToolStep from the same agent-scoped root
-    // and passes it to tools.execute. Profile guards (dsh-ops official-tool
-    // hiding / dynamic publication) refuse every call when this is absent,
-    // reporting only "Function failed." after the model projection. Capture
-    // the exact visible definitions for this call's step.
+    // and passes it to tools.execute inside agents.withInitiator(agent, ...).
+    // Profile guards (dsh-ops official-tool hiding / dynamic publication)
+    // require toolStep, and DSH subsystems (web search/API, goal authority,
+    // plugins) read agents.currentInitiator(). Capture the exact visible
+    // definitions for this call's step and run under the shadow Agent's
+    // initiator scope.
     const visible = this.tools.getAll(agent)
     const declarations = Array.isArray(visible) ? [...visible] : [...visible]
     const toolStep = new DeclaredToolStep(agent, declarations)
     const calls = [{type:'tool-call', id:context.callId || `icode-${Date.now()}-${Math.random().toString(16).slice(2)}`, name, arguments:JSON.stringify(args ?? {})}]
     try {
-      return await this.tools.execute({calls, signal, agent, toolStep})
+      const run = () => this.tools.execute({calls, signal, agent, toolStep})
+      return await (typeof this.agents?.withInitiator === 'function' ? this.agents.withInitiator(agent, run) : run())
     } catch (error) {
       this.recordError('tools.execute', {...context, name}, error)
       const detail = [error?.message, error?.cause?.message].filter(Boolean).join(' | ')
