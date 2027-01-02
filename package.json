@@ -1,0 +1,70 @@
+{
+  "name": "dsh-icode",
+  "version": "0.3.3",
+  "description": "Switch between DeepSeek Harness and native iCode sessions in DSH Web and Desktop",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "icode",
+    "cordis"
+  ],
+  "homepage": "https://github.com/ShawnShuoZhang/dsh-icode#readme",
+  "bugs": {
+    "url": "https://github.com/ShawnShuoZhang/dsh-icode/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ShawnShuoZhang/dsh-icode.git"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./src/client.js",
+    "./package.json": "./package.json",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-primitives"
+      ]
+    }
+  },
+  "scripts": {
+    "start": "node scripts/start.js",
+    "install:web": "node scripts/start.js --install-web",
+    "remove:web": "node scripts/start.js --remove-web",
+    "start:desktop": "node scripts/desktop.js start",
+    "install:desktop": "node scripts/desktop.js install",
+    "remove:desktop": "node scripts/desktop.js remove"
+  },
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": "0.4.0-rc.2"
+  },
+  "files": [
+    "src",
+    "backend/*.py",
+    "scripts/*.js",
+    "locale/*.json",
+    "docs/DETAIL.md",
+    "docs/DETAIL.en.md",
+    "icon.svg",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "dependencies": {
+    "ws": "8.23.4"
+  }
+}
