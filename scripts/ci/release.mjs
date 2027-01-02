@@ -1,10 +1,14 @@
 #!/usr/bin/env node
-// Release validation, artifact verification, DSH plugin market index generation,
-// and release-notes generator used by .github/workflows/release.yml (and safe
-// to invoke locally for dry runs). Uses only Node built-ins plus verify.mjs.
+// Release validation, artifact verification, slim runtime tree preparation,
+// DSH plugin market index generation, and release-notes generator used by
+// .github/workflows/release.yml (and safe to invoke locally for dry runs).
+// Uses only Node built-ins plus scripts/ci/verify.mjs.
 import {spawnSync} from 'node:child_process'
-import {appendFileSync, existsSync, readFileSync, realpathSync, statSync, writeFileSync} from 'node:fs'
-import {join, resolve} from 'node:path'
+import {
+  appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync,
+  readFileSync, realpathSync, statSync, writeFileSync,
+} from 'node:fs'
+import {dirname, join, relative, resolve, sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {ROOT, UsageError, checkManifest, verifyPackageArtifacts} from './verify.mjs'
 
@@ -17,12 +21,27 @@ const DATA_ICON_RE = /^data:(?:image\/svg\+xml|image\/png|image\/jpeg|image\/web
 const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
 const MAX_INLINE_ICON_BYTES = 32 * 1024
 const MAX_PUBLISH_TIMESTAMP = 1e11
+const MAX_SLIM_DIST_BYTES = 2 * 1024 * 1024
+
+const SLIM_SINGLE_FILES = [
+  'cordis.patch.yml',
+  'icon.svg',
+  'README.md',
+  'docs/DETAIL.md',
+  'docs/DETAIL.en.md',
+  'scripts/dsh.js',
+  'scripts/runtime.js',
+  'scripts/desktop.js',
+  'scripts/start.js',
+]
+const SLIM_RUNTIME_SCRIPTS = ['start', 'install:web', 'remove:web', 'start:desktop', 'install:desktop', 'remove:desktop']
 
 const USAGE = `dsh-icode release helper
 
 Usage:
   node scripts/ci/release.mjs resolve [options]
   node scripts/ci/release.mjs verify-artifacts [--tag <vX.Y.Z>]
+  node scripts/ci/release.mjs prepare-slim-dist --out-dir <dir>
   node scripts/ci/release.mjs market-index [options]
   node scripts/ci/release.mjs notes [options]
 
@@ -31,8 +50,10 @@ Subcommands:
                     release metadata (optionally writing to --output).
   verify-artifacts  Validate manifest and dist/dsh-icode-<version>.{zip,tgz,sha256}
                     integrity and SHA-256 bindings.
+  prepare-slim-dist Populate <dir> with only the runtime files needed by DSH
+                    (excludes tests, docs/compat, screenshots/GIFs; ~370 KB tar.gz).
   market-index      Build and validate DSH format-1 plugin market index.json
-                    from repository v* release tags plus the current release.
+                    from dist branch slim commits + repository v* release tags.
   notes             Verify dist/ artifacts and generate Markdown release notes.
 
 Options (resolve):
@@ -41,25 +62,30 @@ Options (resolve):
   --tag <vX.Y.Z>                          Explicit tag override (workflow_dispatch/local)
   --draft <true|false>                    Create draft release (default: false)
   --prerelease <auto|true|false>          Prerelease mode (default: auto)
-  --publish-market <true|false>           Update DSH market index.json branch (default: true; forced false on draft)
+  --publish-market <true|false>           Update DSH dist + market branches (default: true; forced false on draft)
   --publish-npm <true|false>              Publish verified tarball to npm (default: false; forced false on draft)
   --output <path>                         Append key=value lines (e.g. $GITHUB_OUTPUT)
+
+Options (prepare-slim-dist):
+  --out-dir <dir>                         Target directory to populate with runtime-only files
 
 Options (market-index):
   --repo-url <https://github.com/o/r>     Canonical HTTPS repository URL (without trailing .git)
   --index-url <url>                       Published index.json URL used for validation
-  --current-tag <vX.Y.Z>                  Include/update current release tag even before tag push
-  --current-sha <40-hex-sha>              Commit SHA for --current-tag (default: GITHUB_SHA)
+  --dist-repo <dir>                       Optional git checkout of the slim dist branch to prefer slim SHAs
+  --current-tag <vX.Y.Z>                  Include/update current release tag
+  --current-sha <40-hex-sha>              Commit SHA for --current-tag (prefer slim dist commit SHA)
   --current-timestamp <unix-seconds>      Publish timestamp for --current-tag
   --out <path>                            Write index.json to file instead of stdout
 
 Options (notes):
   --tag <vX.Y.Z>                          Release tag (defaults to v<package.json version>)
-  --sha <commit>                          Verified commit SHA
+  --sha <commit>                          Verified source commit SHA
+  --slim-sha <commit>                     Optional slim dist-branch commit SHA for fast CLI install command
   --native-status <passed|skipped>        Whether Windows native acceptance passed in this run
   --market-status <published|skipped>     Whether DSH plugin market index.json is updated in this run
-  --market-index-url <url>                HTTPS URL of index.json (e.g. raw.githubusercontent.com/.../market/index.json)
-  --market-git-url <url>                  Git URL of index.json (e.g. git+https://github.com/.../repo.git?ref=market)
+  --market-index-url <url>                HTTPS URL of index.json
+  --market-git-url <url>                  Git URL of index.json
   --npm-status <published|skipped>        Whether the package tarball was published to npm
   --npm-tag <latest|next|...>             npm dist-tag used when published (default: latest)
   --run-url <url>                         Workflow run URL
@@ -243,6 +269,117 @@ export function verifyReleaseArtifacts({root = ROOT, tag = ''} = {}) {
 }
 
 // ---------------------------------------------------------------------------
+// Slim runtime distribution tree (for fast Git installs via DSH plugin-market).
+// Excludes tests/, docs/compat/, and large PNG/GIF screenshots so GitHub
+// codeload tarball shrinks from ~6.3 MiB to ~370 KiB (~17x smaller).
+// ---------------------------------------------------------------------------
+function walkRegularFiles(baseDir, relPrefix) {
+  const found = []
+  const visit = dir => {
+    for (const entry of readdirSync(dir, {withFileTypes: true})) {
+      if (entry.isSymbolicLink() || entry.name === '__pycache__' || entry.name.startsWith('.')) continue
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) visit(full)
+      else if (entry.isFile() && !entry.name.endsWith('.pyc') && !entry.name.endsWith('.log')) {
+        found.push(join(relPrefix, relative(baseDir, full)).split(sep).join('/'))
+      }
+    }
+  }
+  visit(baseDir)
+  return found.sort()
+}
+
+export function prepareSlimDist({root = ROOT, outDir} = {}) {
+  if (!outDir || !String(outDir).trim()) throw new UsageError('--out-dir is required')
+  const {pkg} = checkManifest(root)
+  const target = resolve(outDir)
+  mkdirSync(target, {recursive: true})
+
+  const relFiles = new Set()
+  for (const rel of SLIM_SINGLE_FILES) {
+    if (!existsSync(join(root, rel))) throw new Error(`Missing required slim runtime file: ${rel}`)
+    relFiles.add(rel)
+  }
+  for (const rel of walkRegularFiles(join(root, 'src'), 'src')) relFiles.add(rel)
+  for (const name of readdirSync(join(root, 'backend')).sort()) {
+    if (name.endsWith('.py')) relFiles.add(`backend/${name}`)
+  }
+  for (const name of readdirSync(join(root, 'locale')).sort()) {
+    if (name.endsWith('.json')) relFiles.add(`locale/${name}`)
+  }
+
+  let totalBytes = 0
+  const copied = []
+  for (const rel of [...relFiles].sort()) {
+    if (/\.(?:png|gif|jpe?g|webp)$/i.test(rel)) {
+      throw new Error(`Slim runtime tree must not include binary image asset: ${rel}`)
+    }
+    const srcPath = join(root, rel)
+    const dstPath = join(target, rel)
+    mkdirSync(dirname(dstPath), {recursive: true})
+    copyFileSync(srcPath, dstPath)
+    totalBytes += statSync(dstPath).size
+    copied.push(rel)
+  }
+
+  const slimScripts = {}
+  for (const key of SLIM_RUNTIME_SCRIPTS) {
+    if (pkg.scripts?.[key]) slimScripts[key] = pkg.scripts[key]
+  }
+  const slimPkg = {
+    name: pkg.name,
+    version: pkg.version,
+    description: pkg.description,
+    ...(pkg.keywords ? {keywords: pkg.keywords} : {}),
+    ...(pkg.homepage ? {homepage: pkg.homepage} : {}),
+    ...(pkg.bugs ? {bugs: pkg.bugs} : {}),
+    ...(pkg.repository ? {repository: pkg.repository} : {}),
+    ...(pkg.publishConfig ? {publishConfig: pkg.publishConfig} : {}),
+    type: pkg.type,
+    exports: pkg.exports,
+    dsh: pkg.dsh,
+    scripts: slimScripts,
+    engines: pkg.engines,
+    files: [
+      'src',
+      'backend/*.py',
+      'scripts/*.js',
+      'locale/*.json',
+      'docs/DETAIL.md',
+      'docs/DETAIL.en.md',
+      'icon.svg',
+      'cordis.patch.yml',
+      'README.md',
+    ],
+    dependencies: pkg.dependencies,
+  }
+  const pkgBytes = Buffer.from(JSON.stringify(slimPkg, null, 2) + '\n', 'utf8')
+  writeFileSync(join(target, 'package.json'), pkgBytes)
+  totalBytes += pkgBytes.length
+  copied.push('package.json')
+
+  // Self-verify critical runtime targets inside the slim output tree.
+  for (const must of [
+    'package.json', 'cordis.patch.yml', 'icon.svg', 'README.md',
+    'src/index.js', 'src/client.js', 'src/terminal.js', 'src/worker.js',
+    'scripts/dsh.js', 'backend/main.py', 'locale/en.json', 'locale/zh.json',
+    'docs/DETAIL.md', 'docs/DETAIL.en.md',
+  ]) {
+    if (!existsSync(join(target, must))) throw new Error(`Slim runtime tree missing required file: ${must}`)
+  }
+  for (const localeFile of ['locale/en.json', 'locale/zh.json']) {
+    const meta = JSON.parse(readFileSync(join(target, localeFile), 'utf8')).meta
+    if (meta?.detail && !existsSync(join(target, meta.detail))) {
+      throw new Error(`Slim runtime tree missing locale detail file ${meta.detail} referenced by ${localeFile}`)
+    }
+  }
+  if (totalBytes > MAX_SLIM_DIST_BYTES) {
+    throw new Error(`Slim runtime tree too large (${totalBytes} B > ${MAX_SLIM_DIST_BYTES} B limit)`)
+  }
+  return {files: copied.sort(), fileCount: copied.length, totalBytes, version: pkg.version}
+}
+
+// ---------------------------------------------------------------------------
 // DSH official format-1 Plugin Market Index generator & validator.
 // Rules mirror @deepseek-ai/dsh-plugin-market-index (format: 1) so DSH's
 // built-in plugin-market / Discover tab accepts the generated index.json and
@@ -392,6 +529,35 @@ export function collectGitVersionEntries(root = ROOT) {
   return entries
 }
 
+/** Collect slim distribution entries from a checkout of the append-only `dist` branch (newest commit per version wins). */
+export function collectDistBranchEntries(distRepoDir) {
+  const log = spawnSync('git', ['log', '--format=%H %ct', 'HEAD'], {cwd: distRepoDir, encoding: 'utf8', windowsHide: true})
+  if (log.error || log.status !== 0) {
+    throw new Error(`Failed to read dist branch commits: ${log.stderr || log.error?.message || log.status}`)
+  }
+  const seen = new Set()
+  const entries = []
+  for (const line of log.stdout.split(/\r?\n/).map(v => v.trim()).filter(Boolean)) {
+    const match = /^([0-9a-f]{40})\s+(\d+)$/.exec(line)
+    if (!match) continue
+    const [, commit, ts] = match
+    const show = spawnSync('git', ['show', `${commit}:package.json`], {cwd: distRepoDir, encoding: 'utf8', windowsHide: true})
+    if (show.error || show.status !== 0) continue
+    let manifest
+    try { manifest = JSON.parse(show.stdout) } catch { continue }
+    if (manifest?.name !== 'dsh-icode' || typeof manifest?.version !== 'string' || !EXACT_SEMVER_RE.test(manifest.version)) continue
+    if (!manifest?.dsh?.bundle || seen.has(manifest.version)) continue
+    seen.add(manifest.version)
+    entries.push({
+      version: manifest.version,
+      commit,
+      publishTimestamp: Number(ts),
+      dshEngine: typeof manifest.engines?.dsh === 'string' && manifest.engines.dsh.trim() ? manifest.engines.dsh.trim() : undefined,
+    })
+  }
+  return entries
+}
+
 export function buildMarketIndex({
   root = ROOT,
   repoUrl,
@@ -435,8 +601,8 @@ export function buildMarketIndex({
       zh: 'dsh-icode 插件索引',
     },
     description: {
-      en: 'Official GitHub release index for dsh-icode (supports native DSH Discover installation and one-click Git-commit upgrades).',
-      zh: 'dsh-icode 官方 GitHub 发布索引（支持通过 DSH「发现」安装与新版本原生一键更新）。',
+      en: 'Official GitHub release index for dsh-icode (slim ~370 KB runtime packages with native DSH Discover installation and one-click upgrades).',
+      zh: 'dsh-icode 官方 GitHub 发布索引（约 370 KB 精简运行包，支持 DSH「发现」快速安装与新版本原生一键更新）。',
     },
     plugins: [
       {
@@ -467,6 +633,7 @@ export function formatReleaseNotes({
   root = ROOT,
   tag = '',
   sha = '',
+  slimSha = '',
   nativeStatus = 'skipped',
   marketStatus = 'skipped',
   marketIndexUrl = '',
@@ -492,9 +659,14 @@ export function formatReleaseNotes({
   if (!/^[A-Za-z0-9._-]+$/.test(cleanNpmTag)) {
     throw new UsageError(`--npm-tag contains invalid characters: "${npmTag}"`)
   }
+  const cleanSlimSha = String(slimSha || '').trim().toLowerCase()
+  if (cleanSlimSha && !COMMIT_RE.test(cleanSlimSha)) {
+    throw new UsageError(`--slim-sha must be a 40-hex commit SHA (got "${slimSha}")`)
+  }
   const info = verifyReleaseArtifacts({root, tag})
   const {pkg, assets} = info
   const shortSha = sha ? String(sha).trim().slice(0, 12) : ''
+  const repoBase = normalizeRepoBaseUrl(pkg.repository?.url || 'https://github.com/ShawnShuoZhang/dsh-icode')
   const npmUrl = `https://www.npmjs.com/package/${pkg.name}/v/${pkg.version}`
   const lines = [
     `## dsh-icode ${info.tag}`,
@@ -515,11 +687,17 @@ export function formatReleaseNotes({
   if (normalizedMarket === 'published' && (marketIndexUrl || marketGitUrl)) {
     const urls = [marketIndexUrl && `\`${marketIndexUrl}\``, marketGitUrl && `\`${marketGitUrl}\``].filter(Boolean).join(' or ')
     lines.push(
-      `- **DSH Plugin Index / Discover (recommended, native update detection)**:`,
+      `- **DSH Plugin Index / Discover (recommended, ~370 KB slim runtime package + native update detection)**:`,
       '  1. In DSH Desktop/Web open **Plugins**, enable the experimental **Custom Plugin Index** bundle (once).',
       `  2. Open the **Discover** tab -> **Index sources** and add ${urls}.`,
-      `  3. Install \`${pkg.name}\` from **Discover** (if a previous local-folder install exists, uninstall the local copy first; your iCode sessions are preserved). Future releases automatically show **Update available** in Discover with one-click upgrade.`,
+      `  3. Install \`${pkg.name}\` from **Discover** (if a previous local-folder install exists, quit Desktop, uninstall it and remove any leftover \`node_modules\\dsh-icode\` junction; your iCode sessions are preserved). Future releases automatically show **Update available** in Discover with one-click upgrade.`,
     )
+    if (cleanSlimSha) {
+      lines.push(
+        `- **Fast CLI install (slim ~370 KB commit, links with the Discover index above)**:`,
+        `  \`dsh plugin --profile desktop add git+${repoBase}.git#${cleanSlimSha}\``,
+      )
+    }
   }
   if (normalizedNpm === 'published') {
     lines.push(
@@ -548,7 +726,8 @@ export function formatReleaseNotes({
   }
   if (normalizedMarket === 'published') {
     const refLabel = marketIndexUrl ? `[index.json](${marketIndexUrl})` : 'the `market` branch `index.json`'
-    lines.push(`- **DSH Plugin Market Index**: **Updated** (${refLabel}, validated against DSH format-1 schema).`)
+    const slimNote = cleanSlimSha ? `, slim \`dist\` commit \`${cleanSlimSha.slice(0, 12)}\`` : ''
+    lines.push(`- **DSH Plugin Market Index**: **Updated** (${refLabel}${slimNote}, validated against DSH format-1 schema).`)
   } else {
     lines.push('- **DSH Plugin Market Index**: **Skipped** in this release workflow run.')
   }
@@ -559,7 +738,8 @@ export function formatReleaseNotes({
   }
   if (shortSha || runUrl) {
     const parts = []
-    if (shortSha) parts.push(`commit \`${shortSha}\``)
+    if (shortSha) parts.push(`source commit \`${shortSha}\``)
+    if (cleanSlimSha) parts.push(`slim dist \`${cleanSlimSha.slice(0, 12)}\``)
     if (runUrl) parts.push(`[workflow run](${String(runUrl).trim()})`)
     lines.push(`- **Provenance**: ${parts.join(' · ')}`)
   }
@@ -574,16 +754,17 @@ export function formatReleaseNotes({
 export function parseCliArgs(argv) {
   if (!argv.length || argv.includes('--help') || argv.includes('-h')) return {help: true}
   const [command, ...rest] = argv
-  if (!['resolve', 'verify-artifacts', 'market-index', 'notes'].includes(command)) {
+  if (!['resolve', 'verify-artifacts', 'prepare-slim-dist', 'market-index', 'notes'].includes(command)) {
     throw new UsageError(`unknown subcommand "${command}"`)
   }
   const flags = {}
   const allowed = {
     resolve: new Set(['event', 'ref-name', 'tag', 'draft', 'prerelease', 'publish-market', 'publish-npm', 'output']),
     'verify-artifacts': new Set(['tag']),
-    'market-index': new Set(['repo-url', 'index-url', 'current-tag', 'current-sha', 'current-timestamp', 'out']),
+    'prepare-slim-dist': new Set(['out-dir']),
+    'market-index': new Set(['repo-url', 'index-url', 'dist-repo', 'current-tag', 'current-sha', 'current-timestamp', 'out']),
     notes: new Set([
-      'tag', 'sha', 'native-status', 'market-status', 'market-index-url', 'market-git-url',
+      'tag', 'sha', 'slim-sha', 'native-status', 'market-status', 'market-index-url', 'market-git-url',
       'npm-status', 'npm-tag', 'run-url', 'changes-file', 'out',
     ]),
   }[command]
@@ -648,9 +829,21 @@ export function run(argv, {root = ROOT, env = process.env} = {}) {
       )
       return 0
     }
+    if (command === 'prepare-slim-dist') {
+      const result = prepareSlimDist({root, outDir: flags['out-dir']})
+      process.stdout.write(
+        `[PASS] prepared slim runtime tree for dsh-icode@${result.version}: ` +
+        `${result.fileCount} files (${formatBytes(result.totalBytes)})\n`
+      )
+      return 0
+    }
     if (command === 'market-index') {
       const {pkg} = checkManifest(root)
       const entries = collectGitVersionEntries(root)
+      if (flags['dist-repo']) {
+        // Slim dist-branch commits take precedence over full-repo v* tags.
+        entries.push(...collectDistBranchEntries(flags['dist-repo']))
+      }
       const currentTag = flags['current-tag'] ?? `v${pkg.version}`
       const parsedCurrent = parseTag(currentTag)
       if (parsedCurrent.version !== pkg.version) {
@@ -664,7 +857,8 @@ export function run(argv, {root = ROOT, env = process.env} = {}) {
       }
       let currentTs = flags['current-timestamp'] !== undefined ? Number(flags['current-timestamp']) : NaN
       if (!Number.isInteger(currentTs)) {
-        const tsRes = spawnSync('git', ['show', '-s', '--format=%ct', currentSha], {cwd: root, encoding: 'utf8', windowsHide: true})
+        const tsDir = flags['dist-repo'] || root
+        const tsRes = spawnSync('git', ['show', '-s', '--format=%ct', currentSha], {cwd: tsDir, encoding: 'utf8', windowsHide: true})
         currentTs = tsRes.status === 0 ? Number(tsRes.stdout.trim()) : Math.floor(Date.now() / 1000)
       }
       entries.push({
@@ -694,6 +888,7 @@ export function run(argv, {root = ROOT, env = process.env} = {}) {
         root,
         tag: flags.tag ?? '',
         sha: flags.sha ?? env.GITHUB_SHA ?? '',
+        slimSha: flags['slim-sha'] ?? '',
         nativeStatus: flags['native-status'] ?? 'skipped',
         marketStatus: flags['market-status'] ?? 'skipped',
         marketIndexUrl: flags['market-index-url'] ?? '',

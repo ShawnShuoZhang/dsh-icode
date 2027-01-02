@@ -1,6 +1,6 @@
 # iCode 功能核对表
 
-当前基线：dsh-icode 0.3.2、DSH Desktop/Web **0.4.0-rc.2**、iCode **0.43.0**、Windows x64、受支持 Node `^24.22.3 || >=26.13.1`。本文给出 iCode 0.43.0 的 `MainSlashCommandRegistry` 与 DSH 输入框/面板中的对应能力；操作细节见 [README](../README.md)、[使用说明](DETAIL.md) 与 [入口核对](ENTRY-AUDIT.md)。
+当前基线：dsh-icode 0.3.3、DSH Desktop/Web **0.4.0-rc.2**、iCode **0.43.0**、Windows x64、受支持 Node `^24.22.3 || >=26.13.1`。本文给出 iCode 0.43.0 的 `MainSlashCommandRegistry` 与 DSH 输入框/面板中的对应能力；操作细节见 [README](../README.md)、[使用说明](DETAIL.md) 与 [入口核对](ENTRY-AUDIT.md)。
 
 ## 当前状态与范围
 

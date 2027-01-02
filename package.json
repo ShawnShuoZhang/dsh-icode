@@ -1,6 +1,6 @@
 {
   "name": "dsh-icode",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Switch between DeepSeek Harness and native iCode sessions in DSH Web and Desktop",
   "keywords": [
     "dsh-plugin",

@@ -12,12 +12,12 @@ on:
         default: ''
         type: string
       draft:
-        description: Save the GitHub Release as a draft instead of publishing immediately (skips market index and npm publish)
+        description: Save the GitHub Release as a draft instead of publishing immediately (skips dist/market and npm publish)
         required: false
         default: false
         type: boolean
       prerelease:
-        description: Prerelease flag (auto marks prerelease when version contains a hyphen, e.g. v0.3.2-rc.1)
+        description: Prerelease flag (auto marks prerelease when version contains a hyphen, e.g. v0.3.3-rc.1)
         required: false
         default: auto
         type: choice
@@ -26,7 +26,7 @@ on:
           - 'true'
           - 'false'
       publish_market:
-        description: Update the DSH format-1 Plugin Market index.json on the market branch for native DSH Discover updates
+        description: Publish slim ~370 KB runtime tree to dist branch and update DSH format-1 Plugin Market index.json on market branch
         required: false
         default: true
         type: boolean
@@ -236,7 +236,7 @@ jobs:
         run: node scripts/ci/verify.mjs --suite full --require-supported-node
 
   publish:
-    name: Publish GitHub Release & DSH Market Index
+    name: Publish Slim Dist, GitHub Release & DSH Market Index
     needs: [prepare, offline, native-windows]
     if: >-
       always() &&
@@ -317,11 +317,54 @@ jobs:
           fi
           echo "tag_mode=${tag_mode}" >> "$GITHUB_OUTPUT"
 
+      - name: Prepare slim runtime commit on dist branch
+        id: slim_dist
+        if: needs.prepare.outputs.publish_market == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+        run: |
+          dist_repo="$RUNNER_TEMP/dist-repo"
+          rm -rf "$dist_repo"
+          mkdir -p "$dist_repo"
+
+          git_auth_header=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -C "$dist_repo" init -q
+          git -C "$dist_repo" config user.name "github-actions[bot]"
+          git -C "$dist_repo" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git -C "$dist_repo" -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${git_auth_header}" fetch "$REPO_URL" refs/heads/dist:refs/remotes/origin/dist 2>/dev/null; then
+            git -C "$dist_repo" checkout -q -B dist refs/remotes/origin/dist
+            git -C "$dist_repo" rm -rfq --ignore-unmatch .
+          else
+            git -C "$dist_repo" checkout -q --orphan dist
+          fi
+
+          node scripts/ci/release.mjs prepare-slim-dist --out-dir "$dist_repo"
+
+          git -C "$dist_repo" add -A
+          if git -C "$dist_repo" rev-parse --verify HEAD >/dev/null 2>&1 && git -C "$dist_repo" diff --cached --quiet; then
+            echo "dist branch already matches ${RELEASE_TAG}."
+          else
+            git -C "$dist_repo" commit -q -m "chore(dist): slim runtime package ${RELEASE_TAG} (source ${GITHUB_SHA:0:12})"
+          fi
+
+          slim_sha=$(git -C "$dist_repo" rev-parse HEAD)
+          slim_ts=$(git -C "$dist_repo" show -s --format=%ct HEAD)
+          echo "Prepared slim dist commit: ${slim_sha}"
+          echo "slim_sha=${slim_sha}" >> "$GITHUB_OUTPUT"
+          echo "slim_ts=${slim_ts}" >> "$GITHUB_OUTPUT"
+          echo "dist_repo=${dist_repo}" >> "$GITHUB_OUTPUT"
+
       - name: Build and validate DSH format-1 Plugin Market index.json
         id: market_build
         if: needs.prepare.outputs.publish_market == 'true'
         env:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          SLIM_SHA: ${{ steps.slim_dist.outputs.slim_sha }}
+          SLIM_TS: ${{ steps.slim_dist.outputs.slim_ts }}
+          DIST_REPO: ${{ steps.slim_dist.outputs.dist_repo }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
           MARKET_INDEX_URL: https://raw.githubusercontent.com/${{ github.repository }}/market/index.json
           MARKET_GIT_URL: git+${{ github.server_url }}/${{ github.repository }}.git?ref=market
@@ -329,8 +372,10 @@ jobs:
           node scripts/ci/release.mjs market-index \
             --repo-url "$REPO_URL" \
             --index-url "$MARKET_INDEX_URL" \
+            --dist-repo "$DIST_REPO" \
             --current-tag "$RELEASE_TAG" \
-            --current-sha "$GITHUB_SHA" \
+            --current-sha "$SLIM_SHA" \
+            --current-timestamp "$SLIM_TS" \
             --out "$RUNNER_TEMP/index.json"
           echo "index_url=${MARKET_INDEX_URL}" >> "$GITHUB_OUTPUT"
           echo "git_url=${MARKET_GIT_URL}" >> "$GITHUB_OUTPUT"
@@ -389,10 +434,21 @@ jobs:
           curl -fsSL --max-time 15 -X PUT "https://registry-direct.npmmirror.com/dsh-icode/sync" >/dev/null 2>&1 || true
           echo "status=published" >> "$GITHUB_OUTPUT"
 
+      - name: Push slim runtime dist branch
+        if: needs.prepare.outputs.publish_market == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIST_REPO: ${{ steps.slim_dist.outputs.dist_repo }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+        run: |
+          git_auth_header=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -C "$DIST_REPO" -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${git_auth_header}" push "$REPO_URL" HEAD:refs/heads/dist
+
       - name: Build release notes
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          SLIM_SHA: ${{ steps.slim_dist.outputs.slim_sha }}
           NATIVE_RESULT: ${{ needs.native-windows.result }}
           PUBLISH_MARKET: ${{ needs.prepare.outputs.publish_market }}
           MARKET_INDEX_URL: ${{ steps.market_build.outputs.index_url }}
@@ -449,6 +505,9 @@ jobs:
             --changes-file "$changes_file"
             --out "$RUNNER_TEMP/release-notes.md"
           )
+          if [ -n "$SLIM_SHA" ]; then
+            notes_args+=(--slim-sha "$SLIM_SHA")
+          fi
           if [ -n "$MARKET_INDEX_URL" ]; then
             notes_args+=(--market-index-url "$MARKET_INDEX_URL")
           fi
@@ -499,6 +558,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          SLIM_SHA: ${{ steps.slim_dist.outputs.slim_sha }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
           MARKET_INDEX_URL: ${{ steps.market_build.outputs.index_url }}
           MARKET_GIT_URL: ${{ steps.market_build.outputs.git_url }}
@@ -527,14 +587,14 @@ jobs:
           - HTTPS: \`${MARKET_INDEX_URL}\`
           - Git: \`${MARKET_GIT_URL}\`
 
-          Auto-updated by \`.github/workflows/release.yml\` on each published release (latest: \`${RELEASE_TAG}\`).
+          Latest release \`${RELEASE_TAG}\` points to slim \`dist\` commit \`${SLIM_SHA}\` (~370 KB runtime-only package).
           EOF
 
           git -C "$work_dir" add index.json README.md
           if git -C "$work_dir" diff --cached --quiet; then
             echo "market branch already up to date."
           else
-            git -C "$work_dir" commit -q -m "chore(market): publish dsh-icode ${RELEASE_TAG} index"
+            git -C "$work_dir" commit -q -m "chore(market): publish dsh-icode ${RELEASE_TAG} slim index"
             git -C "$work_dir" -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${git_auth_header}" push "$REPO_URL" HEAD:refs/heads/market
           fi
           echo "status=published" >> "$GITHUB_OUTPUT"
@@ -544,6 +604,7 @@ jobs:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           RELEASE_URL: ${{ steps.gh_release.outputs.url }}
           PACKAGE_VERSION: ${{ needs.prepare.outputs.version }}
+          SLIM_SHA: ${{ steps.slim_dist.outputs.slim_sha }}
           RELEASE_DRAFT: ${{ needs.prepare.outputs.draft }}
           RELEASE_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
           MARKET_STATUS: ${{ steps.market_push.outputs.status || 'skipped' }}
@@ -558,6 +619,7 @@ jobs:
             echo ""
             echo "- **GitHub Release**: ${RELEASE_URL}"
             if [ "$MARKET_STATUS" = "published" ]; then
+              echo "- **Slim dist commit**: \`${SLIM_SHA}\`"
               echo "- **DSH Plugin Index (HTTPS)**: \`${MARKET_INDEX_URL}\`"
               echo "- **DSH Plugin Index (Git)**: \`${MARKET_GIT_URL}\`"
             else
@@ -568,7 +630,7 @@ jobs:
             else
               echo "- **npm**: skipped"
             fi
-            echo "- **Commit**: \`${GITHUB_SHA}\`"
+            echo "- **Source commit**: \`${GITHUB_SHA}\`"
             echo "- **Draft**: \`${RELEASE_DRAFT}\`"
             echo "- **Prerelease**: \`${RELEASE_PRERELEASE}\`"
             echo ""

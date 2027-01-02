@@ -1,4 +1,4 @@
-# DSH / iCode 双后端 · dsh-icode 0.3.2
+# DSH / iCode 双后端 · dsh-icode 0.3.3
 
 在 **DeepSeek Harness Desktop / Web** 中同时使用 DSH 原 Agent 与本机 **iCode** 原生后端。左上角切换后端；工作区、会话、草稿、模型与运行状态各自独立，切走时任务继续运行。
 
@@ -17,7 +17,7 @@
 | DSH | Desktop/Web **0.4.0-rc.2**（bundled CLI，真实 Chrome 实测） |
 | iCode | iCode-TUI **0.43.0**（Python 3.14.9；本机 uv 安装） |
 | Node | `^24.22.3 || >=26.13.1`（Desktop 内置 Node 24.22.3；低于门槛仅诊断） |
-| 插件 | `dsh-icode@0.3.2`，仅依赖 `ws 8.23.4`，DSH `engines.dsh=0.4.0-rc.2` |
+| 插件 | `dsh-icode@0.3.3`，仅依赖 `ws 8.23.4`，DSH `engines.dsh=0.4.0-rc.2` |
 
 
 ## 功能概览
@@ -39,7 +39,7 @@
   2. 打开「插件 → 发现 → 索引源」，添加以下任一官方索引地址：
      - HTTPS：`https://raw.githubusercontent.com/ShawnShuoZhang/dsh-icode/market/index.json`
      - Git：`git+https://github.com/ShawnShuoZhang/dsh-icode.git?ref=market`
-  3. 在「发现」页点击安装 `dsh-icode`（如之前装过本地目录版，请先卸载本地版再从「发现」安装，不会影响已有 iCode 会话历史）。之后每次发布新版本，DSH「发现」页会自动提示 **「有新版本」** 并支持一键更新与失败回滚。
+  3. 在「发现」页点击安装 `dsh-icode`（自动拉取 `dist` 精简运行包 ~370 KB，不含测试与大体积截图；如之前装过本地目录版，请先卸载本地版并清理残留软链，不会影响已有 iCode 会话历史）。之后每次发布新版本，DSH「发现」页会自动提示 **「有新版本」** 并支持一键更新与失败回滚。
 - **方式二（离线 ZIP / 本地源码）**：
   1. 安装 [DSH Desktop](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.zh.md) 与本机 iCode；保留原安装目录，将本插件 ZIP 解压到另一个固定目录（源码检出先 npm ci）。
   2. 若 Desktop 正在运行，从应用菜单或托盘完全退出；双击 start-desktop.cmd 或执行 npm run start:desktop。
@@ -122,4 +122,4 @@ t49 早期调试探针曾以 `{...fx.env, ...process.env}` 误叠 ambient，启�
 - [ROUND4 裁决](docs/compat/ROUND4-DECISIONS.md)、[ROUND5 裁决](docs/compat/ROUND5-DECISIONS.md)、[测试隔离事故披露](docs/compat/TEST-ISOLATION-INCIDENT.md)。
 - Provenance 审计：[iCode 差距](docs/compat/icode-gap-analysis.md)、[DSH 生态差距](docs/compat/dsh-ecosystem-gap-analysis.md)、[最新基线差异](docs/compat/dsh-latest-baseline-delta.md)。
 
-打包与离线校验：`npm run package` / `node scripts/ci/verify.mjs --suite offline --require-supported-node`。`scripts/package.py` 对必需源码/文档/资源双重校验并生成可重现 ZIP/TGZ/SHA-256；**实际 ZIP/TGZ 条目数随仓库文档集变化，以最近一次 verify/package 输出为准**（历史 run 数字仅见 CI/证据报告，不当当前固定值）。自动发布见 `.github/workflows/release.yml`：推送 `v*` tag 或手动 `workflow_dispatch` 触发，校验 tag 与 `package.json`/`package-lock.json` 版本一致并完成 offline 矩阵（手动触发可勾选 `native=true` 先跑 Windows 原生验收）后，创建 GitHub Release（附带 ZIP/TGZ/SHA-256）并自动更新 `market` 分支的 DSH 官方 `format: 1` 插件索引 `index.json`（手动触发也可选勾选 `publish_npm=true` 同步发 npm）。
+打包与离线校验：`npm run package` / `node scripts/ci/verify.mjs --suite offline --require-supported-node`。`scripts/package.py` 对必需源码/文档/资源双重校验并生成可重现 ZIP/TGZ/SHA-256；**实际 ZIP/TGZ 条目数随仓库文档集变化，以最近一次 verify/package 输出为准**（历史 run 数字仅见 CI/证据报告，不当当前固定值）。自动发布见 `.github/workflows/release.yml`：推送 `v*` tag 或手动 `workflow_dispatch` 触发，校验 tag 与 `package.json`/`package-lock.json` 版本一致并完成 offline 矩阵（手动触发可勾选 `native=true` 先跑 Windows 原生验收）后，将仅含运行时文件的精简包推至 `dist` 分支（约 370 KB）、创建 GitHub Release（附带完整 ZIP/TGZ/SHA-256）并自动更新 `market` 分支的 DSH 官方 `format: 1` 插件索引 `index.json`（指向精简分发 commit；手动触发也可选勾选 `publish_npm=true` 同步发 npm）。
