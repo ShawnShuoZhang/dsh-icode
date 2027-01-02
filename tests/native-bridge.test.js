@@ -1353,4 +1353,86 @@ describe('Real DSH 0.4.0-rc.2 + Real iCode Native Bridge E2E', { skip: skipReaso
       await titleHandle.dispose()
     }
   })
+
+  test('13. 4-channel DSH plugin context grafting delivers systemPrompt, developer & runtime-context to real iCode LLM requests', async () => {
+    const {
+      extractDshInstructions,
+      extractLatestRuntimeContext,
+      extractStepContextUpdates,
+    } = await import('../src/icode-turn-bridge.js')
+
+    // Verify all 4 extraction channels directly (systemPrompt, developer non-tool-registry, runtime-context, step delta).
+    const extractedInst = extractDshInstructions({
+      systemPrompt: 'STATIC_SYS_PROMPT',
+      messages: [
+        { role: 'developer', source: { kind: 'tool-registry' }, content: [{ type: 'text', text: 'IGNORED_TOOL_REG' }] },
+        { role: 'developer', source: { kind: 'plugin' }, content: [{ type: 'text', text: 'DEV_PLUGIN_GUIDE' }] },
+        { role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'RT_CTX_1' }] },
+      ],
+    })
+    assert.deepEqual(extractedInst, ['STATIC_SYS_PROMPT', 'DEV_PLUGIN_GUIDE'])
+    assert.equal(
+      extractLatestRuntimeContext([
+        { role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'RT_CTX_1' }] },
+        { role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'RT_CTX_2' }] },
+      ]),
+      'RT_CTX_1\n\nRT_CTX_2',
+    )
+    assert.equal(
+      extractStepContextUpdates([
+        { role: 'user', content: [{ type: 'text', text: 'old' }] },
+        { role: 'developer', source: { kind: 'plugin' }, content: [{ type: 'text', text: 'STEP_DEV_DELTA' }] },
+        { role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'STEP_RT_DELTA' }] },
+      ], 1),
+      'STEP_DEV_DELTA\n\nSTEP_RT_DELTA',
+    )
+
+    // Real end-to-end delivery through DSH SystemPrompt (static section + dynamic context) -> chrys LLM request body.
+    const pluginMarker = 'DSH_PLUGIN_GENUI_SYSTEM_RULE_4291'
+    const dynamicMarker = 'DSH_PLUGIN_DYNAMIC_CONTEXT_7319'
+    const disposePrompt = typeof ctx.systemPrompt.section === 'function'
+      ? ctx.systemPrompt.section({
+        name: 'test-genui-graft',
+        order: 50,
+        text: () => pluginMarker,
+      })
+      : ctx.systemPrompt.context({
+        name: 'test-genui-graft',
+        order: 50,
+        text: () => pluginMarker,
+      })
+    const disposeDynamic = ctx.systemPrompt.context({
+      name: 'test-dynamic-graft',
+      order: 60,
+      text: () => dynamicMarker,
+    })
+
+    const graftHandle = await ctx.agents.create({
+      meta: { cwd: fx.cwd },
+      agentOptions: { provider: 'icode', model: 'ic-test' },
+      setup: async agentCtx => {
+        await ctx.agentPresets.mount(agentCtx, 'icode')
+      },
+    })
+    const graftAgent = graftHandle.agent
+    try {
+      const callsBefore = fx.model.calls.length
+      graftAgent.followup(dsh.createUserMessage({
+        content: [{ type: 'text', text: 'check grafted plugin context' }],
+        source: { kind: 'user' },
+      }))
+      await graftAgent.whenIdle()
+
+      const call = fx.model.calls.slice(callsBefore)[0]
+      assert.ok(call, 'iCode LLM must receive the turn request')
+      const allText = JSON.stringify(call.messages || [])
+      assert.match(allText, new RegExp(pluginMarker), 'DSH plugin static systemPrompt section must be grafted into iCode LLM request')
+      assert.match(allText, new RegExp(dynamicMarker), 'DSH plugin dynamic runtime-context must be grafted into iCode LLM request')
+      assert.match(allText, /create_goal/, 'Mounted real @deepseek-ai/dsh-tool-goal instructions must arrive in iCode LLM request')
+    } finally {
+      disposePrompt?.()
+      disposeDynamic?.()
+      await graftHandle.dispose()
+    }
+  })
 })

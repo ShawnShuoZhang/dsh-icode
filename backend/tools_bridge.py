@@ -130,9 +130,18 @@ class ToolBridge:
                 fut.set_result(message.get("result", ""))
 
 
+def _normalize_instructions(instructions):
+    if isinstance(instructions, str):
+        cleaned = instructions.strip()
+        return [cleaned] if cleaned else []
+    if isinstance(instructions, (list, tuple)):
+        return [item.strip() for item in instructions if isinstance(item, str) and item.strip()]
+    return []
+
+
 class DshProvider(ContextProvider):
     def __init__(self, bridge, tools, media=None, references="", cwd=None, session_id=None,
-                 *, native_mode=False, native_emit=None):
+                 *, native_mode=False, native_emit=None, instructions=None, runtime_context=""):
         super().__init__("dsh-icode")
         self.bridge = bridge
         self.media = media
@@ -141,6 +150,8 @@ class DshProvider(ContextProvider):
         self.session_id = session_id
         self.native_mode = bool(native_mode)
         self.native_emit = native_emit
+        self.instructions = _normalize_instructions(instructions)
+        self.runtime_context = runtime_context.strip() if isinstance(runtime_context, str) else ""
         self.raw_schemas = list(tools)
         self.exposed_names = set()
         self.tools = [] if self.native_mode else [self.wrap(t) for t in self.raw_schemas]
@@ -259,8 +270,12 @@ class DshProvider(ContextProvider):
 
     async def before_run(self, *, agent, session, context, state):
         context.extend_tools(self.source_id, self.tools)
-        if self.references:
-            context.extend_messages(self.source_id, [Message("user", [self.references])])
+        if self.instructions and hasattr(context, "extend_instructions"):
+            context.extend_instructions(self.source_id, self.instructions)
+        message_parts = [part for part in (self.runtime_context, self.references) if part]
+        if message_parts:
+            combined = "\n\n".join(message_parts)
+            context.extend_messages(self.source_id, [Message("user", [Content.from_text(combined)])])
 
     def install(self, host):
         # Rebuilds replace the kernel agent. Refresh the snapshot at turn
@@ -286,5 +301,5 @@ class DshProvider(ContextProvider):
             self.exposed_names = {tool.name for tool in self.tools}
         providers = agent.context_providers
         providers[:] = [p for p in providers if not isinstance(p, DshProvider)]
-        if self.tools or self.references:
+        if self.tools or self.references or self.instructions or self.runtime_context:
             providers.append(self)

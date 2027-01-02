@@ -202,6 +202,105 @@ function truncateText(text, max) {
   return str.slice(0, max - 1) + '…'
 }
 
+function extractPlainMessageText(message) {
+  if (!message) return ''
+  if (typeof message === 'string') return message.trim()
+  if (typeof message !== 'object') return ''
+  const content = message.content
+  if (typeof content === 'string') return content.trim()
+  if (Array.isArray(content)) {
+    const parts = []
+    for (const block of content) {
+      if (typeof block === 'string' && block.length > 0) parts.push(block)
+      else if (block?.type === 'text' && typeof block.text === 'string' && block.text.length > 0) parts.push(block.text)
+    }
+    return parts.join('\n\n').trim()
+  }
+  if (message.type === 'text' && typeof message.text === 'string') return message.text.trim()
+  return ''
+}
+
+function pushUniqueTexts(out, seen, raw) {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed)
+      out.push(trimmed)
+    }
+    return
+  }
+  if (Array.isArray(raw)) {
+    for (const item of raw) pushUniqueTexts(out, seen, item)
+    return
+  }
+  if (raw && typeof raw === 'object') {
+    const text = extractPlainMessageText(raw)
+    if (text && !seen.has(text)) {
+      seen.add(text)
+      out.push(text)
+    }
+  }
+}
+
+export function extractDshInstructions(options) {
+  const out = []
+  const seen = new Set()
+  pushUniqueTexts(out, seen, options?.systemPrompt)
+  pushUniqueTexts(out, seen, options?.system)
+  for (const msg of Array.isArray(options?.messages) ? options.messages : []) {
+    if (!msg || typeof msg !== 'object') continue
+    if (msg.role === 'system' || (msg.role === 'developer' && msg.source?.kind !== 'tool-registry')) {
+      pushUniqueTexts(out, seen, msg)
+    }
+  }
+  return out
+}
+
+export function extractLatestRuntimeContext(messages) {
+  if (!Array.isArray(messages) || messages.length === 0) return ''
+  let lastAssistantIdx = -1
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === 'assistant') {
+      lastAssistantIdx = i
+      break
+    }
+  }
+  const out = []
+  const seen = new Set()
+  for (let i = lastAssistantIdx + 1; i < messages.length; i++) {
+    const msg = messages[i]
+    if (msg?.role === 'user' && msg.source?.kind === 'runtime-context') {
+      pushUniqueTexts(out, seen, msg)
+    }
+  }
+  if (out.length > 0) return out.join('\n\n')
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]
+    if (msg?.role === 'user' && msg.source?.kind === 'runtime-context') {
+      const text = extractPlainMessageText(msg)
+      if (text) return text
+    }
+  }
+  return ''
+}
+
+export function extractStepContextUpdates(messages, startIndex = 0) {
+  if (!Array.isArray(messages) || startIndex >= messages.length) return ''
+  const out = []
+  const seen = new Set()
+  for (let i = Math.max(0, startIndex); i < messages.length; i++) {
+    const msg = messages[i]
+    if (!msg || typeof msg !== 'object') continue
+    const isDeveloper = msg.role === 'developer' && msg.source?.kind !== 'tool-registry'
+    const isSystem = msg.role === 'system'
+    const isRuntime = msg.role === 'user' && msg.source?.kind === 'runtime-context'
+    if (isDeveloper || isSystem || isRuntime) {
+      pushUniqueTexts(out, seen, msg)
+    }
+  }
+  return out.join('\n\n')
+}
+
 function isConversationalMessage(msg) {
   if (!msg || typeof msg !== 'object') return false
   if (msg.role !== 'user' && msg.role !== 'assistant' && msg.role !== 'tool') return false
@@ -2067,6 +2166,7 @@ export class IcodeTurnBridge {
     let turn = this.activeTurns.get(sessionId)
     if (!turn || turn.done) {
       if (turn) this.cleanupTurn(sessionId, 'Superseded', { sendCancel: false })
+      const allInitialMessages = Array.isArray(options?.messages) ? options.messages : []
       turn = {
         sessionId,
         agent,
@@ -2079,6 +2179,7 @@ export class IcodeTurnBridge {
         questionControllers: new Map(),
         seenMessageIds: new Set(),
         producedMsgIds: new Set(),
+        seenMessageCount: allInitialMessages.length,
         lastUsage: null,
         done: false,
       }
@@ -2116,6 +2217,8 @@ export class IcodeTurnBridge {
       })
 
       const dshTools = this._computeDshTools(options?.tools)
+      const dshInstructions = extractDshInstructions(options)
+      const dshRuntimeContext = extractLatestRuntimeContext(allMessages)
       const cwd = this._resolveCwd(agent)
       const model = options?.provider === 'icode' ? options.model : undefined
       const dshPerm = this.readDshPermissionState(agent)
@@ -2148,6 +2251,8 @@ export class IcodeTurnBridge {
             images: payload.images,
             files: payload.files,
             dshTools,
+            ...(dshInstructions.length > 0 ? { dshInstructions } : {}),
+            ...(dshRuntimeContext ? { dshRuntimeContext } : {}),
           },
           {
             send: event => {
@@ -2235,19 +2340,20 @@ export class IcodeTurnBridge {
         }
       }
       const steered = this._extractNewUserMessages(options?.messages, turn.seenMessageIds)
-      if (steered.length > 0) {
-        const steerText = steered
-          .flatMap(msg => Array.isArray(msg.content) ? msg.content : [])
-          .filter(block => block?.type === 'text' && typeof block.text === 'string' && block.text.length > 0)
-          .map(block => block.text)
-          .join('\n\n')
-        if (steerText) {
-          try {
-            await this.worker.call('bridge/steer', { sessionId, text: steerText }, signal)
-          } catch (error) {
-            if (!signal?.aborted) {
-              this.logger?.warn?.('[dsh-icode] bridge/steer failed: ' + (error?.message || String(error)))
-            }
+      const userSteerText = steered
+        .flatMap(msg => Array.isArray(msg.content) ? msg.content : [])
+        .filter(block => block?.type === 'text' && typeof block.text === 'string' && block.text.length > 0)
+        .map(block => block.text)
+        .join('\n\n')
+      const dynamicContext = extractStepContextUpdates(stepMessages, turn.seenMessageCount)
+      turn.seenMessageCount = stepMessages.length
+      const steerText = [userSteerText, dynamicContext].filter(Boolean).join('\n\n')
+      if (steerText) {
+        try {
+          await this.worker.call('bridge/steer', { sessionId, text: steerText }, signal)
+        } catch (error) {
+          if (!signal?.aborted) {
+            this.logger?.warn?.('[dsh-icode] bridge/steer failed: ' + (error?.message || String(error)))
           }
         }
       }

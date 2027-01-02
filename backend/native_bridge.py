@@ -26,6 +26,43 @@ from tools_bridge import DshProvider
 
 VALID_MODES = frozenset({"manual", "auto", "bypass"})
 VALID_ENGINES = frozenset({"dsh", "icode"})
+_MAX_DSH_INSTRUCTION_ENTRIES = 64
+_MAX_DSH_INSTRUCTION_CHARS = 65536
+_MAX_DSH_RUNTIME_CONTEXT_CHARS = 32768
+
+
+def _sanitize_dsh_instructions(raw):
+    if isinstance(raw, str):
+        items = [raw]
+    elif isinstance(raw, (list, tuple)):
+        items = list(raw)
+    else:
+        return []
+    result = []
+    seen = set()
+    remaining = _MAX_DSH_INSTRUCTION_CHARS
+    for item in items:
+        if len(result) >= _MAX_DSH_INSTRUCTION_ENTRIES or remaining <= 0:
+            break
+        if not isinstance(item, str):
+            continue
+        cleaned = item.strip()
+        if not cleaned or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        if len(cleaned) > remaining:
+            cleaned = cleaned[:remaining].rstrip()
+        if cleaned:
+            result.append(cleaned)
+            remaining -= len(cleaned)
+    return result
+
+
+def _sanitize_dsh_runtime_context(raw):
+    if not isinstance(raw, str):
+        return ""
+    cleaned = raw.strip()
+    return cleaned[:_MAX_DSH_RUNTIME_CONTEXT_CHARS] if cleaned else ""
 
 
 def _ev():
@@ -1226,6 +1263,8 @@ class NativeBridge:
                     refs = ""
 
                 dsh_tools = req.get("dshTools") or []
+                dsh_instructions = _sanitize_dsh_instructions(req.get("dshInstructions"))
+                dsh_runtime_context = _sanitize_dsh_runtime_context(req.get("dshRuntimeContext"))
                 provider = DshProvider(
                     self.app.tools,
                     dsh_tools,
@@ -1235,6 +1274,8 @@ class NativeBridge:
                     session_id=chat.id,
                     native_mode=True,
                     native_emit=emit,
+                    instructions=dsh_instructions,
+                    runtime_context=dsh_runtime_context,
                 )
                 provider.install(chat.host)
                 dsh_exposed = set(provider.exposed_names)

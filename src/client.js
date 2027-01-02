@@ -1178,7 +1178,6 @@
               const computeAvail = () => {
                 const headerRect = header.getBoundingClientRect()
                 const clusterRect = cluster.getBoundingClientRect()
-                const parentRect = cluster.parentElement?.getBoundingClientRect?.() || headerRect
                 if (!headerRect.width) return null
                 // Locate the rightmost non-dsh-icode utility container in the same header row
                 // (elements following .di-header-cluster's parent slot container).
@@ -1231,16 +1230,14 @@
                 const pillW = pillEl ? pillEl.getBoundingClientRect().width + 6 : 0
                 const barAvail = avail - pillW
                 const rightLimit = rightUtilitiesLeft !== null ? rightUtilitiesLeft - 4 : headerRect.right - 4
-                const barOverflow = bar.scrollWidth > bar.clientWidth + 1
-                const parentOverflow = clusterRect.right > parentRect.right + 1
-                const colliding = clusterRect.right > rightLimit || barOverflow || parentOverflow
+                const colliding = clusterRect.right > rightLimit
                 return { barAvail, headerW: header.clientWidth, colliding }
               }
               const sync = () => {
                 raf = 0
                 const m = computeAvail()
                 if (!m) return
-                let nextTier = m.barAvail >= 520 ? 0 : m.barAvail >= 380 ? 1 : m.barAvail >= 225 ? 2 : 3
+                let nextTier = m.barAvail >= 460 ? 0 : m.barAvail >= 320 ? 1 : m.barAvail >= 200 ? 2 : 3
                 const guard = overflowGuardRef.current
                 if (m.colliding) {
                   setTier(prev => {
@@ -1282,6 +1279,11 @@
               if (tier >= 2) bar.dataset.tight = 'true'
               else delete bar.dataset.tight
             }, [tier])
+
+            useEffect(() => {
+              overflowGuardRef.current = { minHeaderW: 0, minTier: 0 }
+              setTier(0)
+            }, [sessionId])
 
             useEffect(() => {
               setAgentOpen(false)
