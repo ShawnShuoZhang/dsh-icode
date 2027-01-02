@@ -32,7 +32,7 @@
   // saved session even though the plugin can already read that session id.
   // Only call the native layout switch after DSH owns a restored main view;
   // an older/mocked host without that service keeps the previous behavior.
-  function nativeWorkspaceReady(){
+  function nativeMainViewReady(){
     try{
       const workspace=services.service?.('uiWorkspace')
       if(workspace&&Object.hasOwn(workspace,'mainReference'))return !!workspace.mainReference
@@ -201,7 +201,7 @@
     }else if(main){
       if(host)host.replaceChildren(root)
       const layout=services.layout
-      if(typeof layout?.selectPanel==='function'&&nativeWorkspaceReady()){
+      if(typeof layout?.selectPanel==='function'&&nativeMainViewReady()){
         try{layout.selectPanel(key)}catch(error){api.panel?.error?.(tr('k0662')+(error?.message||error))}
       }
     }else{
@@ -254,7 +254,7 @@
       const info=layout?.panelInfo
       if(typeof info?.getSnapshot==='function')activePanelId=info.getSnapshot()?.activePanelId??null
     }catch(error){api.panel?.error?.(tr('k0666')+(error?.message||error))}
-    if(activePanelId===key&&typeof layout?.selectPanel==='function'&&nativeWorkspaceReady()){
+    if(activePanelId===key&&typeof layout?.selectPanel==='function'&&nativeMainViewReady()){
       try{layout.selectPanel(null)}catch(error){api.panel?.error?.(tr('k0667')+(error?.message||error))}
       requestAnimationFrame(()=>{
         if(api.selected()&&!activeView)document.querySelector('[data-composer-input]')?.focus({preventScroll:true})
@@ -455,7 +455,7 @@
     // uiWorkspace.mainReference is still unset during that async restoration;
     // calling selectPanel earlier would abort it and leave the composer inert.
     const nativeMain=main&&typeof services.layout?.selectPanel==='function'
-    for(let wait=0;(!sessionId||!services.layout||(nativeMain&&!nativeWorkspaceReady()))&&live()&&wait<200;wait++){
+    for(let wait=0;(!sessionId||!services.layout||(nativeMain&&!nativeMainViewReady()))&&live()&&wait<200;wait++){
       await new Promise(resolve=>setTimeout(resolve,50))
       sessionId=options.sessionId||current()
     }

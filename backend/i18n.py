@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 from functools import lru_cache
-import re
 
 DEFAULT_BACKEND_LOCALE = "zh-Hans"
 SUPPORTED_BACKEND_LOCALES = ("en", "zh-Hans")
@@ -90,6 +89,17 @@ def current_locale():
     return _current.get() or DEFAULT_BACKEND_LOCALE
 
 
+def _requested_locale(locale=None):
+    """Raw normalized catalog request: explicit value if truthy, else active."""
+    return normalize_locale(locale) if locale else current_locale()
+
+
+def target_locale(locale=None) -> str:
+    """Return the effective en/zh-Hans catalog, falling back to en if unsupported."""
+    wanted = _requested_locale(locale)
+    return wanted if wanted in SUPPORTED_BACKEND_LOCALES else "en"
+
+
 @lru_cache(maxsize=4)
 def _localizer(locale):
     from chrys.foundation.i18n import Localizer
@@ -100,10 +110,7 @@ def _localizer(locale):
 
 
 def localizer(locale=None):
-    wanted = normalize_locale(locale) if locale else current_locale()
-    if wanted not in SUPPORTED_BACKEND_LOCALES:
-        wanted = "en"
-    return _localizer(wanted)
+    return _localizer(target_locale(locale))
 
 
 def native_render(reference, locale=None):
@@ -133,8 +140,7 @@ def translate(text, locale=None):
     """
     if not isinstance(text, str) or not text:
         return text
-    wanted = normalize_locale(locale) if locale else current_locale()
-    if wanted != "en":
+    if _requested_locale(locale) != "en":
         return text
     exact, pairs = _phrases()
     if text in exact:
@@ -150,8 +156,7 @@ def localized_report(report, locale=None):
     """Return a compat report with a message in the active/request locale."""
     if not isinstance(report, dict):
         return report
-    wanted = normalize_locale(locale) if locale else current_locale()
-    if wanted != "en":
+    if _requested_locale(locale) != "en":
         return report
     if report.get("messageLocale") == "en":
         return report

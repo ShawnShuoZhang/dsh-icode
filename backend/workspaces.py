@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import time
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from uuid import NAMESPACE_URL, uuid5
 
 from chrys.service.workspaces.registry import WorkspaceRegistry
 from chrys.foundation.platform.files import (
@@ -28,6 +28,18 @@ _VIEW_NATIVE_WRITE_ATTEMPTS = 3
 _VIEW_NATIVE_RETRY_DELAYS = (0.02, 0.05)
 _FALLBACK_MODE = "atomic-fallback"
 _NATIVE_MODE = "owner-only"
+_VIEW_STATE_FIELDS = (
+    ("pinned", list), ("archived", list), ("aliases", dict), ("directories", dict), ("names", dict),
+    ("sessionOrder", dict), ("feedback", dict), ("toolFilters", dict),
+)
+
+
+def _discard_quietly(path):
+    """Best-effort cleanup of our own temporary/partial files; never masks the cause."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 class ViewWriteError(OSError):
@@ -43,7 +55,7 @@ class ViewWriteError(OSError):
         super().__init__(errno.EIO, detail)
 
 
-def _fallback_atomic_write_view(path, payload):
+def _fallback_atomic_write_view(path: Path | str, payload: str) -> None:
     """Same-directory temp + fsync + atomic replace for non-secret view state.
 
     Used only after the real owner-only writer fails. Mode is tightened best
@@ -73,14 +85,11 @@ def _fallback_atomic_write_view(path, payload):
     except BaseException:
         if fd >= 0:
             os.close(fd)
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
+        _discard_quietly(tmp)
         raise
 
 
-def _atomic_write_view_text(path, payload):
+def _atomic_write_view_text(path: Path | str, payload: str) -> str:
     """Write view.json safely; return the actual mode used for diagnostics."""
     native_error = None
     for attempt in range(_VIEW_NATIVE_WRITE_ATTEMPTS):
@@ -146,10 +155,8 @@ class Workspaces:
         self.native = {}
         self.recovery = ""
         recovered_keys = []
-        raw_state = None
         try:
-            raw_state = self.path.read_text("utf-8")
-            state = json.loads(raw_state)
+            state = json.loads(self.path.read_text("utf-8"))
             if not isinstance(state, dict):
                 raise ValueError("view.json top-level is not an object")
         except FileNotFoundError:
@@ -157,11 +164,7 @@ class Workspaces:
         except (OSError, UnicodeError, ValueError) as exc:
             state = {}
             self._recover_view(exc)
-        expected = {
-            "pinned": list, "archived": list, "aliases": dict, "directories": dict, "names": dict,
-            "sessionOrder": dict, "feedback": dict, "toolFilters": dict,
-        }
-        for key, kind in expected.items():
+        for key, kind in _VIEW_STATE_FIELDS:
             value = state.get(key, kind())
             if not isinstance(value, kind):
                 recovered_keys.append(key)
@@ -206,17 +209,8 @@ class Workspaces:
         self.feedback = self.state.setdefault("feedback", {})
         self.tool_filters = self.state.setdefault("toolFilters", {})
 
-    def _recover_view(self, exc, normalized=None):
-        """Backup a broken view store, warn visibly, and reset only view state.
-
-        Native iCode session history/settings are never touched: view.json owns
-        only Web pins/aliases/filters. The corrupt bytes are copied to a sibling
-        backup before replacement. A failed backup leaves the original intact;
-        a failed replacement is reported as not reset and never disguised as a
-        successful reset. The in-memory safe defaults stay available so a
-        read-only or ACL-restricted environment remains diagnosable.
-        """
-        backup = None
+    def _backup_corrupt_view(self) -> Path | None:
+        """Copy the corrupt bytes beside view.json; clean a partial copy on failure."""
         candidate = None
         try:
             suffix = stamp().replace(":", "-")
@@ -231,14 +225,23 @@ class Workspaces:
                 os.chmod(candidate, 0o600)
             except OSError:
                 pass
-            backup = candidate
+            return candidate
         except OSError:
-            backup = None
             if candidate is not None:
-                try:
-                    candidate.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                _discard_quietly(candidate)
+            return None
+
+    def _recover_view(self, exc, normalized=None) -> str | None:
+        """Backup a broken view store, warn visibly, and reset only view state.
+
+        Native iCode session history/settings are never touched: view.json owns
+        only Web pins/aliases/filters. The corrupt bytes are copied to a sibling
+        backup before replacement. A failed backup leaves the original intact;
+        a failed replacement is reported as not reset and never disguised as a
+        successful reset. The in-memory safe defaults stay available so a
+        read-only or ACL-restricted environment remains diagnosable.
+        """
+        backup = self._backup_corrupt_view()
         self.state = normalized if normalized is not None else {}
         detail = str(exc)[:200]
         prefix = "iCode 视图数据 view.json 无法读取（" + detail + "）"
@@ -260,7 +263,7 @@ class Workspaces:
                          "损坏文件已备份到 " + str(backup) + extra)
         return mode
 
-    def save(self):
+    def save(self) -> str:
         self.path.parent.mkdir(exist_ok=True, parents=True)
         # Serialize writers from other Web/Desktop Host processes. The owner-only
         # atomic writer is tried with bounded retry, then its safe same-directory

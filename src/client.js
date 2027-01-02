@@ -443,6 +443,7 @@
       ctx.effect(()=>locale.register('dsh-icode',{zh:i18n.ZH,en:i18n.EN}),'dsh-icode: locale dictionaries')
       const officialT=locale.bind('dsh-icode')
       let localeTimer,initialLocaleTimer
+      const clearTimer=handle=>{if(typeof clearTimeout==='function')clearTimeout(handle)}
       const desktopApp=location.protocol==='dsh-app:'&&location.hostname==='app'
       const bindLocale=active=>{
         const bootstrap=!i18n.bound
@@ -465,7 +466,7 @@
           // Host-stored preference win over a provisional browser guess without
           // an en/zh reload loop. The outer DSH React shell rerenders through
           // official slots and is never reloaded or rewritten here.
-          if(typeof clearTimeout==='function')clearTimeout(localeTimer)
+          clearTimer(localeTimer)
           if(i18n.bound&&i18n.active!==i18n.rendered&&typeof setTimeout==='function'){
             // A first bind can correct an early provisional page language (for
             // example the Desktop iframe HTML starts as en before DSH's inner
@@ -491,19 +492,19 @@
           // startup warnings or an early document language through a transient
           // official value. Until bound, tr uses the provisional document
           // dictionary; once bound, every sync applies immediately.
-          if(typeof clearTimeout==='function')clearTimeout(initialLocaleTimer)
+          clearTimer(initialLocaleTimer)
           if(typeof setTimeout==='function'){
             initialLocaleTimer=setTimeout(()=>bindLocale(locale.getSnapshot()?.active||active),300)
             return
           }
         }
-        if(typeof clearTimeout==='function')clearTimeout(initialLocaleTimer)
+        clearTimer(initialLocaleTimer)
         bindLocale(active)
       }
       ctx.effect(()=>{
         const off=locale.subscribe(()=>syncLocale(locale.getSnapshot()))
         const eventOff=typeof ctx.on==='function'?ctx.on('locale/change',syncLocale):()=>{}
-        return ()=>{if(typeof clearTimeout==='function'){clearTimeout(localeTimer);clearTimeout(initialLocaleTimer)}try{off?.()}catch{};try{eventOff?.()}catch{}}
+        return ()=>{clearTimer(localeTimer);clearTimer(initialLocaleTimer);try{off?.()}catch{};try{eventOff?.()}catch{}}
       },'dsh-icode: follow DSH locale')
       syncLocale(locale.getSnapshot())
     }catch(error){

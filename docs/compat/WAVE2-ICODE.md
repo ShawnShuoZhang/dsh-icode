@@ -15,7 +15,7 @@
 - 测试（10）：`tests/compat/wave1-transport-faults.test.js`、`tests/fixtures/wave2_edges.py`（新）、`tests/fixtures/wave2_editor.py`（新）、`tests/fixtures/wave2_management.py`（新）、`tests/ownership.test.js`、`tests/refinements.test.js`、`tests/review-fixes.test.js`、`tests/wave2-icode.test.js`（新）、`tests/web-editor.js`、`tests/web-layout.js`。
 - 报告（1）：`docs/compat/WAVE2-ICODE.md`（本文件）。
 
-未改 `scripts/ci/verify.mjs`、`package.json`、锁文件、locale、`cordis.patch.yml`；`npm ci` 仍只安装既有 `ws`。工作区既有 `docs/compat/REVIEW-WAVE1.md`（t40）未被本任务触碰。
+未改 `scripts/ci/verify.mjs`、`package.json`、锁文件、locale、`cordis.patch.yml`；`npm ci` 仍只安装既有 `ws`。
 
 ## 2. Round2 W2-R findings 的 iCode 相关响应
 

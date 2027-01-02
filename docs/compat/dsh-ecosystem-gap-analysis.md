@@ -1,6 +1,6 @@
 # DSH 生态集成与兼容风险审计（dsh-icode 0.3.0）
 
-审计日期：2026-12-31（Asia/Shanghai）。审计基线：fork `main` 的 `5cc01a2a51a3672e94e226d87d9a6c5cea5dd5d7`（上游 `c1e56ad9` + `docs/compat/FORK.md`）。本文只新增于此路径，不修改 `src/`、`backend/`、`scripts/`、`tests/`、`package.json`、`cordis.patch.yml`、`.github/`，不写入用户 profile，不启动、升级或卸载任何应用，不输出任何凭据。
+审计日期：2026-12-31（Asia/Shanghai）。审计基线：fork `main` 的 `5cc01a2a51a3672e94e226d87d9a6c5cea5dd5d7`（上游 `c1e56ad9` 之上的 fork 初始文档提交；来源说明已归档清理）。本文只新增于此路径，不修改 `src/`、`backend/`、`scripts/`、`tests/`、`package.json`、`cordis.patch.yml`、`.github/`，不写入用户 profile，不启动、升级或卸载任何应用，不输出任何凭据。
 
 证据分级：
 

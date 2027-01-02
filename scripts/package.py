@@ -10,12 +10,29 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 REQUIRED_RESOURCES = {
-    "package.json", "src/index.js", "src/client.js", "src/config-schema.js", "backend/main.py",
-    "start.cmd", "start-desktop.cmd", "node_modules/ws/package.json",
- "tests/fixtures/echo/package.json", "tests/run-web.js", "docs/DETAIL.md", "docs/DETAIL.en.md", "docs/COVERAGE.md",
-    "docs/ACCEPTANCE.md", "docs/ENTRY-AUDIT.md",
-    "locale/en.json", "locale/zh.json", "icon.svg", "cordis.patch.yml", "README.md",
-    "docs/compat/contract.md", "docs/compat/matrix.json", "docs/compat/roadmap.md",
+    "package.json",
+    "src/index.js",
+    "src/client.js",
+    "src/config-schema.js",
+    "backend/main.py",
+    "start.cmd",
+    "start-desktop.cmd",
+    "node_modules/ws/package.json",
+    "tests/fixtures/echo/package.json",
+    "tests/run-web.js",
+    "docs/DETAIL.md",
+    "docs/DETAIL.en.md",
+    "docs/COVERAGE.md",
+    "docs/ACCEPTANCE.md",
+    "docs/ENTRY-AUDIT.md",
+    "locale/en.json",
+    "locale/zh.json",
+    "icon.svg",
+    "cordis.patch.yml",
+    "README.md",
+    "docs/compat/contract.md",
+    "docs/compat/matrix.json",
+    "docs/compat/roadmap.md",
 }
 DISCOVERY = [("backend", "*.py"), ("scripts", "**/*"), ("tests", "**/*"), ("src", "**/*"), ("docs", "**/*"), ("locale", "*.json")]
 
@@ -52,9 +69,14 @@ def main():
         for member in tar:
             node = PurePosixPath(member.name).relative_to("package")
             key = str(node)
-            if (not member.isfile() or set(node.parts).intersection({"..", ".local", "__pycache__", "dist"})
-                    or key.endswith((".pyc", ".log")) or key in files or "\\" in key
-                    or node.parts[0] == "node_modules" and node.parts[1] != "ws"):
+            if (
+                not member.isfile()
+                or set(node.parts).intersection({"..", ".local", "__pycache__", "dist"})
+                or key.endswith((".pyc", ".log"))
+                or key in files
+                or "\\" in key
+                or (node.parts[0] == "node_modules" and node.parts[1] != "ws")
+            ):
                 raise ValueError(f"Unexpected archive member {key}")
             files[key] = tar.extractfile(member).read()
     required = required_resources()
