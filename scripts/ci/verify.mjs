@@ -8,23 +8,37 @@
 import {spawn, spawnSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {
-  existsSync, readFileSync, readdirSync, realpathSync, statSync,
+  existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
+  rmSync, statSync, symlinkSync,
 } from 'node:fs'
 import {createRequire} from 'node:module'
+import {tmpdir} from 'node:os'
 import {dirname, extname, join, relative, resolve, sep} from 'node:path'
-import {fileURLToPath} from 'node:url'
+import {fileURLToPath, pathToFileURL} from 'node:url'
 import {gunzipSync} from 'node:zlib'
-import {findCli, root as repoRoot} from '../../scripts/dsh.js'
+import {findCli, parseSupportedDshVersions, root as repoRoot} from '../../scripts/dsh.js'
 import {findDesktop} from '../../scripts/desktop.js'
 import {pythonPath} from '../../src/worker.js'
 
 export const ROOT = resolve(repoRoot)
 export const SUITES = ['offline', 'full', 'wave1']
-export const CORE_TESTS = ['tests/client.test.js', 'tests/tools.test.js', 'tests/compat.test.js', 'tests/review-fixes.test.js']
+export const CORE_TESTS = [
+  'tests/client.test.js',
+  'tests/tools.test.js',
+  'tests/compat.test.js',
+  'tests/review-fixes.test.js',
+  'tests/frontend-i18n.test.js',
+  'tests/wave2-dsh.test.js',
+]
+export const COMPAT_OFFLINE_TESTS = [
+  'tests/compat/wave1-client-guards.test.js',
+  'tests/compat/wave1-evidence.test.js',
+  'tests/compat/wave1-transport-faults.test.js',
+]
 export const OFFLINE_CHECK_IDS = [
-  'node-policy', 'static-manifest', 'static-js', 'static-python',
-  'package-build', 'package-artifacts', 'package-reproducible',
-  'tests-core', 'tests-ci',
+  'node-policy', 'static-manifest', 'static-js', 'static-python', 'static-repo',
+  'package-build', 'package-artifacts', 'package-reproducible', 'release-dry-run',
+  'tests-core', 'tests-compat-offline', 'tests-ci',
 ]
 export const FULL_CHECK_IDS = [...OFFLINE_CHECK_IDS, 'npm-test', 'entry-tui', 'entry-browser', 'entry-desktop']
 export const WAVE1_CHECK_IDS = [...OFFLINE_CHECK_IDS, 'wave1-client-guards', 'wave1-platform-contracts', 'wave1-icode-native', 'wave1-evidence', 'wave1-transport-faults', 'wave2-final-regression']
@@ -206,6 +220,13 @@ export function checkManifest(root) {
   }
   if (typeof pkg.engines?.node !== 'string' || !pkg.engines.node.trim()) fail('package.json engines.node is missing')
   satisfies(String(process.versions.node), pkg.engines.node) // syntax check the actual declared range
+  const dshVersions = parseSupportedDshVersions(pkg.engines?.dsh)
+  if (pkg.bundleDependencies !== undefined) {
+    if (!Array.isArray(pkg.bundleDependencies)) fail('package.json bundleDependencies must be an array')
+    for (const dep of pkg.bundleDependencies) {
+      if (!Object.hasOwn(pkg.dependencies, dep)) fail(`bundleDependencies entry "${dep}" is missing from dependencies`)
+    }
+  }
   if (!pkg.exports || typeof pkg.exports !== 'object') fail('package.json exports is missing')
   for (const [key, target] of Object.entries(pkg.exports)) {
     if (typeof target !== 'string' || !target.startsWith('./')) fail(`export ${key} has an invalid target`)
@@ -226,11 +247,17 @@ export function checkManifest(root) {
   for (const target of ['src/index.js', 'src/client.js', 'icon.svg', 'package.json', 'locale/en.json', 'locale/zh.json']) {
     if (!existsSync(join(root, target))) fail('required file missing: ' + target)
   }
+  const iconBytes = readFileSync(join(root, 'icon.svg'))
+  if (iconBytes.length === 0 || iconBytes.length > 32 * 1024) fail(`icon.svg size ${iconBytes.length} B exceeds DSH 32 KiB limit`)
+  if (!iconBytes.toString('utf8').includes('<svg')) fail('icon.svg does not appear to be valid SVG')
   let locales = 0
   for (const name of readdirSync(join(root, 'locale'))) {
     if (!name.endsWith('.json')) continue
     const locale = readJson(join(root, 'locale', name))
     if (!locale || typeof locale !== 'object' || Array.isArray(locale) || Object.keys(locale).length === 0) fail('locale ' + name + ' is empty or invalid')
+    if (typeof locale.meta?.detail === 'string' && locale.meta.detail.trim()) {
+      if (!existsSync(join(root, locale.meta.detail))) fail(`locale ${name} meta.detail target missing: ${locale.meta.detail}`)
+    }
     locales++
   }
   if (!locales) fail('no locale JSON files found')
@@ -239,9 +266,21 @@ export function checkManifest(root) {
   const patch = readFileSync(join(root, patchPath), 'utf8')
   if (!/^\s*-\s+insert:/m.test(patch) || !patch.includes('dsh-icode')) fail(patchPath + ' does not describe the dsh-icode bundle')
   if (pkg.dsh?.client?.platform !== 'web') fail('dsh.client.platform must be web')
+  if (!Array.isArray(pkg.dsh?.client?.inject) || pkg.dsh.client.inject.length === 0 || pkg.dsh.client.inject.some(v => typeof v !== 'string' || !v.trim())) {
+    fail('dsh.client.inject must be a non-empty array of strings')
+  }
   if (!pkg.scripts || typeof pkg.scripts !== 'object') fail('package.json scripts is missing')
   if (!pkg.scripts.test || !pkg.scripts.package) fail('package.json test/package scripts are missing')
-  return {pkg, detail: `manifest ${pkg.name}@${pkg.version}, Node ${pkg.engines.node}, lock/exports/locale (${locales} JSON files)/bundle patch consistent`}
+  // Cross-file DSH pin consistency when transport-contract.js is present.
+  const contractPath = join(root, 'src', 'transport-contract.js')
+  if (existsSync(contractPath)) {
+    const contractText = readFileSync(contractPath, 'utf8')
+    const match = /\bdshVersion:\s*['"]([^'"]+)['"]/.exec(contractText)
+    if (!match || !dshVersions.includes(match[1])) {
+      fail(`src/transport-contract.js dshVersion (${match?.[1] || 'missing'}) disagrees with engines.dsh (${dshVersions.join(' || ')})`)
+    }
+  }
+  return {pkg, detail: `manifest ${pkg.name}@${pkg.version}, Node ${pkg.engines.node}, DSH ${dshVersions.join(' || ')}, lock/exports/icon/locale (${locales} JSON files)/bundle patch consistent`}
 }
 
 const SKIP_DIRECTORIES = new Set([
@@ -266,6 +305,63 @@ export function listFiles(root, extensions, {skipDirs = SKIP_DIRECTORIES} = {}) 
   return found.sort()
 }
 
+/** Verify every static relative ESM import/re-export resolves inside root. */
+export function checkJsRelativeImports(root, files = listFiles(root, ['.js', '.mjs', '.cjs'])) {
+  const checked = []
+  const patterns = [
+    /^\s*import\s+['"](\.[^'"]+)['"]/gm,
+    /^\s*(?:import|export)\s+(?:type\s+)?(?:[^;{}]*|\{[^;{}]*\})\s+from\s+['"](\.[^'"]+)['"]/gm,
+    /\bimport\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g,
+  ]
+  const cleanRoot = resolve(root)
+  const rootPrefix = cleanRoot.endsWith(sep) ? cleanRoot : cleanRoot + sep
+  for (const file of files) {
+    const src = readFileSync(join(root, file), 'utf8')
+    const stripped = src
+      .replace(/\/\*[\s\S]*?\*\//g, block => block.replace(/[^\n]/g, ' '))
+      .replace(/^\s*\/\/.*$/gm, '')
+    const dir = dirname(join(root, file))
+    for (const pattern of patterns) {
+      pattern.lastIndex = 0
+      for (const match of stripped.matchAll(pattern)) {
+        const spec = match[1]
+        if (!spec || spec.includes('${')) continue
+        const target = resolve(dir, spec)
+        if (target !== cleanRoot && !target.startsWith(rootPrefix)) {
+          fail(`relative import "${spec}" in ${file} escapes package root`)
+        }
+        if (!existsSync(target) || !statSync(target).isFile()) {
+          fail(`unresolved relative import "${spec}" in ${file}`)
+        }
+        checked.push(`${file} -> ${spec}`)
+      }
+    }
+  }
+  return checked.length
+}
+
+/** Verify styles[] and scripts[] loaded by src/index.js all exist in src/. */
+export function checkIndexAssets(root) {
+  const indexPath = join(root, 'src', 'index.js')
+  if (!existsSync(indexPath)) return {styles: 0, scripts: 0}
+  const src = readFileSync(indexPath, 'utf8')
+  const counts = {styles: 0, scripts: 0}
+  for (const key of ['styles', 'scripts']) {
+    const match = new RegExp(`const\\s+${key}\\s*=\\s*\\[([\\s\\S]*?)\\]`).exec(src)
+    if (!match) fail(`src/index.js missing ${key} asset declaration`)
+    const items = [...match[1].matchAll(/['"]([^'"]+)['"]/g)].map(m => m[1])
+    if (!items.length) fail(`src/index.js ${key} asset list is empty`)
+    for (const item of items) {
+      const target = join(root, 'src', item)
+      if (!existsSync(target) || !statSync(target).isFile()) {
+        fail(`src/index.js ${key} entry missing: src/${item}`)
+      }
+    }
+    counts[key] = items.length
+  }
+  return counts
+}
+
 export function checkJsSyntax(root) {
   const files = listFiles(root, ['.js', '.mjs', '.cjs'])
   if (!files.some(file => file === 'src/client.js') || !files.some(file => file === 'scripts/ci/verify.mjs')) {
@@ -285,7 +381,10 @@ export function checkJsSyntax(root) {
       fail('syntax check failed for ' + file + (diagnostic ? ': ' + diagnostic : ''))
     }
   }
-  return {detail: `node --check --input-type=module passed for ${files.length} JS files (src, scripts, scripts/ci, tests, fixtures; no node_modules/dist)`}
+  const importCount = checkJsRelativeImports(root, files)
+  const assets = checkIndexAssets(root)
+  const assetNote = assets.styles || assets.scripts ? `, index assets ${assets.styles} CSS/${assets.scripts} JS` : ''
+  return {detail: `node --check --input-type=module passed for ${files.length} JS files (${importCount} relative imports resolved${assetNote}; no node_modules/dist)`}
 }
 
 export function findPython() {
@@ -298,18 +397,56 @@ export function findPython() {
 }
 
 const PYTHON_PARSE = [
-  'import ast, sys, tokenize',
+  'import ast, os, re, sys, tokenize, warnings',
+  'root = sys.argv[1]',
+  'files = sys.argv[2:]',
   'bad = []',
-  'for path in sys.argv[1:]:',
+  'for path in files:',
   '    try:',
   '        with tokenize.open(path) as stream:',
-  '            ast.parse(stream.read(), filename=path)',
-  '    except SyntaxError as error:',
-  '        bad.append(f"{path}:{error.lineno}: {error.msg}")',
+  '            source = stream.read()',
+  '        with warnings.catch_warnings():',
+  '            warnings.simplefilter("error", SyntaxWarning)',
+  '            ast.parse(source, filename=path)',
+  '            compile(source, path, "exec")',
+  '    except (SyntaxError, SyntaxWarning) as error:',
+  '        lineno = getattr(error, "lineno", "?")',
+  '        msg = getattr(error, "msg", str(error))',
+  '        bad.append(f"{path}:{lineno}: {type(error).__name__}: {msg}")',
   'if bad:',
   '    print("\\n".join(bad), file=sys.stderr)',
   '    sys.exit(1)',
-  'print(f"parsed {len(sys.argv) - 1} Python files")',
+  'backend_dir = os.path.join(root, "backend")',
+  'extras = []',
+  'if os.path.isdir(backend_dir):',
+  '    sys.path.insert(0, backend_dir)',
+  '    if os.path.isfile(os.path.join(backend_dir, "i18n_catalog.py")):',
+  '        import i18n_catalog',
+  '        cjk = re.compile(r"[\\u3000-\\u303f\\u3400-\\u9fff\\uff01-\\uff60\\uffe0-\\uffef]")',
+  '        for name in ("EXACT", "PHRASES"):',
+  '            table = getattr(i18n_catalog, name, None)',
+  '            if not isinstance(table, dict) or not table:',
+  '                raise SystemExit(f"backend/i18n_catalog.py {name} must be a non-empty dict")',
+  '            for k, v in table.items():',
+  '                if not isinstance(k, str) or not k or not isinstance(v, str) or not v.strip():',
+  '                    raise SystemExit(f"backend/i18n_catalog.py {name} has empty entry for {k!r}")',
+  '                if cjk.search(v):',
+  '                    raise SystemExit(f"backend/i18n_catalog.py {name} English value leaked CJK: {v!r}")',
+  '        extras.append(f"i18n_catalog {len(i18n_catalog.EXACT)}+{len(i18n_catalog.PHRASES)}")',
+  '    if os.path.isfile(os.path.join(backend_dir, "compat.py")):',
+  '        import compat',
+  '        if not compat.EXPECTED_VERSION or compat.EXPECTED_VERSION not in compat.SUPPORTED_VERSIONS:',
+  '            raise SystemExit("backend/compat.py EXPECTED_VERSION/SUPPORTED_VERSIONS inconsistent")',
+  '        stmts = list(compat._import_statements())',
+  '        if len(stmts) < 50:',
+  '            raise SystemExit(f"backend/compat.py _import_statements returned too few entries: {len(stmts)}")',
+  '        extras.append(f"compat {compat.EXPECTED_VERSION}/{len(stmts)} imports")',
+  '    for mod_name in ("viewlock", "archive_view"):',
+  '        if os.path.isfile(os.path.join(backend_dir, mod_name + ".py")):',
+  '            __import__(mod_name)',
+  '            extras.append(mod_name)',
+  'suffix = (" | " + ", ".join(extras)) if extras else ""',
+  'print(f"parsed {len(files)} Python files{suffix}")',
 ].join('\n')
 
 export function checkPythonSyntax(root, python = findPython()) {
@@ -317,15 +454,209 @@ export function checkPythonSyntax(root, python = findPython()) {
   if (!files.some(file => file === 'scripts/package.py') || !files.some(file => file === 'backend/main.py')) {
     fail('Python source discovery is incomplete')
   }
-  const result = spawnSync(python.command, ['-I', '-B', '-X', 'utf8', '-', ...files.map(file => join(root, file))], {
+  const result = spawnSync(python.command, ['-I', '-B', '-X', 'utf8', '-', root, ...files.map(file => join(root, file))], {
     cwd: root, input: PYTHON_PARSE, encoding: 'utf8', windowsHide: true, timeout: 30000,
   })
   if (result.error || result.status !== 0) {
     fail('static Python parse failed: ' + ((result.stderr || result.error?.message || '') + ' ' + (result.stdout || '')).trim())
   }
-  const count = Number(/parsed (\d+) Python files/.exec(result.stdout)?.[1])
+  const match = /parsed (\d+) Python files(.*)$/.exec(result.stdout.trim())
+  const count = Number(match?.[1])
   if (count !== files.length) fail('Python source discovery count mismatch')
-  return {detail: `ast.parse passed for ${files.length} Python files (backend, scripts, fixtures); interpreter ${python.version}`}
+  return {detail: `compile/SyntaxWarning=error passed for ${files.length} Python files${match?.[2] || ''}; interpreter ${python.version}`}
+}
+
+/** Extract all run: command bodies from a GitHub Actions workflow YAML text. */
+export function extractWorkflowRunBlocks(yml) {
+  const lines = String(yml || '').split(/\r?\n/)
+  const blocks = []
+  for (let i = 0; i < lines.length; i++) {
+    const match = /^(\s*)(?:-\s+)?run:\s*(.*)$/.exec(lines[i])
+    if (!match) continue
+    const baseIndent = match[1].length + (lines[i].trimStart().startsWith('- ') ? 2 : 0)
+    const rest = match[2].trim()
+    if (/^[|>][+-]?$/.test(rest)) {
+      const body = []
+      let j = i + 1
+      for (; j < lines.length; j++) {
+        const next = lines[j]
+        if (!next.trim()) { body.push(''); continue }
+        const indent = /^(\s*)/.exec(next)[1].length
+        if (indent <= baseIndent) break
+        body.push(next)
+      }
+      blocks.push(body.join('\n'))
+      i = j - 1
+    } else if (rest) {
+      blocks.push(rest)
+    }
+  }
+  return blocks
+}
+
+/** Validate repo-wide JSON, .cmd CRLF/BOM, cross-file version pins, Markdown links, workflow YAML/security and secret hygiene. */
+export function checkRepoHygiene(root, python = null) {
+  const pkg = readJson(join(root, 'package.json'))
+  const dshVersions = parseSupportedDshVersions(pkg.engines?.dsh)
+
+  // 1. All JSON files across the repo must parse cleanly.
+  const jsonFiles = listFiles(root, ['.json'])
+  if (!jsonFiles.includes('package.json') || !jsonFiles.includes('package-lock.json')) {
+    fail('JSON discovery missed core manifests')
+  }
+  for (const rel of jsonFiles) readJson(join(root, rel))
+
+  // 2. Windows .cmd launchers: no UTF-8 BOM, CRLF line endings only.
+  const cmdFiles = ['start.cmd', 'start-desktop.cmd']
+  for (const rel of cmdFiles) {
+    const full = join(root, rel)
+    if (!existsSync(full)) fail(`missing Windows launcher: ${rel}`)
+    const raw = readFileSync(full)
+    if (raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf) {
+      fail(`${rel} must not contain a UTF-8 BOM`)
+    }
+    let hasCrlf = false
+    for (let i = 0; i < raw.length; i++) {
+      if (raw[i] === 0x0a) {
+        if (i === 0 || raw[i - 1] !== 0x0d) fail(`${rel} must use CRLF line endings (found bare LF)`)
+        hasCrlf = true
+      }
+    }
+    if (!hasCrlf) fail(`${rel} appears empty or single-line without CRLF`)
+  }
+
+  // 3. Cross-file version pin consistency (prepare-native-hosted.ps1, backend/compat.py, workflows).
+  const ps1Path = join(root, 'scripts', 'ci', 'prepare-native-hosted.ps1')
+  const compatPyPath = join(root, 'backend', 'compat.py')
+  if (existsSync(ps1Path) && existsSync(compatPyPath)) {
+    const ps1 = readFileSync(ps1Path, 'utf8')
+    const compatPy = readFileSync(compatPyPath, 'utf8')
+    const pin = key => new RegExp(`^\\s*${key}\\s*=\\s*'([^']+)'`, 'm').exec(ps1)?.[1]
+    const psNode = pin('Node')
+    const psDsh = pin('DshVersion')
+    const psDesktop = pin('DesktopVersion')
+    const psIcode = pin('ICodeVersion')
+    const compatIcode = /^EXPECTED_VERSION\s*=\s*"([^"]+)"/m.exec(compatPy)?.[1]
+    if (!psNode || !satisfies(psNode, pkg.engines.node)) {
+      fail(`prepare-native-hosted.ps1 Node pin (${psNode || 'missing'}) does not satisfy engines.node (${pkg.engines.node})`)
+    }
+    if (!psDsh || !dshVersions.includes(psDsh)) {
+      fail(`prepare-native-hosted.ps1 DshVersion (${psDsh || 'missing'}) disagrees with engines.dsh (${dshVersions.join(' || ')})`)
+    }
+    if (!psDesktop || !dshVersions.includes(psDesktop)) {
+      fail(`prepare-native-hosted.ps1 DesktopVersion (${psDesktop || 'missing'}) disagrees with engines.dsh (${dshVersions.join(' || ')})`)
+    }
+    if (!psIcode || !compatIcode || psIcode !== compatIcode) {
+      fail(`prepare-native-hosted.ps1 ICodeVersion (${psIcode || 'missing'}) disagrees with backend/compat.py EXPECTED_VERSION (${compatIcode || 'missing'})`)
+    }
+  }
+
+  // 4. User-facing Markdown relative links and images must resolve.
+  const docsToCheck = ['README.md', 'docs/DETAIL.md', 'docs/DETAIL.en.md', 'docs/COVERAGE.md', 'docs/ACCEPTANCE.md', 'docs/ENTRY-AUDIT.md']
+    .filter(rel => existsSync(join(root, rel)))
+  let mdLinks = 0
+  for (const rel of docsToCheck) {
+    const full = join(root, rel)
+    const stripped = readFileSync(full, 'utf8')
+      .replace(/```[\s\S]*?```/g, '')
+      .replace(/`[^`\n]+`/g, '')
+    for (const match of stripped.matchAll(/!?\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g)) {
+      const rawHref = match[1]
+      if (/^(?:https?:|mailto:|data:|#)/i.test(rawHref)) continue
+      const targetRel = rawHref.split('#', 1)[0].split('?', 1)[0]
+      if (!targetRel) continue
+      const target = resolve(dirname(full), targetRel)
+      if (!existsSync(target)) fail(`broken Markdown link in ${rel}: ${rawHref}`)
+      mdLinks++
+    }
+  }
+
+  // 5. GitHub workflow & cordis.patch.yml YAML validity + security hygiene.
+  const workflowDir = join(root, '.github', 'workflows')
+  const workflows = existsSync(workflowDir)
+    ? readdirSync(workflowDir).filter(name => /\.ya?ml$/i.test(name)).sort().map(name => `.github/workflows/${name}`)
+    : []
+  const yamlFiles = [...workflows, ...(existsSync(join(root, 'cordis.patch.yml')) ? ['cordis.patch.yml'] : [])]
+  let yamlParsedWithPyYaml = false
+  if (python && yamlFiles.length) {
+    const yamlCheck = [
+      'import sys',
+      'try:',
+      '    import yaml',
+      'except ImportError:',
+      '    print("NO_PYYAML")',
+      '    sys.exit(0)',
+      'for path in sys.argv[1:]:',
+      '    with open(path, "r", encoding="utf-8") as fh:',
+      '        data = yaml.safe_load(fh)',
+      '    if data is None:',
+      '        raise SystemExit(f"empty YAML: {path}")',
+      'print(f"PYYAML_OK {len(sys.argv) - 1}")',
+    ].join('\n')
+    const res = spawnSync(python.command, ['-I', '-B', '-X', 'utf8', '-', ...yamlFiles.map(rel => join(root, rel))], {
+      cwd: root, input: yamlCheck, encoding: 'utf8', windowsHide: true, timeout: 15000,
+    })
+    if (res.error || res.status !== 0) {
+      fail('YAML syntax check failed: ' + ((res.stderr || res.error?.message || '') + ' ' + (res.stdout || '')).trim())
+    }
+    yamlParsedWithPyYaml = res.stdout.includes('PYYAML_OK')
+  }
+  for (const rel of workflows) {
+    const text = readFileSync(join(root, rel), 'utf8')
+    if (/^\t/m.test(text)) fail(`${rel} contains tab indentation`)
+    if (!/^permissions:\s*\r?\n\s+contents:\s*read\b/m.test(text)) {
+      fail(`${rel} must declare top-level least-privilege "permissions: contents: read"`)
+    }
+    if (/^permissions:\s*(?:write-all|\r?\n\s+contents:\s*write)/m.test(text)) {
+      fail(`${rel} must not grant write permissions at workflow top level`)
+    }
+    const checkoutCount = (text.match(/uses:\s*actions\/checkout@/g) || []).length
+    const noPersistCount = (text.match(/persist-credentials:\s*false/g) || []).length
+    if (checkoutCount > 0 && noPersistCount !== checkoutCount) {
+      fail(`${rel} has ${checkoutCount} checkout step(s) but only ${noPersistCount} set persist-credentials: false`)
+    }
+    if (!/^\s{4}timeout-minutes:\s*\d+/m.test(text)) {
+      fail(`${rel} jobs must declare timeout-minutes`)
+    }
+    for (const block of extractWorkflowRunBlocks(text)) {
+      if (/\$\{\{\s*(?:inputs\.|github\.ref_name|github\.event\.)/.test(block)) {
+        fail(`${rel} interpolates untrusted GitHub expression directly inside a run: block`)
+      }
+    }
+    for (const match of text.matchAll(/^\s+node-version:\s*['"]?(\d+\.\d+\.\d+)['"]?/gm)) {
+      if (!satisfies(match[1], pkg.engines.node)) {
+        fail(`${rel} uses Node ${match[1]} outside package.json engines.node (${pkg.engines.node})`)
+      }
+    }
+    for (const match of text.matchAll(/^\s+-\s*['"](\d+\.\d+\.\d+)['"]/gm)) {
+      if (!satisfies(match[1], pkg.engines.node)) {
+        fail(`${rel} matrix Node ${match[1]} is outside package.json engines.node (${pkg.engines.node})`)
+      }
+    }
+  }
+
+  // 6. Secret-pattern hygiene across runtime/script/workflow files.
+  const secretPatterns = [
+    new RegExp('\\bgh' + 'p_[A-Za-z0-9]{36}\\b'),
+    new RegExp('\\bgithub_' + 'pat_[A-Za-z0-9_]{30,}\\b'),
+    new RegExp('\\bnp' + 'm_[A-Za-z0-9]{36}\\b'),
+    new RegExp('-----BEGIN (?:RSA |EC |OPENSSH )?' + 'PRIVATE KEY-----'),
+  ]
+  const scanFiles = [
+    ...listFiles(root, ['.js', '.mjs', '.cjs', '.py', '.ps1', '.cmd', '.json', '.yml', '.yaml'])
+      .filter(rel => /^(?:src|backend|scripts)\//.test(rel) || !rel.includes('/')),
+    ...workflows,
+  ]
+  for (const rel of scanFiles) {
+    const content = readFileSync(join(root, rel), 'utf8')
+    for (const pattern of secretPatterns) {
+      if (pattern.test(content)) fail(`potential secret credential matched in ${rel}`)
+    }
+  }
+
+  return {
+    detail: `${jsonFiles.length} JSON valid, ${cmdFiles.length} CRLF .cmd valid, ${docsToCheck.length} docs (${mdLinks} links) valid, ${workflows.length} workflow(s) ${yamlParsedWithPyYaml ? 'YAML+security' : 'security'} clean, ${scanFiles.length} files secret-free`,
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -378,8 +709,52 @@ const TAR_REQUIRED = [
   'start.cmd', 'start-desktop.cmd', 'scripts/ci/verify.mjs', 'tests/ci/verify.test.js',
 ]
 
-/** Validate emitted artifact hashes and the tgz contents. */
-export function verifyPackageArtifacts(root, manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))) {
+const ZIP_VERIFY_PY = [
+  'import sys, zipfile',
+  'zip_path, prefix = sys.argv[1], sys.argv[2] + "/"',
+  'with zipfile.ZipFile(zip_path, "r") as zf:',
+  '    bad = zf.testzip()',
+  '    if bad is not None:',
+  '        raise SystemExit(f"corrupt ZIP member: {bad}")',
+  '    names = zf.namelist()',
+  '    if not names:',
+  '        raise SystemExit("ZIP archive is empty")',
+  '    seen = set()',
+  '    for name in names:',
+  '        if not name.startswith(prefix) or "\\\\" in name:',
+  '            raise SystemExit(f"unexpected ZIP member: {name}")',
+  '        rel = name[len(prefix):]',
+  '        parts = rel.split("/")',
+  '        if not rel or any(p in ("", ".", "..") for p in parts):',
+  '            raise SystemExit(f"unsafe ZIP member: {name}")',
+  '        if name in seen:',
+  '            raise SystemExit(f"duplicate ZIP member: {name}")',
+  '        seen.add(name)',
+  '    for required in ("package.json", "package-lock.json", "src/index.js", "backend/main.py", "start-desktop.cmd"):',
+  '        if prefix + required not in seen:',
+  '            raise SystemExit(f"missing required ZIP member: {required}")',
+  'print(f"ZIP_OK {len(names)}")',
+].join('\n')
+
+/** Independently validate ZIP archive CRC integrity and member safety using Python stdlib zipfile. */
+export function verifyZipArchive(zipPath, expectedPrefix, python = findPython()) {
+  const res = spawnSync(python.command, ['-I', '-B', '-X', 'utf8', '-', zipPath, expectedPrefix], {
+    input: ZIP_VERIFY_PY, encoding: 'utf8', windowsHide: true, timeout: 30000,
+  })
+  if (res.error || res.status !== 0) {
+    throw new Error('ZIP integrity verification failed: ' + ((res.stderr || res.error?.message || '') + ' ' + (res.stdout || '')).trim())
+  }
+  const match = /ZIP_OK (\d+)/.exec(res.stdout)
+  if (!match) throw new Error('ZIP verification produced unexpected output: ' + res.stdout)
+  return Number(match[1])
+}
+
+/** Validate emitted artifact hashes, tgz contents, and optionally full ZIP CRC integrity. */
+export function verifyPackageArtifacts(
+  root,
+  manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')),
+  {verifyZip = false, python = null} = {},
+) {
   if (manifest.name !== 'dsh-icode' || !/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(manifest.version || '')) {
     throw new Error('unexpected package name or version')
   }
@@ -403,6 +778,10 @@ export function verifyPackageArtifacts(root, manifest = JSON.parse(readFileSync(
   }
   const zip = readFileSync(files.zip)
   if (zip.subarray(0, 4).toString('hex') !== '504b0304') throw new Error('zip artifact has no local file header')
+  let zipEntryCount = null
+  if (verifyZip) {
+    zipEntryCount = verifyZipArchive(files.zip, base, python || findPython())
+  }
   const names = inspectTarGz(readFileSync(files.tgz)).map(name => {
     if (!name.startsWith('package/') || name.includes('\\')) throw new Error('unsafe or unexpected archive member ' + name)
     const path = name.slice('package/'.length)
@@ -417,7 +796,8 @@ export function verifyPackageArtifacts(root, manifest = JSON.parse(readFileSync(
   if (new Set(names).size !== names.length) throw new Error('duplicate tar member')
   for (const key of TAR_REQUIRED) if (!names.includes(key)) throw new Error('required archive member missing: ' + key)
   if (!names.includes('tests/ci/verify.test.js') || !names.includes('scripts/ci/verify.mjs')) throw new Error('CI files missing from tar')
-  return {detail: `${names.length} tgz members safe and required; ZIP header, 2/2 SHA-256 digests and package.py ZIP content verified`}
+  const zipNote = zipEntryCount !== null ? `${zipEntryCount} ZIP members CRC-verified` : 'ZIP header'
+  return {detail: `${names.length} tgz members safe and required; ${zipNote}, 2/2 SHA-256 digests and package.py ZIP content verified`}
 }
 
 // ---------------------------------------------------------------------------
@@ -540,6 +920,56 @@ function completed(ctx, id) {
   return ctx.results.find(result => result.id === id)?.status === 'PASS'
 }
 
+async function runReleaseDryRun(root, pkg) {
+  const stage = mkdtempSync(join(tmpdir(), 'dsh-icode-slim-verify-'))
+  try {
+    const slimDir = join(stage, 'slim')
+    const metaOut = join(stage, 'slim-meta.txt')
+    const indexOut = join(stage, 'index.json')
+    const releaseScript = join(root, 'scripts', 'ci', 'release.mjs')
+    const prep = await runNode([releaseScript, 'prepare-slim-dist', '--out-dir', slimDir, '--output', metaOut], {cwd: root})
+    if (prep.code !== 0) {
+      fail('prepare-slim-dist failed: ' + tail(prep.stderr || prep.stdout || prep.error?.message))
+    }
+    const meta = Object.fromEntries(
+      readFileSync(metaOut, 'utf8').trim().split(/\r?\n/).filter(Boolean).map(line => line.split('=')),
+    )
+    // Smoke-import src/index.js directly from the isolated slim dist tree with
+    // only ws linked into slimDir/node_modules, proving zero missing runtime deps.
+    const wsSrc = join(root, 'node_modules', 'ws')
+    if (!existsSync(wsSrc)) fail('node_modules/ws is missing; run npm ci before verify')
+    mkdirSync(join(slimDir, 'node_modules'), {recursive: true})
+    symlinkSync(wsSrc, join(slimDir, 'node_modules', 'ws'), 'junction')
+    const indexUrl = JSON.stringify(pathToFileURL(join(slimDir, 'src', 'index.js')).href)
+    const smoke = await runNode([
+      '--input-type=module', '-e',
+      `const m = await import(${indexUrl}); if (m.name !== 'dsh-icode' || typeof m.apply !== 'function' || !m.Config) throw new Error('unexpected slim exports');`,
+    ], {cwd: slimDir})
+    if (smoke.code !== 0) {
+      fail('slim dist live ESM smoke import failed: ' + tail(smoke.stderr || smoke.stdout || smoke.error?.message))
+    }
+    // Validate DSH format-1 market index generation on shallow checkouts too.
+    const market = await runNode([
+      releaseScript, 'market-index',
+      '--current-tag', `v${pkg.version}`,
+      '--current-sha', '0'.repeat(40),
+      '--current-timestamp', String(Math.floor(Date.now() / 1000)),
+      '--out', indexOut,
+    ], {cwd: root})
+    if (market.code !== 0) {
+      fail('market-index dry run failed: ' + tail(market.stderr || market.stdout || market.error?.message))
+    }
+    const parsedIndex = readJson(indexOut)
+    if (parsedIndex?.format !== 1 || parsedIndex?.plugins?.[0]?.name !== 'dsh-icode') {
+      fail('market-index dry run emitted unexpected index.json shape')
+    }
+    const kb = (Number(meta.slim_gzip_bytes || 0) / 1024).toFixed(1)
+    return {detail: `slim dist ${meta.slim_file_count} files (${kb} KiB tar.gz) live-imported cleanly; DSH format-1 market index validated`}
+  } finally {
+    rmSync(stage, {recursive: true, force: true, maxRetries: 6, retryDelay: 100})
+  }
+}
+
 async function runOfflineChecks(ctx) {
   const {root, pkg, engine, opts, python} = ctx
   await runCheck(ctx, 'node-policy', 'Runtime policy', () => nodePolicy(process.versions.node, engine, opts.requireSupportedNode))
@@ -547,29 +977,35 @@ async function runOfflineChecks(ctx) {
     const manifest = checkManifest(root)
     return {detail: manifest.detail}
   })
-  await runCheck(ctx, 'static-js', 'Parse all JavaScript sources', () => checkJsSyntax(root))
-  await runCheck(ctx, 'static-python', 'Parse all Python sources without an iCode environment', () => {
+  await runCheck(ctx, 'static-js', 'Parse all JavaScript sources and resolve relative imports', () => checkJsSyntax(root))
+  await runCheck(ctx, 'static-python', 'Compile all Python sources (SyntaxWarning=error) and pure backend sanity', () => {
     if (!python) fail('A standard Python 3 interpreter was not found on PATH for static Python checks')
     return checkPythonSyntax(root, python)
   })
+  await runCheck(ctx, 'static-repo', 'Repo JSON, CRLF .cmd, version pins, doc links, workflow YAML/security and secret scan', () =>
+    checkRepoHygiene(root, python))
   await runCheck(ctx, 'package-build', 'Build npm archive and ready-to-run ZIP', async () => {
     const build = await buildPackage(root)
     ctx.build = build
     return {detail: `package.py verified ${build.zipEntries} ZIP entries and emitted tgz/zip/sha256 (${build.ms}ms)`}
   })
-  await runCheck(ctx, 'package-artifacts', 'Verify SHA-256 bindings and tgz members independently', () => {
+  await runCheck(ctx, 'package-artifacts', 'Verify SHA-256 bindings, ZIP CRC integrity and tgz members independently', () => {
     if (!completed(ctx, 'package-build')) fail('not run: package-build did not pass')
-    return verifyPackageArtifacts(root, pkg)
+    return verifyPackageArtifacts(root, pkg, {verifyZip: true, python})
   })
   await runCheck(ctx, 'package-reproducible', 'Repeat packaging and compare exact output hashes', async () => {
     if (!completed(ctx, 'package-build')) fail('not run: package-build did not pass')
     const second = await buildPackage(root)
     if (second.checksum !== ctx.build.checksum) fail('two consecutive npm run package outputs differ')
-    const result = verifyPackageArtifacts(root, pkg)
+    const result = verifyPackageArtifacts(root, pkg, {verifyZip: true, python})
     return {detail: `second build verified ${second.zipEntries} ZIP entries; exact sha256 manifests identical; ${result.detail}`}
   })
-  await runCheck(ctx, 'tests-core', 'Existing dependency-free node tests', () => runNodeTests(root, CORE_TESTS))
-  await runCheck(ctx, 'tests-ci', 'CI harness auxiliary tests (tests/ci)', async () => {
+  await runCheck(ctx, 'release-dry-run', 'Verify slim dist runtime import closure, gzip size budget and DSH market index schema', () =>
+    runReleaseDryRun(root, pkg))
+  await runCheck(ctx, 'tests-core', 'Dependency-free core unit & i18n/config/desktop tests', () => runNodeTests(root, CORE_TESTS))
+  await runCheck(ctx, 'tests-compat-offline', 'Dependency-free compatibility & security contract tests (tests/compat)', () =>
+    runNodeTests(root, COMPAT_OFFLINE_TESTS))
+  await runCheck(ctx, 'tests-ci', 'CI & release harness tests (tests/ci)', async () => {
     const files = existsSync(join(root, 'tests', 'ci'))
       ? readdirSync(join(root, 'tests', 'ci')).filter(name => name.endsWith('.test.js')).sort().map(name => 'tests/ci/' + name)
       : []
@@ -738,9 +1174,10 @@ export async function main(argv = process.argv.slice(2)) {
   }
 }
 
-const invokedPath = process.argv[1] ? realpathSync.native(resolve(process.argv[1])) : ''
+let invokedPath = ''
+try { invokedPath = process.argv[1] ? realpathSync.native(resolve(process.argv[1])) : '' } catch {}
 let thisPath = ''
 try { thisPath = realpathSync.native(fileURLToPath(import.meta.url)) } catch {}
 if (invokedPath && thisPath && invokedPath === thisPath) {
-  process.exitCode = await main()
+  main().then(code => { process.exitCode = code })
 }

@@ -1,8 +1,25 @@
 {
   "name": "dsh-icode",
-  "version": "0.3.0",
-  "private": true,
+  "version": "0.3.3",
   "description": "Native DeepSeek Harness Agent Preset, LLM Provider, and plugin bridge for iCode in DSH Web and Desktop",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "icode",
+    "cordis"
+  ],
+  "homepage": "https://github.com/ShawnShuoZhang/dsh-icode#readme",
+  "bugs": {
+    "url": "https://github.com/ShawnShuoZhang/dsh-icode/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ShawnShuoZhang/dsh-icode.git"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "type": "module",
   "exports": {
     ".": "./src/index.js",

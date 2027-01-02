@@ -9,8 +9,10 @@ import {join} from 'node:path'
 import test from 'node:test'
 import {gzipSync} from 'node:zlib'
 import {
-  ROOT, UsageError, checkJsSyntax, checkManifest, inspectTarGz, listFiles,
-  nodePolicy, parseArgs, parseTestSummary, satisfies, verifyPackageArtifacts,
+  ROOT, UsageError, checkJsRelativeImports, checkJsSyntax, checkManifest,
+  checkPythonSyntax, checkRepoHygiene, extractWorkflowRunBlocks, findPython,
+  inspectTarGz, listFiles, nodePolicy, parseArgs, parseTestSummary, satisfies,
+  verifyPackageArtifacts, verifyZipArchive,
 } from '../../scripts/ci/verify.mjs'
 
 const temp = (t, label = 'dsh-icode-ci-') => {
@@ -82,13 +84,14 @@ test('engines.node policy respects caret lower bounds, alternatives and the CI o
 test('manifest check accepts this repository and rejects a drifted lock version', t => {
   const checked = checkManifest(ROOT)
   assert.equal(checked.pkg.name, 'dsh-icode')
-  assert.match(checked.detail, /lock\/exports\/locale \(2 JSON files\)\/bundle patch consistent/)
+  assert.match(checked.detail, /lock\/exports\/icon\/locale \(2 JSON files\)\/bundle patch consistent/)
   const dir = temp(t)
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
+  const currentVersion = pkg.version
   pkg.version = '9.9.9'
   writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg, null, 2))
   writeFileSync(join(dir, 'package-lock.json'), readFileSync(join(ROOT, 'package-lock.json')))
-  assert.throws(() => checkManifest(dir), /package-lock\.json version 0\.3\.0 differs from package 9\.9\.9/)
+  assert.throws(() => checkManifest(dir), new RegExp(`package-lock\\.json version ${currentVersion.replaceAll('.', '\\.')} differs from package 9\\.9\\.9`))
 })
 
 test('static source discovery includes CI files and ignores generated/dependency trees', () => {
@@ -111,8 +114,134 @@ test('static JS check reports file-scoped syntax failures', t => {
   writeFileSync(join(dir, 'scripts', 'ci', 'verify.mjs'), 'export const ok = true\n')
   const clean = checkJsSyntax(dir)
   assert.match(clean.detail, /node --check --input-type=module passed for 2 JS files/)
+  writeFileSync(join(dir, 'src', 'broken-import.js'), 'import "./does-not-exist.js"\n')
+  assert.throws(() => checkJsRelativeImports(dir), /unresolved relative import "\.\/does-not-exist\.js" in src\/broken-import\.js/)
+  rmSync(join(dir, 'src', 'broken-import.js'))
   writeFileSync(join(dir, 'src', 'broken.js'), 'export const broken = (\n')
   assert.throws(() => checkJsSyntax(dir), /syntax check failed for src\/broken\.js/)
+})
+
+test('static Python check enforces SyntaxWarning as error', t => {
+  const dir = temp(t)
+  mkdirSync(join(dir, 'scripts'), {recursive: true})
+  mkdirSync(join(dir, 'backend'), {recursive: true})
+  writeFileSync(join(dir, 'scripts', 'package.py'), 'print("ok")\n')
+  writeFileSync(join(dir, 'backend', 'main.py'), 'x = "\\d+"\n')
+  assert.throws(() => checkPythonSyntax(dir, findPython()), /invalid escape sequence|SyntaxWarning/)
+})
+
+test('static repo hygiene validates this repository and rejects LF .cmd, broken doc links, workflow injection and secrets', t => {
+  const ok = checkRepoHygiene(ROOT, findPython())
+  assert.match(ok.detail, /JSON valid.*CRLF \.cmd valid.*secret-free/)
+
+  const makeMiniRepo = () => {
+    const dir = temp(t, 'dsh-icode-hygiene-')
+    mkdirSync(join(dir, '.github', 'workflows'), {recursive: true})
+    mkdirSync(join(dir, 'src'), {recursive: true})
+    writeFileSync(join(dir, 'package.json'), readFileSync(join(ROOT, 'package.json')))
+    writeFileSync(join(dir, 'package-lock.json'), readFileSync(join(ROOT, 'package-lock.json')))
+    writeFileSync(join(dir, 'start.cmd'), '@echo off\r\necho ok\r\n')
+    writeFileSync(join(dir, 'start-desktop.cmd'), '@echo off\r\necho ok\r\n')
+    writeFileSync(join(dir, 'README.md'), '# ok\nSee [src](src/index.js)\n')
+    writeFileSync(join(dir, 'src', 'index.js'), 'export const ok = 1\n')
+    writeFileSync(join(dir, '.github', 'workflows', 'ci.yml'), [
+      'name: CI',
+      'on: push',
+      'permissions:',
+      '  contents: read',
+      'jobs:',
+      '  test:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
+      '    steps:',
+      '      - uses: actions/checkout@v7',
+      '        with:',
+      '          persist-credentials: false',
+      '      - run: echo ok',
+      '',
+    ].join('\n'))
+    return dir
+  }
+
+  const good = makeMiniRepo()
+  assert.match(checkRepoHygiene(good, findPython()).detail, /secret-free/)
+
+  const badCmd = makeMiniRepo()
+  writeFileSync(join(badCmd, 'start.cmd'), '@echo off\necho lf-only\n')
+  assert.throws(() => checkRepoHygiene(badCmd, findPython()), /start\.cmd must use CRLF/)
+
+  const badLink = makeMiniRepo()
+  writeFileSync(join(badLink, 'README.md'), '# ok\nSee [missing](docs/nope.md)\n')
+  assert.throws(() => checkRepoHygiene(badLink, findPython()), /broken Markdown link in README\.md: docs\/nope\.md/)
+
+  const badWorkflow = makeMiniRepo()
+  writeFileSync(join(badWorkflow, '.github', 'workflows', 'ci.yml'), [
+    'name: CI',
+    'on: workflow_dispatch',
+    'permissions:',
+    '  contents: read',
+    'jobs:',
+    '  test:',
+    '    runs-on: ubuntu-latest',
+    '    timeout-minutes: 10',
+    '    steps:',
+    '      - uses: actions/checkout@v7',
+    '        with:',
+    '          persist-credentials: false',
+    '      - run: |',
+    '          echo ${{ inputs.tag }}',
+    '',
+  ].join('\n'))
+  assert.throws(() => checkRepoHygiene(badWorkflow, findPython()), /interpolates untrusted GitHub expression/)
+
+  const badSecret = makeMiniRepo()
+  writeFileSync(join(badSecret, 'src', 'index.js'), 'const t = "gh' + 'p_' + 'A'.repeat(36) + '"\n')
+  assert.throws(() => checkRepoHygiene(badSecret, findPython()), /potential secret credential matched in src\/index\.js/)
+})
+
+test('verifyZipArchive validates real ZIP CRC and rejects corrupt or escaping ZIPs', t => {
+  const dir = temp(t, 'dsh-icode-zip-')
+  const py = findPython()
+  const makeZip = (outPath, entries) => {
+    const code = [
+      'import json, sys, zipfile',
+      'out, items = sys.argv[1], json.loads(sys.argv[2])',
+      'with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:',
+      '    for name, body in items:',
+      '        zf.writestr(name, body.encode("utf-8"))',
+    ].join('\n')
+    const res = spawnSync(py.command, ['-I', '-B', '-X', 'utf8', '-c', code, outPath, JSON.stringify(entries)], {encoding: 'utf8'})
+    assert.equal(res.status, 0, res.stderr)
+  }
+  const goodZip = join(dir, 'good.zip')
+  const prefix = 'dsh-icode-1.2.3'
+  makeZip(goodZip, [
+    [`${prefix}/package.json`, '{}'],
+    [`${prefix}/package-lock.json`, '{}'],
+    [`${prefix}/src/index.js`, 'export {}\n'],
+    [`${prefix}/backend/main.py`, 'print(1)\n'],
+    [`${prefix}/start-desktop.cmd`, '@echo off\r\n'],
+  ])
+  assert.equal(verifyZipArchive(goodZip, prefix, py), 5)
+
+  const escapeZip = join(dir, 'escape.zip')
+  makeZip(escapeZip, [[`${prefix}/../evil.txt`, 'bad']])
+  assert.throws(() => verifyZipArchive(escapeZip, prefix, py), /unsafe ZIP member/)
+})
+
+test('ci.yml adheres to Node 24 actions, PR-only cancellation, least privilege and native gating', () => {
+  const yml = readFileSync(join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8')
+  assert.match(yml, /^permissions:\s*\r?\n\s+contents:\s*read/m)
+  assert.match(yml, /cancel-in-progress:\s*\$\{\{\s*github\.event_name == 'pull_request'\s*\}\}/)
+  assert.match(yml, /native-windows:[\s\S]*?needs:\s*\[offline\]/)
+  const checkouts = yml.match(/uses:\s*actions\/checkout@v7/g) || []
+  const noPersist = yml.match(/persist-credentials:\s*false/g) || []
+  assert.equal(checkouts.length, 2)
+  assert.equal(noPersist.length, 2)
+  assert.doesNotMatch(yml, /actions\/(?:checkout|setup-node)@v4|actions\/setup-python@v5/)
+  for (const block of extractWorkflowRunBlocks(yml)) {
+    assert.doesNotMatch(block, /\$\{\{\s*(?:inputs\.|github\.ref_name|github\.event\.)/)
+  }
 })
 
 test('node test summary parser reports counts and refuses absent summaries', () => {
