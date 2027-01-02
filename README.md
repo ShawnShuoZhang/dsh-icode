@@ -50,9 +50,9 @@
 
 解压 ZIP 后双击 start.cmd（附带 ws），启动器复用现有 DSH Web 配置并在本次启动加载插件；打开本次输出的地址，默认端口占用时执行 .\start.cmd --port 0。源码启动：npm ci，然后 npm start -- --port 0。可用 DSH_CLI 指定 DSH CLI、DSH_ICODE_PYTHON 指定 iCode uv Python、DSH_ICODE_WORKDIR 指定已存在工作目录；常驻安装用 npm run install:web（重启生效）/ npm run remove:web。
 
-## 工具桥（默认关闭）
+## 工具桥（默认开放）
 
-- **`default-closed`**：未在 DSH 配置中显式 `allow` 时，任何 DSH 注册工具都不暴露给 iCode；`/tools` 面板为空并明确提示不能在面板内自助开启。`deny` 始终优先；`allow: []` 或 `enabled: false` 关闭桥接。
+- **`default-open`**：默认开放 DSH 注册工具（含内置与插件工具），无需预先写 `allow`；`/tools` 会列出当前注册工具并按会话控制共享范围。`deny` 始终优先；`allow: []` 或 `enabled: false` 可关闭；写 `allow: [..]` 则收敛为显式白名单；安全模式仍强制关闭桥接。
 - 显式 `allow` 后可在 `/tools` 按会话控制主会话/子 Agent 共享范围；工作流节点按次授权。未知第三方工具需显式 `allow`，其风险属合同边界。
 - 配置示例（存为 `tools.yml` 后 `npm start -- --patch .\tools.yml`，或写入 DSH profile 的插件配置）：
 

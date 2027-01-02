@@ -130,7 +130,7 @@ async function snapshot(locale){
   const catalog=defaultTools.catalog()
   const defaultStatus=defaultTools.status()
   let denied=''
-  try{await defaultTools.execute('demo',{},sig)}catch(error){denied=error.message}
+  try{await new DshTools(registry(imageResult),{enabled:false}).execute('demo',{},sig)}catch(error){denied=error.message}
   const allowed=new DshTools(registry(imageResult),{allow:['demo']})
   let missingAttachment=''
   try{await allowed.execute('demo',{},sig)}catch(error){missingAttachment=error.message}
@@ -207,9 +207,9 @@ console.log(JSON.stringify({
     assert.equal(initial.native,'zh-Hans')
     assert.equal(initial.rendered,'zh')
     assert.equal(initial.bound,false)
-    assert.equal(initial.catalog,0)
-    assert.equal(initial.defaultStatus.mode,'default-closed')
-    assert.match(initial.defaultStatus.summary,/默认不暴露任何 DSH 工具/)
+    assert.equal(initial.catalog,1)
+    assert.equal(initial.defaultStatus.mode,'default-open')
+    assert.match(initial.defaultStatus.summary,/默认开放所有 DSH 注册工具/)
     assert.match(initial.defaultStatus.approval.message,/^无 Agent 时不支持 DSH each-ask/)
     assert.match(initial.denied,/^DSH 工具不可用或未授权$/)
     assert.match(initial.missingAttachment,/^DSH 附件服务不可用，无法回传 image 内容/)
@@ -237,11 +237,12 @@ console.log(JSON.stringify({
     assert.equal(en.active,'en')
     assert.equal(en.native,'en')
     assert.equal(en.rendered,'zh','rendered tracks the document bootstrap locale; setActive is a runtime translation override in Node')
-    assert.equal(en.catalog,0)
-    assert.equal(en.defaultStatus.mode,'default-closed')
-    assert.match(en.defaultStatus.summary,/^No DSH tools are exposed by default/)
+    assert.equal(en.catalog,1)
+    assert.equal(en.defaultStatus.mode,'default-open')
+    assert.match(en.defaultStatus.summary,/^All registered DSH tools/)
+    assert.match(en.defaultStatus.summary,/open by default/)
     assert.match(en.defaultStatus.summary,/DSH each-ask is unavailable without an Agent/)
-    assert.match(en.defaultStatus.summary,/explicitly authorize in config\.tools\.allow/)
+    assert.match(en.defaultStatus.summary,/restrict with deny or enabled=false/)
     assert.match(en.askStatus.approval.message,/^DSH each-ask is unavailable without an Agent/)
     assert.match(en.askStatus.approval.message,/APPROVAL_UNAVAILABLE/)
     assert.match(en.askStatus.approval.message,/original DSH tab/)

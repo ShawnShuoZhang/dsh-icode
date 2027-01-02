@@ -11,9 +11,9 @@ import {basename, dirname, join, resolve, sep} from 'node:path'
 // own: the shared Team-board tools (team_task_*) are declared `independent`
 // because they work without an Agent, yet they mutate shared state. Metadata
 // is self-reported by the tool and therefore cannot grant exposure: the
-// default catalog is closed for every tool (known shared families, unknown
-// third-party tools, and future built-ins). Explicit config.tools.allow is
-// the only way to opt any tool in; deny always wins.
+// default catalog is OPEN: every DSH-registered tool, including plugin tools,
+// is exposed by default. Optional allow narrows to a whitelist; deny always
+// wins and enabled:false / safe mode still close the bridge.
 const SHARED_STATE_PREFIXES = [
   'agent_teams_', 'team_task_', 'session_', 'terminal_', 'user_terminal_',
   'remote_ssh_', 'mover_', 'subagent_', 'job_', 'ops_', 'schedule_', 'mcp__',
@@ -116,7 +116,7 @@ export class DshTools {
     this.allow = Array.isArray(options.allow) ? new Set(options.allow) : null
     this.deny = new Set(options.deny || [])
     this.problem = this.safeMode ? safeModeGuidance() : ''
-    this.mode = this.safeMode ? 'safe-mode' : this.allow ? 'explicit-allow' : 'default-closed'
+    this.mode = this.safeMode ? 'safe-mode' : !this.enabled ? 'disabled' : this.allow ? 'explicit-allow' : 'default-open'
     this.askUnavailableNoted = false
   }
 
@@ -139,9 +139,7 @@ export class DshTools {
   allowed(definition) {
     if (!definition || !this.enabled || this.deny.has(definition.name)) return false
     if (this.allow) return this.allow.has(definition.name)
-    // Self-reported host metadata never grants default exposure. Unknown or
-    // future tools stay hidden until the user lists them explicitly.
-    return false
+    return true
   }
 
   status() {

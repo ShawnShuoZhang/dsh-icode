@@ -117,15 +117,15 @@ test('W1-R-11: engines.dsh accepts exact pins (or an || list of exact pins) and 
   assert.ok(!supportedDshVersions.some(version => version.includes('^')))
 })
 
-test('W2-R-01/P2-16: default-closed tools panel explains admin opt-in through complete zh/en dictionaries instead of un-grantable checkboxes', () => {
+test('W2-R-01/P2-16: tools panel empty-state explains config controls through complete zh/en dictionaries', () => {
   const views = readFileSync(new URL('../src/views.js', import.meta.url), 'utf8')
   const client = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
   const boot = readFileSync(new URL('../src/boot.js', import.meta.url), 'utf8')
   const i18n = globalThis.__DSH_ICODE_I18N__
   assert.match(views, /tr\('k1506'\)/)
-  assert.match(i18n.translate('zh', 'k1506'), /当前没有已授权的 DSH 工具：默认关闭，不能在此面板自助开启/)
-  assert.match(i18n.translate('zh', 'k1506'), /tools\.yml \/ DSH 配置补丁中设置 tools\.allow 显式列出工具名/)
-  assert.match(i18n.translate('en', 'k1506'), /No DSH tools are currently authorized/)
+  assert.match(i18n.translate('zh', 'k1506'), /当前没有可用的 DSH 工具/)
+  assert.match(i18n.translate('zh', 'k1506'), /allow\/deny\/enabled=false/)
+  assert.match(i18n.translate('en', 'k1506'), /No DSH tools are currently available/)
   assert.doesNotMatch(i18n.translate('en', 'k1506'), /[\u3400-\u9fff]/)
   // t48: /tools reports effective allow/deny/source; Desktop inner document mirrors current titlebar height.
   assert.match(views, /tr\('k1501'\)/)

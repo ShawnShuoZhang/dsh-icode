@@ -71,19 +71,17 @@ try {
   const modelTools = fx.model.calls.at(-1)?.tools?.map(t => t.function.name) || []
 
   for (const snapshot of [before, after]) {
-    assert.deepEqual(snapshot.items, [], 'default /tools must expose no DSH tool in this real registry')
+    assert.ok(snapshot.items.length > 0, 'default /tools must expose registered DSH tools without config')
     assert.equal(snapshot.bridge.enabled, true)
-    assert.equal(snapshot.bridge.mode, 'default-closed')
+    assert.equal(snapshot.bridge.mode, 'default-open')
     assert.equal(snapshot.bridge.allow, null)
     assert.equal(snapshot.bridge.problem, '')
-    assert.match(snapshot.bridge.summary, /team_task_\*/)
+    assert.match(snapshot.bridge.summary, /默认开放所有 DSH 注册工具/)
   }
-  assert.deepEqual(runtime.dsh_tools, [])
+  assert.ok(runtime.dsh_tools.length > 0, 'model-visible DSH tool list must be populated by default')
   assert.deepEqual(runtime.bridge, after.bridge)
-  assert.ok(!modelTools.some(name => name.startsWith('dsh_')), 'no DSH bridge tool may reach the iCode model by default')
-  for (const leaked of ['dsh_team_task_create', 'dsh_team_task_list', 'dsh_team_task_get', 'dsh_team_task_update']) {
-    assert.ok(!modelTools.includes(leaked), leaked + ' must not leak by default')
-  }
+  assert.ok(modelTools.some(name => name.startsWith('dsh_')), 'plugin bridge tools must reach the iCode model by default')
+  assert.ok(modelTools.includes('dsh_test_echo'), 'fixture plugin tool must be exposed by default')
   console.log('REAL_DEFAULT_TOOLS_OK ' + JSON.stringify({
     node: process.versions.node, items: after.items, mode: after.bridge.mode, allow: after.bridge.allow,
     runtimeDshTools: runtime.dsh_tools, modelDshTools: modelTools.filter(name => name.startsWith('dsh_')),

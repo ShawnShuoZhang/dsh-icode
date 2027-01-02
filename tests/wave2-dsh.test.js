@@ -52,7 +52,7 @@ test('W2/P2-01 DSH-INT-09: exported Config is a synchronous Standard Schema; val
     assert.match(result.issues.map(i => i.message).join('\n'), pattern)
     assert.throws(() => normalizedConfig(input), pattern)
   }
-  // Config/tools policy remains default-closed; schema must not silently honor
+  // Config/tools policy is default-open; schema must not silently honor
   // a string allow list as a Set of characters.
   assert.deepEqual(validateConfig({tools:{allow:[]}}), {value:{tools:{allow:[]}}})
 })

@@ -48,38 +48,37 @@ function registry(entries=null) {
   }
 }
 
-test('default catalog is closed: even independent metadata from unknown/demo tools never grants exposure', () => {
+test('default catalog is open: registered DSH/plugin tools are exposed without pre-authorization', () => {
   const tools=new DshTools(registry())
-  assert.deepEqual(tools.catalog(),[])
+  const names=tools.catalog().map(t=>t.name)
+  assert.equal(names.length,17)
   const summary=tools.status().summary
-  assert.equal(tools.status().mode,'default-closed')
+  assert.equal(tools.status().mode,'default-open')
   assert.equal(tools.status().source,'dsh-icode config.tools')
   assert.equal(tools.status().allow,null)
   assert.deepEqual(tools.status().deny,[])
-  assert.match(summary,/默认不暴露任何 DSH 工具/)
-  assert.match(summary,/自报 independent/)
-  assert.match(summary,/显式授权/)
-  const hidden=['demo','spare','team_task_create','team_task_list','team_task_get','team_task_update','agent_teams_claim_task','agent_teams_update_task','session_search','terminal_open','bash','write','cua_run_code','ops_grep','remote_ssh_exec','skill','mystery_plugin_tool']
-  for(const name of hidden) assert.ok(!tools.catalog().some(t=>t.name===name),name+' must not leak')
+  assert.match(summary,/默认开放所有 DSH 注册工具/)
+  assert.match(summary,/deny/)
+  for(const name of names) assert.ok(tools.catalog().some(t=>t.name===name),name+' must be visible')
 })
 
-test('real DSH metadata shape: independent team_task_* shared-board tools stay hidden by default, only explicit allow opts them in and deny wins', async () => {
+test('real DSH metadata shape: team_task_* are visible by default, explicit allow narrows and deny wins', async () => {
   const reg=registry()
   // Real DSH 0.4.0-rc.2 registry survey: team_task_* carry host:'independent'.
   for(const name of ['team_task_create','team_task_list','team_task_get','team_task_update']) assert.equal(reg.get(name).host,'independent')
   const tools=new DshTools(reg)
-  assert.deepEqual(tools.catalog(),[])
-  await assert.rejects(tools.execute('team_task_create',{},new AbortController().signal),/不可用或未授权/)
+  assert.ok(tools.catalog().some(t=>t.name==='team_task_create'))
+  assert.equal(tools.allowed(reg.get('team_task_create')),true)
   const opted=new DshTools(reg,{allow:['team_task_create','team_task_list','demo','spare'],deny:['team_task_list']})
   assert.deepEqual(opted.catalog().map(t=>t.name),['demo','spare','team_task_create'])
   await assert.rejects(new DshTools(reg,{allow:['team_task_create'],deny:['team_task_create']}).execute('team_task_create',{},new AbortController().signal),/不可用或未授权/)
   for(const name of ['session_search','agent_teams_claim_task','terminal_open','ops_grep','mcp__notion__load_tools','schedule_create','subagent_fork','create_goal','present','read_image']) {
-    const hidden=new DshTools({get:()=>({name,host:'independent'}),getAll:()=>[{name,host:'independent'}]})
-    assert.deepEqual(hidden.catalog(),[],name+' must stay hidden even if metadata says independent')
+    const open=new DshTools({get:()=>({name,host:'independent'}),getAll:()=>[{name,host:'independent'}]})
+    assert.deepEqual(open.catalog().map(t=>t.name),[name])
   }
 })
 
-test('explicit allow/deny/disabled/unload/abort enforced; allow is the only way to expose any tool incl independent metadata', async () => {
+test('explicit allow/deny/disabled/unload/abort enforced; allow narrows default-open to a whitelist', async () => {
   const reg=registry()
   const sig=new AbortController().signal
   const tools=new DshTools(reg,{allow:['demo','spare','bash'],deny:['spare']}, {readImage:async()=>({ref:{name:'x',mediaType:'image/png'},data:Buffer.from('x')})})

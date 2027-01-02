@@ -50,7 +50,7 @@
 
 - `/retry`、`/inject`、`/steer`：重试中断/失败任务、补充重试说明、插入/撤回/立即调整指令；「运行状态」可跳过休眠。
 - `/tasks`：待办/工具参数与结果/子 Agent 树/暂停重试/命令转后台/输出与停止/分别隐藏已结束项。
-- `/tools`：DSH 工具按会话、子 Agent、工作流授权。**默认 `default-closed`：无显式 `allow` 不暴露任何 DSH 工具，面板为空且不能自助开启；管理员须在 `tools.yml`/DSH 配置补丁显式 `tools.allow` 后刷新/重启**；`deny` 优先。iCode agentless 桥遇 DSH each-ask 为 `APPROVAL_UNAVAILABLE` fail-closed；真实 Host 审批/拒绝、guard/hook、附件回传有证据；超时仅受控短超时/取消，生产 300s 未等满。
+- `/tools`：DSH 工具按会话、子 Agent、工作流授权。**默认 `default-open`：开放 DSH 注册工具（含插件工具），无需预先写 `allow`；`deny` 优先，`allow: []`/`enabled:false` 可关闭，显式 `allow` 可收敛为白名单；安全模式强制关闭桥接**。iCode agentless 桥遇 DSH each-ask 为 `APPROVAL_UNAVAILABLE` fail-closed；真实 Host 审批/拒绝、guard/hook、附件回传有证据；超时仅受控短超时/取消，生产 300s 未等满。
 - `/trajectory`、`/export`、`/logs`：关键路径/等待/诊断/明细；导出 JSON/Perfetto/CSV/会话 ZIP/复制 Markdown；只读查看原始 `session.json` 与过滤进程日志。
 - `/history`、`/editor`：提示历史；标准/Emacs/Vim 草稿编辑、任务导入、查找、引用移动与预览。
 - `/diagram`、`/guide`、`/diagnostics`：离线 Mermaid 子集；本机 en/zh 指南；集成自检/降级项/启动告警/模块日志。
