@@ -8,7 +8,7 @@ from chrys.foundation.models.history_markers import HistoryMarkerKind as Marker
 from chrys.service.session.message_metadata import is_compaction_tool_summary
 from chrys.service.state.store import normalize_transcript_message
 
-from helpers import utf16_len
+from helpers import req_int, utf16_len
 from journal import replay_result, text_of
 
 
@@ -70,7 +70,7 @@ def fold_page(folds, req):
             or not 0 <= index < len(folds) or folds[index].context_id != req.get("id")):
         raise ValueError("压缩历史已变化，请重新打开。")
     fold = folds[index]
-    offset = max(0, int(req.get("offset", 0)))
+    offset = max(0, req_int(req.get("offset", 0), "无效的分页偏移。"))
     result, size = [], 0
     for i, (kind, text) in enumerate(archive_fields(fold)):
         if i < offset:
@@ -116,7 +116,10 @@ async def search_stream(app, stream_id, req):
     if not query or len(query) > 1024 or "\0" in query:
         raise ValueError("请输入 1 至 1024 个字符的搜索词。")
     pattern = re.compile(re.escape(query), re.IGNORECASE)
-    seen = set(req.get("seen", []))
+    raw_seen = req.get("seen", [])
+    if not isinstance(raw_seen, list) or not all(isinstance(item, str) for item in raw_seen):
+        raise ValueError("无效的已浏览会话列表。")
+    seen = set(raw_seen)
     scope = req.get("archived", "exclude")
     limit = 100 if req.get("expanded") else 20
     count = 0

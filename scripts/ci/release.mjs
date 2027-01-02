@@ -11,10 +11,13 @@ import {
 import {dirname, join, relative, resolve, sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {gzipSync} from 'node:zlib'
+import {compareSemver} from '../runtime.js'
 import {
   ROOT, UsageError, checkIndexAssets, checkJsRelativeImports, checkManifest,
   listFiles, verifyPackageArtifacts,
 } from './verify.mjs'
+
+export {compareSemver}
 
 const TAG_RE = /^v(\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?)$/
 const EXACT_SEMVER_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/
@@ -118,39 +121,6 @@ export function parseBool(value, name) {
   if (normalized === 'true') return true
   if (normalized === 'false') return false
   throw new UsageError(`--${name} must be true or false (got "${value}")`)
-}
-
-/** SemVer 2.0.0 precedence comparator (<0 if a<b, 0 if equal, >0 if a>b). */
-export function compareSemver(a, b) {
-  const split = v => {
-    const clean = String(v).split('+', 1)[0]
-    const dash = clean.indexOf('-')
-    const core = (dash >= 0 ? clean.slice(0, dash) : clean).split('.').map(Number)
-    const pre = dash >= 0 ? clean.slice(dash + 1).split('.') : []
-    return {core, pre}
-  }
-  const left = split(a)
-  const right = split(b)
-  for (let i = 0; i < 3; i++) {
-    if (left.core[i] !== right.core[i]) return left.core[i] < right.core[i] ? -1 : 1
-  }
-  if (!left.pre.length && !right.pre.length) return 0
-  if (!left.pre.length) return 1
-  if (!right.pre.length) return -1
-  const len = Math.max(left.pre.length, right.pre.length)
-  for (let i = 0; i < len; i++) {
-    if (i >= left.pre.length) return -1
-    if (i >= right.pre.length) return 1
-    const x = left.pre[i]
-    const y = right.pre[i]
-    if (x === y) continue
-    const xNum = /^\d+$/.test(x)
-    const yNum = /^\d+$/.test(y)
-    if (xNum && yNum) return Number(x) < Number(y) ? -1 : 1
-    if (xNum !== yNum) return xNum ? -1 : 1
-    return x < y ? -1 : 1
-  }
-  return 0
 }
 
 export function resolveReleaseConfig({

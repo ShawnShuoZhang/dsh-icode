@@ -7,9 +7,17 @@ from datetime import date
 from io import BytesIO
 import json
 from math import lcm
+import re
 
 from chrys.service.analytics.usage_report import load_usage_report
 from chrys.service.trajectory.session import trajectory_events_path
+from helpers import scrub_secret_text, to_plain
+
+_RUNTIME_SENSITIVE_KEY_RE = re.compile(
+    r"(?:^|[_.-])(?:api[_-]?key|headers|extra[_-]?headers|http[_-]?headers|"
+    r"authorization|token|secret|password|passwd|credential|cookie)(?:$|[_.-])",
+    re.IGNORECASE,
+)
 
 
 def summary(values):
@@ -281,6 +289,35 @@ async def buddy_answer(chat, buddy):
     return replies._REPLY_MARK + " " + text if text else ""
 
 
+async def _cleanup_reply_task(reply):
+    if reply is None:
+        return
+    if not reply.done():
+        reply.cancel()
+        await asyncio.gather(reply, return_exceptions=True)
+    elif not reply.cancelled():
+        reply.exception()
+
+
+def _scrub_runtime(value):
+    if isinstance(value, str):
+        return scrub_secret_text(value)
+    if isinstance(value, list):
+        return [_scrub_runtime(item) for item in value]
+    if isinstance(value, dict):
+        cleaned = {}
+        for key, item in value.items():
+            key_str = str(key)
+            if key_str.lower() == "base_url":
+                continue
+            if _RUNTIME_SENSITIVE_KEY_RE.search(key_str):
+                cleaned[key_str] = "[REDACTED]" if item else item
+            else:
+                cleaned[key_str] = _scrub_runtime(item)
+        return cleaned
+    return value
+
+
 async def interact_buddy(app, req):
     from chrys.app.features.buddy.actions import current_buddy
     from chrys.app.features.buddy.commands import split_command
@@ -331,9 +368,7 @@ async def interact_buddy(app, req):
         return data
     finally:
         try:
-            if reply is not None and not reply.done():
-                reply.cancel()
-                await asyncio.gather(reply, return_exceptions=True)
+            await _cleanup_reply_task(reply)
         finally:
             if pet:
                 reply_gate.release()
@@ -343,9 +378,9 @@ async def runtime(chat, tools):
     from commands import shortcuts
     from tools_bridge import public_name
     await chat.start()
-    details = asdict(chat.host.engine.runtime_details)
-    if isinstance(details.get("model"), dict):
-        details["model"].pop("base_url", None)
+    details = _scrub_runtime(to_plain(asdict(chat.host.engine.runtime_details)))
+    if not isinstance(details, dict):
+        details = {}
     return {"session": chat.native_id, "agent": chat.preset, "cwd": chat.cwd,
             "approval": chat.mode, "limit": chat.host.image_send_limit_bytes,
             "dsh_tools": [public_name(t["name"]) for t in chat.selected_tools(tools)],

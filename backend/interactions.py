@@ -2,10 +2,12 @@
 import asyncio
 from dataclasses import asdict
 from difflib import unified_diff
+import inspect
 
 from chrys.foundation.events import types as ev
 from chrys.foundation.tool_kinds import KIND_FILESYSTEM_WRITE, KIND_SUB_AGENT
 from chrys.foundation.models.ask_user import AskUserAnswer, validate_ask_user_answers
+from helpers import safe_err_message
 
 
 class ApprovalInbox:
@@ -15,20 +17,57 @@ class ApprovalInbox:
     here, before the turn iterator, so even immediate verdicts and withdrawals
     precede subsequent tool events. Hooks have their own native deadline.
     """
-    def __init__(self, host, show, hide):
+    _EVENTS = (ev.ApprovalRequest, ev.ApprovalReviewed, ev.ApprovalCancelled)
+
+    def __init__(self, host, show, hide, app=None):
         self.host = host
         self.show = show
         self.hide = hide
+        self.app = app if app is not None else getattr(getattr(show, "__self__", None), "app", None)
         self.active = {}
         self.visible = set()
         self.deciding = set()
         self.reviews = {}
         self.timers = {}
+        self.deadlines = {}
         self.expire_tasks = {}
+        self._subscribed = []
+
+    def _debug(self, *args):
+        debug = getattr(self.app, "debug", None)
+        if callable(debug):
+            debug(*args)
+
+    @staticmethod
+    def _current_task():
+        try:
+            return asyncio.current_task()
+        except RuntimeError:
+            return None
 
     async def subscribe(self):
-        for kind in (ev.ApprovalRequest, ev.ApprovalReviewed, ev.ApprovalCancelled):
+        for kind in self._EVENTS:
+            if kind in self._subscribed:
+                continue
             await self.host.event_bus.subscribe(kind, self.receive)
+            self._subscribed.append(kind)
+
+    async def unsubscribe(self):
+        self.reset()
+        bus = getattr(self.host, "event_bus", None)
+        remove = getattr(bus, "unsubscribe", None)
+        kinds = list(self._subscribed)
+        self._subscribed.clear()
+        if not callable(remove):
+            return
+        for kind in kinds:
+            try:
+                result = remove(kind, self.receive)
+                if inspect.isawaitable(result):
+                    await result
+            except Exception as exc:
+                self._debug("Approval unsubscribe failed:", getattr(kind, "__name__", str(kind)),
+                            type(exc).__name__, safe_err_message(exc)[:160])
 
     def details(self, event):
         result = prompt_details(event)
@@ -37,24 +76,43 @@ class ApprovalInbox:
             result.update(judging=event.judging and verdict is None, review=verdict, humanOnly=event.human_only)
         return result
 
+    def _arm_timer(self, uid, request, seconds, *, deadline=None):
+        if not seconds or seconds <= 0:
+            return
+        if old := self.timers.pop(uid, None):
+            old.cancel()
+        loop = asyncio.get_running_loop()
+        self.deadlines[uid] = (loop.time() + seconds) if deadline is None else deadline
+        self.timers[uid] = loop.call_later(seconds, self._schedule_expire, uid, request)
+
+    def _rearm_timer(self, uid, request, deadline):
+        if deadline is None:
+            return
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining > 0:
+            self._arm_timer(uid, request, remaining, deadline=deadline)
+
     def drop(self, uid):
         self.active.pop(uid, None)
         self.reviews.pop(uid, None)
+        self.deadlines.pop(uid, None)
         handle = self.timers.pop(uid, None)
         if handle:
             handle.cancel()
         task = self.expire_tasks.pop(uid, None)
-        if task and not task.done():
+        if task and not task.done() and task is not self._current_task():
             task.cancel()
         if uid in self.visible:
             self.visible.remove(uid)
             self.hide(uid)
 
     def reset(self):
-        for uid in list(self.active):
+        uids = set(self.active) | set(self.timers) | set(self.expire_tasks) | set(self.visible)
+        for uid in list(uids):
             self.drop(uid)
 
     def _schedule_expire(self, uid, request):
+        self.timers.pop(uid, None)
         if uid not in self.active or self.active.get(uid) is not request:
             return
         task = asyncio.create_task(self.expire(request))
@@ -87,17 +145,19 @@ class ApprovalInbox:
         self.show(request)
         seconds = settings.approval_timeout_seconds
         if seconds and seconds > 0 and (not request.judging or uid in self.reviews):
-            if old := self.timers.pop(uid, None):
-                old.cancel()
-            self.timers[uid] = asyncio.get_running_loop().call_later(
-                seconds, self._schedule_expire, uid, request)
+            self._arm_timer(uid, request, seconds)
 
     async def expire(self, event):
-        if self.active.get(event.request_id) is event:
-            try:
-                await self.reply(ev.ApprovalResponse(session_id=event.session_id, request_id=event.request_id,
-                                 outcome="timeout", approved=False, reason="Human approval request timed out."))
-            except Exception:
+        if self.active.get(event.request_id) is not event:
+            return
+        try:
+            await self.reply(ev.ApprovalResponse(
+                session_id=event.session_id, request_id=event.request_id,
+                outcome="timeout", approved=False, reason="Human approval request timed out."))
+        except Exception as exc:
+            self._debug("Approval timeout reply failed:", event.request_id,
+                        type(exc).__name__, safe_err_message(exc)[:160])
+            if self.active.get(event.request_id) is event:
                 self.drop(event.request_id)
 
     async def reply(self, answer):
@@ -106,6 +166,7 @@ class ApprovalInbox:
             raise ValueError("审批已结束。")
         saved_event = self.active[uid]
         saved_review = self.reviews.get(uid)
+        saved_deadline = self.deadlines.get(uid)
         was_visible = uid in self.visible
         self.deciding.add(uid)
         self.drop(uid)
@@ -120,6 +181,7 @@ class ApprovalInbox:
                 if was_visible:
                     self.visible.add(uid)
                     self.show(saved_event)
+                self._rearm_timer(uid, saved_event, saved_deadline)
             raise
         finally:
             self.deciding.discard(uid)

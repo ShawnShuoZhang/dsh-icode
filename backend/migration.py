@@ -1,21 +1,33 @@
 """Owner-initiated, copy-only transfer between native iCode session roots."""
 import asyncio
+import os
 from dataclasses import replace
 from pathlib import Path
 from time import sleep
 from uuid import uuid4
 
 from chrys.service.state.session_migration import plan_session_migration, run_session_migration
-from helpers import safe_err_message
+from helpers import PreviewStore, safe_err_message
 import i18n
+
+
+def _is_link(path):
+    is_junction = getattr(path, "is_junction", None)
+    return os.path.islink(path) or path.is_symlink() or (callable(is_junction) and is_junction())
 
 
 def path_for(value):
     if not isinstance(value, str) or not value.strip():
         raise ValueError("请填写两个会话目录的绝对路径。")
-    path = Path(value.strip()).expanduser()
+    raw = value.strip()
+    if "\x00" in raw:
+        raise ValueError("会话目录路径不能包含空字符。")
+    path = Path(raw).expanduser()
     if not path.is_absolute():
         raise ValueError("请使用绝对路径。")
+    for candidate in (path, *path.parents):
+        if _is_link(candidate):
+            raise ValueError("会话目录路径不能包含符号链接或目录联接。")
     return path.resolve()
 
 
@@ -66,7 +78,7 @@ def copy_sessions(plan):
 class Migration:
     def __init__(self, app):
         self.app = app
-        self.plans = {}
+        self.plans = PreviewStore(maxsize=16, ttl=600.0)
         self.task = None
         self.status = None
 
@@ -80,6 +92,9 @@ class Migration:
                                busy=report.skipped_busy, failed=failures(report.failed))
             if report.copied and current.destination_dir == self.app.store.sessions_root.resolve():
                 await self.app.refresh()
+        except asyncio.CancelledError:
+            self.status["error"] = "迁移已取消"
+            raise
         except Exception as exc:
             self.status["error"] = i18n.translate(safe_err_message(exc))
         finally:
@@ -91,10 +106,7 @@ class Migration:
             return {"root": str(self.app.store.sessions_root), "last": self.status}
         if action == "preview":
             plan = await asyncio.to_thread(plan_for, req.get("source"), req.get("destination"))
-            key = uuid4().hex
-            if len(self.plans) >= 8:
-                del self.plans[next(iter(self.plans))]
-            self.plans[key] = plan
+            key = self.plans.put(uuid4().hex, plan)
             return {"key": key, "source": str(plan.source_dir), "destination": str(plan.destination_dir),
                     "items": [{"name": f.source.name, "present": f.already_present} for f in plan.items],
                     "rejected": failures(plan.rejected)}

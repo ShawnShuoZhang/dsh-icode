@@ -34,12 +34,18 @@ REQUIRED_RESOURCES = {
     "docs/compat/roadmap.md",
 }
 DISCOVERY = [("backend", "*.py"), ("scripts", "**/*"), ("tests", "**/*"), ("src", "**/*"), ("docs", "**/*"), ("locale", "*.json")]
-EXCLUDED_PARTS = {"..", ".local", "__pycache__", "dist"}
-EXCLUDED_SUFFIXES = (".pyc", ".log")
+EXCLUDED_PARTS = {"..", ".local", "__pycache__", "dist", ".pytest_cache", ".DS_Store"}
+EXCLUDED_PATHS = {"tests/qa/live-llm.json"}
+EXCLUDED_SUFFIXES = (".pyc", ".log", ".swp")
 
 
 def _is_generated(rel_path: PurePosixPath) -> bool:
-    return bool(EXCLUDED_PARTS.intersection(rel_path.parts)) or str(rel_path).endswith(EXCLUDED_SUFFIXES)
+    rel_str = rel_path.as_posix()
+    return (
+        bool(EXCLUDED_PARTS.intersection(rel_path.parts))
+        or rel_str in EXCLUDED_PATHS
+        or rel_str.endswith(EXCLUDED_SUFFIXES)
+    )
 
 
 def required_resources(root=ROOT):

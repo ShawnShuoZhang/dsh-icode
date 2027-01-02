@@ -7,6 +7,13 @@
   const scopeEntries=()=>[['global',tr('k0238')],['workdir',tr('k0983')]]
   const scopes=lazyMap({global:()=>tr('k0238'),workdir:()=>tr('k0983')})
   const defaultTemplate=kind=>kind==='skills'?tr('k0984'):tr('k0985')
+  const randomId=()=>typeof globalThis.crypto?.randomUUID==='function'
+    ?globalThis.crypto.randomUUID()
+    :'id-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,10)
+  const reloadResources=async({call,go},target)=>{
+    await call('backend/refresh',{})
+    await go(target)
+  }
   const edit=async(kind,ctx,record)=>{
     const {show,go,call}=ctx
     const key=record?.name,scope=record?.scope
@@ -26,14 +33,14 @@
         previous=label.value
       }
     }
-    const submit=async action=>{
-      const name=label.value.trim()
-      const data=action!=='save'?null:hooks?jsonValue(text.value,'Hooks'):text.value
-      const message=action==='delete'?tr('k0989'):hooks?
+    const submit=async actionKind=>{
+      const resourceName=label.value.trim()
+      const data=actionKind!=='save'?null:hooks?jsonValue(text.value,'Hooks'):text.value
+      const message=actionKind==='delete'?tr('k0989'):hooks?
         tr('k0990'):
         tr('k0991')+scopes[which.value]+titles[kind]+tr('k0992')
-      if(!confirm(message+'\n'+(editor.path||name)))return
-      await call('resource/'+action,{kind,name,scope:which.value,revision:editor.revision,data,confirm:true})
+      if(!confirm(message+'\n'+(editor.path||resourceName)))return
+      await call('resource/'+actionKind,{kind,name:resourceName,scope:which.value,revision:editor.revision,data,confirm:true})
       await back()
       notify(tr('k0993'))
     }
@@ -63,9 +70,9 @@
   }
 
   // Details use the same destination as the list that opened them.
-  async function hookDetails({name:page,runId,session,show,go}){
+  async function hookDetails({name:pageName,runId,session,show,go}){
     const detail=await session('hookLog',{runId})
-    return show(row(backTo(tr('k1005'),()=>go(page)),title(detail.record.hook_id),code(detail.record.hook_event)),
+    return show(row(backTo(tr('k1005'),()=>go(pageName)),title(detail.record.hook_id),code(detail.record.hook_event)),
       pre(detail.record),detail.applied&&more(tr('k1006'),pre(detail.applied)),
       detail.io&&more(tr('k1007'),pre(detail.io)),more(tr('k1008'),pre(detail)))
   }
@@ -76,7 +83,7 @@
       failed:tr('k0841'),success:tr('k1010'),done:tr('k0581'),exited:tr('k1011')}
     const list=stack(),query=input(tr('k1012'),'','search')
     let last,data,seq=0,missing=false
-    const toggle=async show=>{await session('filterFinished',{area:'hooks',show});await update()}
+    const toggle=async showFinished=>{await session('filterFinished',{area:'hooks',show:showFinished});await update()}
     const hide=button(tr('k0767'),()=>toggle(false)),restore=button('',()=>toggle(true))
     const draw=()=>{
       const filter=query.value.trim().toLowerCase()
@@ -115,7 +122,7 @@
   }
   pages.hooks=async ctx=>{
     if(ctx.edit)return edit('hooks',ctx,ctx.edit)
-    const {call,session,show,go,run}=ctx
+    const {call,session,show,go}=ctx
     if(ctx.runId)return hookDetails(ctx)
     const [data,history]=await Promise.all([
       call('resource/list',{kind:'hooks'}),
@@ -129,7 +136,7 @@
           small(i.type,i.enabled?tr('k1021'):tr('k1022')),small(i.description))),
         file?.shadowed.length?more(tr('k1023'),pre(file.shadowed)):null)
     })
-    show(row(button(tr('k0453'),async()=>{await run('/reload');await go('hooks')}),jump('tasks',tr('k1024')),
+    show(row(button(tr('k0453'),()=>reloadResources(ctx,'hooks')),jump('tasks',tr('k1024')),
       jump('settings',tr('k1025'),{filter:'workdir.hooks_enabled'})),
       data.eligible?null:small(tr('k1026')),edits,
       title(tr('k1027')),history.records.length?stack(history.records.map(r=>row(
@@ -141,60 +148,66 @@
       data.executions.length?more(tr('k1033'),pre(data.executions)):null)
   }
 
+  function showShortcutPreview({show,go,call,args,preview,digest,parameters,commands,attachments,fields}){
+    const values=input(tr('k1034'),parameters??'')
+    const shell=commands?.length
+    const send=async()=>{
+      const line='/'+args+(values.value.trim()?' '+values.value.trim():'')
+      const answer=await call('commands/execute',{line,attachments,
+        approved:!fields&&shell&&values.value===(parameters??'')?digest:undefined})
+      if(answer.result.kind==='error')throw new Error(answer.result.text)
+      if(!answer.result.ui?.panel)close()
+      await handle(answer.result)
+    }
+    show(row(backTo(tr('k0633'),()=>go('shortcuts')),name('/'+args)),field(tr('k1035'),values),
+      fields?warn(tr('k1036')):null,pre(preview),
+      shell?[warn(tr('k1037')),pre(commands.join('\n'))]:null,
+      row(primary(!fields&&shell?tr('k1038'):tr('k1039'),send),button(tr('k0259'),close)))
+  }
+
+  function renderResourceCard(kind,ctx,item){
+    const {go,call}=ctx
+    const skill=kind==='skills'
+    const params=area(skill?tr('k1041'):tr('k1035'),'',2)
+    const submit=async()=>{
+      const line='/'+item.name+(params.value.trim()?' '+params.value:'')
+      if(skill){
+        await ctx.session('prompt',{requestId:randomId(),mode:'queue',content:[{type:'text',text:line}]})
+        close()
+      }else{
+        const answer=await call('commands/execute',{line})
+        if(answer.result.kind==='error')throw new Error(answer.result.text)
+        if(!answer.result.ui?.panel)close()
+        await handle(answer.result)
+      }
+    }
+    return card(row(name('/'+item.name),filler(),code(scopes[item.scope]||tr('k1042')),
+      item.scope?action('edit',tr('k0447'),()=>go(kind,{edit:item})):null),
+      p(item.description),small(item.path),
+      skill?small([item.resources!=null?item.resources+tr('k1043'):'',item.scripts!=null?item.scripts+tr('k1044'):''].filter(Boolean).join(' · ')):
+        small([item.agent,item.model].filter(Boolean).join(' · ')),
+      item.reserved?warn(tr('k1045')):more(tr('k0446'),stack(params,row(primary(tr('k1046'),submit)))))
+  }
+
   function page(kind){
     const skill=kind==='skills'
     return async ctx=>{
-      const {show,go,call,args,preview,digest,parameters,commands,attachments,fields,run}=ctx
+      const {show,go,call,args,preview}=ctx
       if(ctx.edit)return edit(kind,ctx,ctx.edit)
-      if(!skill&&preview&&args){
-        const values=input(tr('k1034'),parameters??'')
-        const shell=commands?.length
-        const send=async()=>{
-          const line='/'+args+(values.value.trim()?' '+values.value.trim():'')
-          const answer=await call('commands/execute',{line,attachments,
-            approved:!fields&&shell&&values.value===(parameters??'')?digest:undefined})
-          if(answer.result.kind==='error')throw new Error(answer.result.text)
-          if(!answer.result.ui?.panel)close()
-          await handle(answer.result)
-        }
-        show(row(backTo(tr('k0633'),()=>go('shortcuts')),name('/'+args)),field(tr('k1035'),values),
-          fields?warn(tr('k1036')):null,pre(preview),
-          shell?[warn(tr('k1037')),pre(commands.join('\n'))]:null,
-          row(primary(!fields&&shell?tr('k1038'):tr('k1039'),send),button(tr('k0259'),close)))
-        return
-      }
+      if(!skill&&preview&&args)return showShortcutPreview(ctx)
       const data=await call('resource/list',{kind})
       const search=input(tr('k1040')+titles[kind],args)
       const results=stack()
       const draw=()=>{
-        const matching=data.entries.filter(r=>print(r).toLowerCase().includes(search.value.trim().replace(/^\//,'').toLowerCase()))
-        results.replaceChildren(...matching.map(item=>{
-          const params=area(skill?tr('k1041'):tr('k1035'),'',2)
-          const submit=async()=>{
-            const line='/'+item.name+(params.value.trim()?' '+params.value:'')
-            if(skill){
-              await ctx.session('prompt',{requestId:crypto.randomUUID(),mode:'queue',content:[{type:'text',text:line}]})
-              close()
-            }else{
-              const answer=await call('commands/execute',{line})
-              if(answer.result.kind==='error')throw new Error(answer.result.text)
-              if(!answer.result.ui?.panel)close()
-              await handle(answer.result)
-            }
-          }
-          return card(row(name('/'+item.name),filler(),code(scopes[item.scope]||tr('k1042')),
-            item.scope?action('edit',tr('k0447'),()=>go(kind,{edit:item})):null),
-            p(item.description),small(item.path),
-            skill?small([item.resources!=null?item.resources+tr('k1043'):'',item.scripts!=null?item.scripts+tr('k1044'):''].filter(Boolean).join(' · ')):
-              small([item.agent,item.model].filter(Boolean).join(' · ')),
-            item.reserved?warn(tr('k1045')):more(tr('k0446'),stack(params,row(primary(tr('k1046'),submit)))))
-        }))
+        const term=search.value.trim().replace(/^\//,'').toLowerCase()
+        const matching=data.entries.filter(r=>print(r).toLowerCase().includes(term))
+        results.replaceChildren(...matching.map(item=>renderResourceCard(kind,ctx,item)))
         if(!matching.length)results.append(empty(tr('k1047')+titles[kind]+tr('k1048')))
       }
       search.oninput=draw
       draw()
       show(row(search,primary(tr('k0434')+titles[kind],()=>go(kind,{edit:{}}))),
-        row(button(tr('k0453'),async()=>{await run('/reload');await go(kind)}),
+        row(button(tr('k0453'),()=>reloadResources(ctx,kind)),
           skill?jump('agents',tr('k1049'),{edit:data.agent,section:'skills'}):null,
           skill?jump('settings',tr('k1050'),{filter:'workdir.skills_enabled'}):null),
         skill&&!data.enabled?small(tr('k1051')):null,results,

@@ -29,13 +29,15 @@ def _command(req, cwd):
     action, name = req.get("action", "list"), req.get("name", "")
     if action == "list":
         return {**catalog(), "folder": str(store.directory)}
+    if action not in ("open", "validate", "save", "delete"):
+        raise ValueError("未知主题操作。")
+    if not isinstance(name, str):
+        raise ValueError("未知主题")
     if action == "open":
         builtin = name in BUILTINS
         theme, rev = (BUILTINS[name], None) if builtin else store.load(name)
         return {"builtin": builtin, "name": name, "suggest": store.suggest_name(name),
                 "revision": rev.digest if rev else None, "data": theme_data(theme), "palette": palette(theme)}
-    if action not in ("validate", "save", "delete"):
-        raise ValueError("未知主题操作。")
     rev = None
     if req.get("revision"):
         _, rev = store.load(name)
@@ -68,5 +70,9 @@ def command(req, cwd):
         try:
             text = i18n.native_render(exc.display)
         except Exception:
-            text = exc.display.definition.fallback
+            text = (
+                getattr(getattr(getattr(exc, "display", None), "definition", None), "fallback", None)
+                or str(exc)
+                or "未知主题"
+            )
         raise ValueError(text) from exc

@@ -31,6 +31,15 @@
   function group(title,nodes){
     return e('section',{class:'di-pref-group'},e('h4',{},title),e('div',{class:'di-pref-list'},nodes))
   }
+  async function saveSettingsWithCleanup(call,payload){
+    const submit=cleanup=>call('config/saveSettings',{...payload,confirm:true,cleanup})
+    const result=await submit()
+    if(!result?.cleanup)return true
+    if(!confirm(tr('k1121')+print(result.cleanup)))return false
+    const checked=await submit(result.cleanup)
+    if(checked?.cleanup)throw new Error(tr('k1122'))
+    return true
+  }
   function webPreferences(onLocaleChanged){
     const theme=service('theme'),locale=service('locale')
     if(!theme||!locale)return null
@@ -77,88 +86,81 @@
       e('label',{class:'di-pref-row'},stack(tr('k1093'),small(tr('k1094'))),size),
     ])
   }
-  pages.settings=async({args,show,call,go,filter,actions,onDirty,live,frame,signal,scrollTop=0})=>{
-    const data=await call('config/settings')
-    if(!live())return
-    const tabs=getTabs(),groupNames=getGroupNames(),source=getSource(),applies=getApplies(),labels=getLabels(),choices=getChoices()
-    const query=input(tr('k1095'),filter||'','search')
-    const summary=small(),list=e('div',{class:'di-pref-scroll'})
-    const navigation=e('nav',{'aria-label':tr('k1096'),class:'di-setting-tabs'})
-    let tab=tabs.some(t=>t[0]===args)?args:'general'
-    const models=api.panel.modelOptions(data.models)
-    const defaultName=models.find(([id])=>id===data.defaultModel)?.[1]
-    const sessionName=models.find(([id])=>id===data.sessionModel)?.[1]
-    const rows=data.fields.map(s=>{
-      const label=labels[s.key]||s.label
-      let options=s.choices?.map(k=>[k,k?choices[k]||k:tr('k0443')])
-      if(s.key==='agent.default_profile')options=[['',tr('k0443')],...data.agents.map(k=>[k,k])]
-      const model=/^model\.(profile\.active$|role\.)/.test(s.key)
-      if(model){
-        const active=s.key==='model.profile.active'
-        const fallback=active?defaultName:sessionName
-        options=[['',fallback?(active?tr('k1097'):tr('k1098'))+fallback:tr('k0443')],...models]
-      }
-      if(options&&s.value!=null&&!options.some(([key])=>key===s.value))options.unshift([s.value,s.value||tr('k0443')])
-      const editor=control(label,s.value,{list:options,marker:data.marker,secret:s.private,
-        optional:s.kind==='OPTIONAL_INT',number:['FLOAT','INT','OPTIONAL_INT'].includes(s.kind)})
-      const reset=check(tr('k1099'))
-      reset.box.onchange=()=>{
-        const off=reset.box.checked
-        editor.element.disabled=off||!!editor.forget?.checked
-        if(editor.forget)editor.forget.disabled=off
-        count()
-      }
-      const changed=()=>{
-        if(reset.box.checked)return true
-        try{return editor.read()!==s.value}catch{return true}
-      }
-      const setting=editor.node
-      setting.classList.add('di-pref-row')
-      if(model){
-        setting.classList.add('di-pref-model')
-        const update=()=>{
-          const el=editor.element
-          el.title=[el.selectedOptions[0]?.textContent,el.value&&tr('k1100')+el.value].filter(Boolean).join('\n')
-        }
-        editor.element.addEventListener('change',update)
-        update()
-      }
-      if(s.kind==='BOOL')setting.append(editor.element)
-      const details=e('details',{class:'di-pref-info'},
-        e('summary',{title:tr('k1101'),'aria-label':label+tr('k1102')},icon('info',14)||'⋯'),
-        stack(code(s.key),small((source[s.source]||s.source)+' · '+(applies[s.apply]||s.apply)),
-          small(tr('k1103')+print(s.default)),small(tr('k1104')+s.workdir),reset.node))
-      // The setting stays a real checkbox, input or select. Metadata and
-      // reset live in its disclosure so identifiers do not replace labels.
-      const view=e('div',{class:'di-card di-setting','data-setting':s.key},
-        setting,
-        s.key==='ui.theme'?row(button(tr('k1105'),()=>go('palette'))):null,
-        s.kind==='PATH'?row(pick(editor.element)):null,
-        s.key==='notifications.delivery.desktop'?row(api.panel.notificationButton(),small(tr('k1106'))):null,
-        s.key==='approval.allow_git_writes'?small(tr('k1107')):null,
-        s.key==='approval.default_mode'?small(tr('k1108')):null,
-        s.risk==='DANGEROUS'?small(tr('k1109')):null,details)
-      const subGroup=s.key.split('.').slice(0,2).join('.')
-      const category=tabs.find(t=>t[2].includes(s.group))?.[0]||'general'
-      view.addEventListener('input',()=>count())
-      return {s,editor,reset,changed,view,category,group:Object.hasOwn(groupNames,subGroup)?subGroup:s.group,
-        search:[s.key,label,s.searchLabel,s.group,groupNames[s.group],model?editor.element.title:''].join(' ').toLowerCase()}
-    })
-    const isDirty=()=>rows.some(item=>item.changed())
-    onDirty(isDirty)
-    function count(){
-      const n=rows.filter(item=>item.changed()).length
-      summary.textContent=n?tr('k1110')+n+tr('k1111'):''
-      summary.hidden=!n
-      submit.disabled=!n
-      submit.classList.toggle('di-primary',!!n)
+  function buildFieldOptions(s,data,choices,models,defaultName,sessionName){
+    let options=s.choices?.map(k=>[k,k?choices[k]||k:tr('k0443')])
+    if(s.key==='agent.default_profile')options=[['',tr('k0443')],...data.agents.map(k=>[k,k])]
+    const model=/^model\.(profile\.active$|role\.)/.test(s.key)
+    if(model){
+      const active=s.key==='model.profile.active'
+      const fallback=active?defaultName:sessionName
+      options=[['',fallback?(active?tr('k1097'):tr('k1098'))+fallback:tr('k0443')],...models]
     }
-    const reloadRevision=async()=>{
-      if(!live())return
-      const fresh=await call('config/settings')
-      if(live()&&fresh?.revision)data.revision=fresh.revision
+    if(options&&s.value!=null&&!options.some(([key])=>key===s.value))options.unshift([s.value,s.value||tr('k0443')])
+    return {options,model}
+  }
+  function buildSettingRow(s,{data,tabs,groupNames,source,applies,labels,choices,models,defaultName,sessionName,go,onChange}){
+    const label=labels[s.key]||s.label
+    const {options,model}=buildFieldOptions(s,data,choices,models,defaultName,sessionName)
+    const editor=control(label,s.value,{list:options,marker:data.marker,secret:s.private,
+      optional:s.kind==='OPTIONAL_INT',number:['FLOAT','INT','OPTIONAL_INT'].includes(s.kind)})
+    const reset=check(tr('k1099'))
+    reset.box.onchange=()=>{
+      const off=reset.box.checked
+      editor.element.disabled=off||!!editor.forget?.checked
+      if(editor.forget)editor.forget.disabled=off
+      onChange()
     }
-    const draw=()=>{
+    const changed=()=>{
+      if(reset.box.checked)return true
+      try{return editor.read()!==s.value}catch{return true}
+    }
+    const setting=editor.node
+    setting.classList.add('di-pref-row')
+    if(model){
+      setting.classList.add('di-pref-model')
+      const update=()=>{
+        const el=editor.element
+        el.title=[el.selectedOptions[0]?.textContent,el.value&&tr('k1100')+el.value].filter(Boolean).join('\n')
+      }
+      editor.element.addEventListener('change',update)
+      update()
+    }
+    if(s.kind==='BOOL')setting.append(editor.element)
+    const details=e('details',{class:'di-pref-info'},
+      e('summary',{title:tr('k1101'),'aria-label':label+tr('k1102')},icon('info',14)||'⋯'),
+      stack(code(s.key),small((source[s.source]||s.source)+' · '+(applies[s.apply]||s.apply)),
+        small(tr('k1103')+print(s.default)),small(tr('k1104')+s.workdir),reset.node))
+    // The setting stays a real checkbox, input or select. Metadata and
+    // reset live in its disclosure so identifiers do not replace labels.
+    const view=e('div',{class:'di-card di-setting','data-setting':s.key},
+      setting,
+      s.key==='ui.theme'?row(button(tr('k1105'),()=>go('palette'))):null,
+      s.kind==='PATH'?row(pick(editor.element)):null,
+      s.key==='notifications.delivery.desktop'?row(api.panel.notificationButton(),small(tr('k1106'))):null,
+      s.key==='approval.allow_git_writes'?small(tr('k1107')):null,
+      s.key==='approval.default_mode'?small(tr('k1108')):null,
+      s.risk==='DANGEROUS'?small(tr('k1109')):null,details)
+    const subGroup=s.key.split('.').slice(0,2).join('.')
+    const category=tabs.find(t=>t[2].includes(s.group))?.[0]||'general'
+    view.addEventListener('input',onChange)
+    return {s,editor,reset,changed,view,category,group:Object.hasOwn(groupNames,subGroup)?subGroup:s.group,
+      search:[s.key,label,s.searchLabel,s.group,groupNames[s.group],model?editor.element.title:''].join(' ').toLowerCase()}
+  }
+  function collectDirtyChanges(rows){
+    const updates={},remove=[]
+    for(const item of rows.filter(f=>f.changed())){
+      if(item.reset.box.checked)remove.push(item.s.key)
+      else updates[item.s.key]=item.editor.read()
+    }
+    const keys=[...Object.keys(updates),...remove]
+    const dangerous=updates['approval.allow_git_writes']===true
+      ||['auto','bypass'].includes(updates['approval.default_mode'])
+      ||rows.some(({s})=>s.risk==='DANGEROUS'&&Object.hasOwn(updates,s.key)&&updates[s.key]!==s.default&&updates[s.key]!==false)
+    return {updates,remove,keys,dangerous}
+  }
+  function createSettingsRenderer({data,rows,tabs,groupNames,query,navigation,list,getTab,go,reloadRevision,count}){
+    return ()=>{
+      const tab=getTab()
       const term=query.value.trim().toLowerCase()
       const groups=new Map()
       for(const item of rows){
@@ -170,12 +172,11 @@
         if(item.dataset.tab===tab&&!term)item.setAttribute('aria-current','page')
         else item.removeAttribute('aria-current')
       }
-      const web=tab==='general'&&!term
       const heading=term?tr('k1112'):tabs.find(t=>t[0]===tab)[1]
       const nodes=[e('h3',{},heading)]
       if(!data.models.length&&!term&&(tab==='general'||tab==='models'))nodes.push(
         row(warn(tr('k1113')),primary(tr('k1114'),()=>go('models',{edit:''}))))
-      if(web)nodes.push(webPreferences(reloadRevision))
+      if(tab==='general'&&!term)nodes.push(webPreferences(reloadRevision))
       if(!groups.size)nodes.push(empty(tr('k1115')))
       for(const [key,items] of groups)nodes.push(group(groupNames[key]||key,items))
       if(!term)nodes.push(small(tr('k1116')),
@@ -184,6 +185,46 @@
       list.scrollTop=0
       count()
     }
+  }
+  pages.settings=async({args,show,call,go,filter,actions,onDirty,live,frame,signal,scrollTop=0})=>{
+    const data=await call('config/settings')
+    if(!live())return
+    const tabs=getTabs(),groupNames=getGroupNames(),source=getSource(),applies=getApplies(),labels=getLabels(),choices=getChoices()
+    const query=input(tr('k1095'),filter||'','search')
+    const summary=small(),list=e('div',{class:'di-pref-scroll'})
+    const navigation=e('nav',{'aria-label':tr('k1096'),class:'di-setting-tabs'})
+    let tab=tabs.some(t=>t[0]===args)?args:'general'
+    const models=api.panel.modelOptions(data.models)
+    const defaultName=models.find(([id])=>id===data.defaultModel)?.[1]
+    const sessionName=models.find(([id])=>id===data.sessionModel)?.[1]
+    const count=()=>{
+      const n=rows.filter(item=>item.changed()).length
+      summary.textContent=n?tr('k1110')+n+tr('k1111'):''
+      summary.hidden=!n
+      submit.disabled=!n
+      submit.classList.toggle('di-primary',!!n)
+    }
+    const rowCtx={data,tabs,groupNames,source,applies,labels,choices,models,defaultName,sessionName,go,onChange:count}
+    const rows=data.fields.map(s=>buildSettingRow(s,rowCtx))
+    onDirty(()=>rows.some(item=>item.changed()))
+    const reloadRevision=async()=>{
+      if(!live())return
+      const fresh=await call('config/settings')
+      if(live()&&fresh?.revision)data.revision=fresh.revision
+    }
+    const save=async()=>{
+      const {updates,remove,keys,dangerous}=collectDirtyChanges(rows)
+      if(!keys.length)return notify(tr('k1118'))
+      if(dangerous&&!confirm(tr('k1119')))return
+      if(!confirm(tr('k1120')+keys.join('\n')))return
+      const saved=await saveSettingsWithCleanup(call,{updates,remove,revision:data.revision})
+      if(!saved||!live())return
+      onDirty(null)
+      await go('settings',{args:tab,filter:query.value,scrollTop:list.scrollTop})
+      notify(tr('k1123'))
+    }
+    const submit=button(tr('k1124'),save)
+    const draw=createSettingsRenderer({data,rows,tabs,groupNames,query,navigation,list,getTab:()=>tab,go,reloadRevision,count})
     for(const [key,label,,glyph] of tabs){
       const item=button([icon(glyph),label],()=>{
         tab=key
@@ -195,32 +236,6 @@
       navigation.append(item)
     }
     query.oninput=draw
-    const save=async()=>{
-      const updates={},remove=[]
-      for(const item of rows.filter(f=>f.changed())){
-        if(item.reset.box.checked)remove.push(item.s.key)
-        else updates[item.s.key]=item.editor.read()
-      }
-      const keys=[...Object.keys(updates),...remove]
-      if(!keys.length)return notify(tr('k1118'))
-      if(updates['approval.allow_git_writes']===true||['auto','bypass'].includes(updates['approval.default_mode'])||
-        rows.some(({s})=>s.risk==='DANGEROUS'&&Object.hasOwn(updates,s.key)&&updates[s.key]!==s.default&&updates[s.key]!==false)){
-        if(!confirm(tr('k1119')))return
-      }
-      if(!confirm(tr('k1120')+keys.join('\n')))return
-      const submitSettings=cleanup=>call('config/saveSettings',{updates,remove,revision:data.revision,confirm:true,cleanup})
-      const result=await submitSettings()
-      if(result.cleanup){
-        if(!confirm(tr('k1121')+print(result.cleanup)))return
-        const checked=await submitSettings(result.cleanup)
-        if(checked.cleanup)throw new Error(tr('k1122'))
-      }
-      if(!live())return
-      onDirty(null)
-      await go('settings',{args:tab,filter:query.value,scrollTop:list.scrollTop})
-      notify(tr('k1123'))
-    }
-    const submit=button(tr('k1124'),save)
     summary.setAttribute('aria-live','polite')
     actions.append(query,summary,submit)
     draw()

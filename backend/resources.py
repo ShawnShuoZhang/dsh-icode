@@ -32,7 +32,7 @@ from chrys.service.skills.loader import (
     validate_skill_metadata,
 )
 from configuration import KEEP, fresh, redact, restore, revision, sensitive
-from helpers import resolve_chat_or_fallback
+from helpers import is_windows_reserved_name, resolve_chat_or_fallback, scrub_secret_text
 from sessions import require_confirm
 
 
@@ -49,16 +49,14 @@ def resource_roots(chat, kind):
 
 def reserved_windows_name(name):
     """True if any path component would address a Windows device namespace."""
-    for part in re.split(r"[\\/]", name or ""):
-        stem = part.rstrip(" .").split(".", 1)[0].casefold()
-        if re.fullmatch(r"(?:con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])", stem):
-            return True
-    return False
+    if not isinstance(name, str):
+        return False
+    return any(is_windows_reserved_name(part) for part in re.split(r"[\\/]", name))
 
 
 def private_path(chat, kind, scope, name):
     roots = resource_roots(chat, kind)
-    if scope not in roots:
+    if not isinstance(scope, str) or scope not in roots:
         raise ValueError("未知配置范围。")
     root = roots[scope]
     base = get_platform().config_dir if scope == "global" else Path(chat.cwd)
@@ -66,7 +64,7 @@ def private_path(chat, kind, scope, name):
         files = hooks_file_candidates(root)
         path = files[0] if files else root / "hooks.yaml"
     else:
-        if not re.fullmatch(r"[\w-]+(?:[./][\w-]+)*", name, re.UNICODE) or len(name) > 180:
+        if not isinstance(name, str) or not re.fullmatch(r"[\w-]+(?:[./][\w-]+)*", name, re.UNICODE) or len(name) > 180:
             raise ValueError("请使用简短、无空格的名称。快捷提示可用 / 分隔目录。")
         if reserved_windows_name(name):
             raise ValueError("资源名称不能使用 Windows 保留设备名（CON/PRN/AUX/NUL/COM1/LPT1 等），请改名。")
@@ -78,12 +76,15 @@ def private_path(chat, kind, scope, name):
             path = root / (name + ".md")
             if not command_name_from_path(name + ".md"):
                 raise ValueError("此名称不能作为快捷提示。")
-    current = base
-    for part in path.relative_to(base).parts:
+    if not path.is_relative_to(root):
+        raise ValueError("无法操作此路径。")
+    anchor = base if root.is_relative_to(base) else root
+    current = anchor
+    for part in path.relative_to(anchor).parts:
         current /= part
         if current.is_symlink() or current.is_junction():
             raise ValueError("链接或联接目录中的资源请在原位置编辑。")
-    if not path.resolve().is_relative_to(base.resolve()):
+    if not path.resolve().is_relative_to(root.resolve()):
         raise ValueError("无法操作此路径。")
     return path
 
@@ -141,6 +142,52 @@ def read_hook(path):
         raise ValueError("配置文件格式错误，请检查诊断。原文件已保留。") from None
 
 
+def _prune_empty_dir(directory, root):
+    try:
+        root_resolved = root.resolve()
+    except OSError:
+        return
+    cur = directory
+    while cur != root and cur.is_dir() and not cur.is_symlink() and not cur.is_junction():
+        try:
+            cur_resolved = cur.resolve()
+            if not cur_resolved.is_relative_to(root_resolved) or cur_resolved == root_resolved:
+                break
+            cur.rmdir()
+        except OSError:
+            break
+        cur = cur.parent
+
+
+def _serialize_resource(kind, name, path, data, reserved):
+    if kind == "hooks":
+        data = restore(data, read_hook(path))
+        try:
+            parse_hooks_dict(data)
+        except Exception as exc:
+            detail = scrub_secret_text(str(exc)).replace(KEEP, "[REDACTED]")[:400]
+            raise ValueError("Hooks 配置未通过 iCode 校验 · " + detail) from None
+        return json.dumps(data, ensure_ascii=False, indent=2) if path.suffix.lower() == ".json" else dump_yaml(data)
+    if not isinstance(data, str) or not data.strip():
+        raise ValueError("请输入有效内容。")
+    if kind == "skills":
+        meta, error = parse_frontmatter(data)
+        if not meta or error or meta.get("name") != name:
+            raise ValueError("SKILL.md 需要有效的 YAML 头部，name 要和目录名一致。")
+        if error := validate_skill_metadata(meta.get("name"), meta.get("description"), meta.get("compatibility")):
+            raise ValueError(error)
+        return data
+    if name in reserved:
+        raise ValueError("此快捷提示与内置命令同名。")
+    if len(data.encode("utf-8")) > MAX_COMMAND_FILE_BYTES:
+        raise ValueError("快捷提示超过 iCode 文件大小上限。")
+    if data.lstrip().startswith("---"):
+        meta, error = parse_frontmatter(data)
+        if error or not data.split("---", 2)[-1].strip():
+            raise ValueError("请检查快捷提示的 YAML 头部和正文。")
+    return data
+
+
 def edit_document(chat, action, req):
     from commands import RESERVED
     kind, name, scope = req["kind"], req.get("name", ""), req.get("scope", "global")
@@ -152,7 +199,10 @@ def edit_document(chat, action, req):
         if kind == "hooks":
             data = redact(read_hook(path))
         else:
-            data = path.read_text(encoding="utf-8-sig") if path.is_file() else ""
+            try:
+                data = path.read_text(encoding="utf-8-sig") if path.is_file() else ""
+            except UnicodeDecodeError:
+                raise ValueError("文件不是有效的 UTF-8 文本") from None
             if sensitive("content", data):
                 raise ValueError("文件可能包含私密信息，请在本机编辑。")
         return {"path": str(path), "data": data, "revision": rev, "marker": KEEP}
@@ -162,66 +212,58 @@ def edit_document(chat, action, req):
         if rev == "new":
             raise ValueError("文件已经不存在。")
         path.unlink()
+        if kind == "skills":
+            _prune_empty_dir(path.parent, resource_roots(chat, kind)[scope])
         return {"removed": str(path)}
     if action != "save":
         raise ValueError("无法执行此操作。")
-    data = req["data"]
-    if kind == "hooks":
-        data = restore(data, read_hook(path))
-        try:
-            parse_hooks_dict(data)
-        except Exception as exc:
-            raise ValueError("Hooks 配置未通过 iCode 校验 · " + str(redact(str(exc)))[:400]) from None
-        data = json.dumps(data, ensure_ascii=False, indent=2) if path.suffix == ".json" else dump_yaml(data)
-    else:
-        if not isinstance(data, str) or not data.strip():
-            raise ValueError("请输入有效内容。")
-        if kind == "skills":
-            meta, error = parse_frontmatter(data)
-            if not meta or error or meta.get("name") != name:
-                raise ValueError("SKILL.md 需要有效的 YAML 头部，name 要和目录名一致。")
-            if error := validate_skill_metadata(meta.get("name"), meta.get("description"), meta.get("compatibility")):
-                raise ValueError(error)
-        else:
-            if name in RESERVED:
-                raise ValueError("此快捷提示与内置命令同名。")
-            if len(data.encode("utf-8")) > MAX_COMMAND_FILE_BYTES:
-                raise ValueError("快捷提示超过 iCode 文件大小上限。")
-            if data.lstrip().startswith("---"):
-                meta, error = parse_frontmatter(data)
-                if error or not data.split("---", 2)[-1].strip():
-                    raise ValueError("请检查快捷提示的 YAML 头部和正文。")
+    payload = _serialize_resource(kind, name, path, req.get("data"), RESERVED)
     fresh(req, revision(path))
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_owner_only_text(path, data)
+    atomic_write_owner_only_text(path, payload)
     return {"path": str(path), "revision": revision(path)}
+
+
+def _workdir_skills_enabled(cwd):
+    return load_settings(workdir=Path(cwd)).settings.workdir_skills_enabled
+
+
+def _annotate_entries(chat, kind, roots, rows, reserved):
+    entries = []
+    for item in rows:
+        item["reserved"] = item["name"] in reserved
+        path = Path(item["path"] or ".")
+        entry = path / "SKILL.md" if kind == "skills" else path
+        try:
+            entry_resolved = entry.resolve()
+        except OSError:
+            entry_resolved = None
+        if entry_resolved is not None:
+            for scope in roots:
+                try:
+                    expected = private_path(chat, kind, scope, item["name"])
+                    if expected.resolve() == entry_resolved:
+                        item["scope"] = scope
+                except (ValueError, OSError):
+                    continue
+        entries.append(item)
+    return entries
 
 
 async def listing(chat, kind):
     from commands import RESERVED, shortcuts
     roots = resource_roots(chat, kind)
-    result = {"roots": {k: str(p) for k,p in roots.items()}, "agent": chat.preset,
+    result = {"roots": {k: str(p) for k, p in roots.items()}, "agent": chat.preset,
               "entries": [], "issues": []}
     if kind == "hooks":
         return {**result, **await asyncio.to_thread(hook_report, chat), "executions": getattr(chat, "hooks", [])}
     if kind == "skills":
         rows, result["issues"] = await skills(chat)
-        result["enabled"] = load_settings(workdir=Path(chat.cwd)).settings.workdir_skills_enabled
+        result["enabled"] = await asyncio.to_thread(_workdir_skills_enabled, chat.cwd)
     else:
         rows = [{"name": s.name, "description": s.description, "path": s.path, "model": s.model,
                  "agent": s.agent, "plugin": bool(s.plugin_pin)} for s in await shortcuts(chat)]
-    for item in rows:
-        item["reserved"] = item["name"] in RESERVED
-        path = Path(item["path"] or ".")
-        entry = path/"SKILL.md" if kind == "skills" else path
-        for scope in roots:
-            try:
-                expected = private_path(chat, kind, scope, item["name"])
-                if expected.resolve() == entry.resolve():
-                    item["scope"] = scope
-            except (ValueError, OSError):
-                continue
-        result["entries"].append(item)
+    result["entries"] = await asyncio.to_thread(_annotate_entries, chat, kind, roots, rows, RESERVED)
     return result
 
 
