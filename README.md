@@ -37,7 +37,7 @@
 | DeepSeek Harness | Desktop / Web **`0.4.0-rc.2`**（`engines.dsh` 精确锁定） |
 | iCode | **iCode-TUI `0.43.0`**（Python 3.14，本机 `uv` 安装） |
 | Node.js | `^24.22.3 \|\| >=26.13.1`（DSH Desktop 已内置 Node `24.22.3`） |
-| 插件版本 | `dsh-icode@0.3.3`（运行依赖仅 `ws@8.23.4`） |
+| 插件版本 | `dsh-icode@0.4.0`（零第三方 npm 运行依赖） |
 
 > 面向本机所有者窗口；DSH TUI 与远程访客场景不在当前支持范围内。
 
@@ -56,7 +56,7 @@
 2. 切到插件页顶部的 **发现** → **索引源**，添加以下任一官方索引地址：
    - **HTTPS**：`https://raw.githubusercontent.com/ShawnShuoZhang/dsh-icode/market/index.json`
    - **Git**（适合走本机 Git 代理）：`git+https://github.com/ShawnShuoZhang/dsh-icode.git?ref=market`
-3. 在 **发现** 页点击安装 **iCode 后端切换（`dsh-icode`）**（自动拉取约 357 KB 精简包）。
+3. 在 **发现** 页点击安装 **iCode 后端切换（`dsh-icode`）**（自动拉取约 430 KB 零依赖精简包）。
 
 之后每次发布新版本，DSH **发现** 页会自动提示 **「有新版本」**，支持一键升级与失败自动回滚。
 
@@ -72,8 +72,8 @@ dsh plugin --profile desktop remove dsh-icode
 cmd /c rmdir "%USERPROFILE%\.dsh\profiles\desktop\node_modules\dsh-icode" 2>$null
 Remove-Item -LiteralPath "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\dsh-icode_tmp_*" -Recurse -Force -ErrorAction SilentlyContinue
 
-# 2. 安装 v0.3.3 精简运行包（~357 KB；后续新版精简 commit 见 GitHub Release 或 market/index.json）
-dsh plugin --profile desktop add git+https://github.com/ShawnShuoZhang/dsh-icode.git#91141fe0e0ea0a3b1f386129876d36f85f1e8948
+# 2. 安装精简运行包（零依赖 ~430 KB；最新精简 commit 见 GitHub Release 或 market/index.json）
+dsh plugin --profile desktop add git+https://github.com/ShawnShuoZhang/dsh-icode.git#<slim_commit_sha>
 ```
 
 - **配合原生自动更新**：命令行装完后，只需在 DSH 里按方式一添加 `market/index.json` 索引源，DSH 会自动关联该插件并在后续发版时提示一键更新。
@@ -94,7 +94,7 @@ dsh plugin --profile desktop add git+https://github.com/ShawnShuoZhang/dsh-icode
 **Web 启动命令：**
 
 ```powershell
-# ZIP 解压目录（附带 ws 依赖，端口冲突时加 --port 0）
+# ZIP 解压目录（零外部依赖，端口冲突时加 --port 0）
 .\start.cmd --port 0
 
 # 源码目录
