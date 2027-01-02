@@ -72,11 +72,11 @@ dsh plugin --profile desktop remove dsh-icode
 cmd /c rmdir "%USERPROFILE%\.dsh\profiles\desktop\node_modules\dsh-icode" 2>$null
 Remove-Item -LiteralPath "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\dsh-icode_tmp_*" -Recurse -Force -ErrorAction SilentlyContinue
 
-# 2. 安装精简运行包（零依赖 ~430 KB；最新精简 commit 见 GitHub Release 或 market/index.json）
-dsh plugin --profile desktop add git+https://github.com/ShawnShuoZhang/dsh-icode.git#<slim_commit_sha>
+# 2. 安装最新精简运行包（零依赖 ~435 KB）
+dsh plugin --profile desktop add github:ShawnShuoZhang/dsh-icode#dist
 ```
 
-- **配合原生自动更新**：命令行装完后，只需在 DSH 里按方式一添加 `market/index.json` 索引源，DSH 会自动关联该插件并在后续发版时提示一键更新。
+- **后续更新方式**：用 `#dist` 安装时，后续升级只需卸载清理后重跑上述命令即可；若希望命令行安装后也能在 DSH **发现** 页自动检测新版本并一键升级，可改用对应 Release 附带的 40 位精简 commit SHA（`github:ShawnShuoZhang/dsh-icode#<slim_commit_sha>`），并按方式一添加 `market/index.json` 索引源。
 - **DSH Web 常驻安装**：将上述命令中的 `--profile desktop` 改为 `--profile web` 即可。
 
 ### 方式三：离线 ZIP / 本地源码启动
