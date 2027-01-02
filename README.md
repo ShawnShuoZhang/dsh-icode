@@ -1,4 +1,4 @@
-# DSH / iCode 双后端 · dsh-icode 0.3.0
+# DSH / iCode 双后端 · dsh-icode 0.3.1
 
 在 **DeepSeek Harness Desktop / Web** 中同时使用 DSH 原 Agent 与本机 **iCode** 原生后端。左上角切换后端；工作区、会话、草稿、模型与运行状态各自独立，切走时任务继续运行。
 
@@ -17,7 +17,7 @@
 | DSH | Desktop/Web **0.4.0-rc.2**（bundled CLI，真实 Chrome 实测） |
 | iCode | iCode-TUI **0.43.0**（Python 3.14.9；本机 uv 安装） |
 | Node | `^24.22.3 || >=26.13.1`（Desktop 内置 Node 24.22.3；低于门槛仅诊断） |
-| 插件 | `dsh-icode@0.3.0`，仅依赖 `ws 8.23.4`，DSH `engines.dsh=0.4.0-rc.2` |
+| 插件 | `dsh-icode@0.3.1`，仅依赖 `ws 8.23.4`，DSH `engines.dsh=0.4.0-rc.2` |
 
 
 ## 功能概览
@@ -115,4 +115,4 @@ t49 早期调试探针曾以 `{...fx.env, ...process.env}` 误叠 ambient，启�
 - [ROUND4 裁决](docs/compat/ROUND4-DECISIONS.md)、[ROUND5 裁决](docs/compat/ROUND5-DECISIONS.md)、[测试隔离事故披露](docs/compat/TEST-ISOLATION-INCIDENT.md)。
 - Provenance 审计：[iCode 差距](docs/compat/icode-gap-analysis.md)、[DSH 生态差距](docs/compat/dsh-ecosystem-gap-analysis.md)、[最新基线差异](docs/compat/dsh-latest-baseline-delta.md)。
 
-打包与离线校验：`npm run package` / `node scripts/ci/verify.mjs --suite offline --require-supported-node`。`scripts/package.py` 对必需源码/文档/资源双重校验并生成可重现 ZIP/TGZ/SHA-256；**实际 ZIP/TGZ 条目数随仓库文档集变化，以最近一次 verify/package 输出为准**（历史 run 数字仅见 CI/证据报告，不当当前固定值）。
+打包与离线校验：`npm run package` / `node scripts/ci/verify.mjs --suite offline --require-supported-node`。`scripts/package.py` 对必需源码/文档/资源双重校验并生成可重现 ZIP/TGZ/SHA-256；**实际 ZIP/TGZ 条目数随仓库文档集变化，以最近一次 verify/package 输出为准**（历史 run 数字仅见 CI/证据报告，不当当前固定值）。自动发布见 `.github/workflows/release.yml`：推送 `v*` tag 或手动 `workflow_dispatch` 触发，校验 tag 与 `package.json`/`package-lock.json` 版本一致并完成 offline 矩阵（手动触发可勾选 `native=true` 先跑 Windows 原生验收）后创建 GitHub Release 并附带 ZIP/TGZ/SHA-256 产物。

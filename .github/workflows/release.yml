@@ -1,0 +1,388 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (leave blank to use v<package.json version>; must match package.json and package-lock.json)
+        required: false
+        default: ''
+        type: string
+      draft:
+        description: Save the GitHub Release as a draft instead of publishing immediately
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: Prerelease flag (auto marks prerelease when version contains a hyphen, e.g. v0.3.1-rc.1)
+        required: false
+        default: auto
+        type: choice
+        options:
+          - auto
+          - 'true'
+          - 'false'
+      native:
+        description: Run Windows native acceptance before creating the Release (manual dispatch only)
+        required: false
+        default: false
+        type: boolean
+      native_runner:
+        description: Runner for native acceptance when native=true (hosted windows-latest by default; self-hosted requires the trusted icode-native runner)
+        required: false
+        default: hosted
+        type: choice
+        options:
+          - hosted
+          - self-hosted
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Validate release metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      draft: ${{ steps.meta.outputs.draft }}
+      zip_name: ${{ steps.meta.outputs.zip_name }}
+      tgz_name: ${{ steps.meta.outputs.tgz_name }}
+      sha256_name: ${{ steps.meta.outputs.sha256_name }}
+    steps:
+      - name: Checkout without persisting credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Use supported Node version
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+          check-latest: false
+
+      - name: Resolve and validate tag against package.json and package-lock.json
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          args=(resolve --event "$GITHUB_EVENT_NAME" --ref-name "$GITHUB_REF_NAME" --output "$GITHUB_OUTPUT")
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ -n "$INPUT_TAG" ]; then
+              args+=(--tag "$INPUT_TAG")
+            fi
+            args+=(--draft "${INPUT_DRAFT:-false}" --prerelease "${INPUT_PRERELEASE:-auto}")
+          fi
+          node scripts/ci/release.mjs "${args[@]}"
+
+      - name: Fail fast if published release exists or tag points elsewhere
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          rel_err=$(mktemp)
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" >/dev/null 2>"$rel_err"; then
+            echo "Release ${RELEASE_TAG} already exists; refusing to overwrite." >&2
+            exit 1
+          elif ! grep -qiE '404|Not Found' "$rel_err"; then
+            cat "$rel_err" >&2
+            exit 1
+          fi
+
+          ref_out=""
+          ref_err=$(mktemp)
+          if ref_out=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" 2>"$ref_err"); then
+            obj_type=$(printf '%s' "$ref_out" | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); console.log(d.object?.type || '')")
+            obj_sha=$(printf '%s' "$ref_out" | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); console.log(d.object?.sha || '')")
+            for _ in 1 2 3 4 5; do
+              if [ "$obj_type" != "tag" ]; then
+                break
+              fi
+              tag_json=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${obj_sha}")
+              obj_type=$(printf '%s' "$tag_json" | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); console.log(d.object?.type || '')")
+              obj_sha=$(printf '%s' "$tag_json" | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); console.log(d.object?.sha || '')")
+            done
+            if [ "$obj_type" != "commit" ] || [ "$obj_sha" != "$GITHUB_SHA" ]; then
+              echo "Remote tag ${RELEASE_TAG} points to ${obj_type}:${obj_sha}, expected commit:${GITHUB_SHA}." >&2
+              exit 1
+            fi
+            echo "Verified remote tag ${RELEASE_TAG} matches commit ${GITHUB_SHA}."
+          else
+            if ! grep -qiE '404|Not Found' "$ref_err"; then
+              cat "$ref_err" >&2
+              exit 1
+            fi
+            if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+              echo "Pushed tag ${RELEASE_TAG} could not be resolved on remote." >&2
+              exit 1
+            fi
+            echo "Tag ${RELEASE_TAG} does not exist yet; publish job will create it at ${GITHUB_SHA}."
+          fi
+
+  offline:
+    name: Offline & package (${{ matrix.os }}, Node ${{ matrix.node }})
+    needs: [prepare]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+        node:
+          - '24.22.3'
+          - '26.13.1'
+    steps:
+      - name: Checkout without persisting credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Use supported Node version
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          check-latest: false
+
+      - name: Use standard Python 3 for static parsing and packaging
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Offline verification (pure tests, CI self-tests, static, two package builds and artifact checks)
+        run: node scripts/ci/verify.mjs --suite offline --require-supported-node
+
+      - name: Upload canonical Windows release artifacts
+        if: matrix.os == 'windows-latest' && matrix.node == '24.22.3'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: |
+            dist/${{ needs.prepare.outputs.zip_name }}
+            dist/${{ needs.prepare.outputs.tgz_name }}
+            dist/${{ needs.prepare.outputs.sha256_name }}
+          if-no-files-found: error
+          retention-days: 7
+
+  native-windows:
+    name: Native acceptance (optional manual gate)
+    needs: [prepare, offline]
+    if: github.event_name == 'workflow_dispatch' && inputs.native == true
+    runs-on: ${{ inputs.native_runner == 'self-hosted' && fromJSON('["self-hosted","windows","icode-native"]') || 'windows-latest' }}
+    timeout-minutes: 240
+    steps:
+      - name: Checkout without persisting credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Use supported Node version
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+          check-latest: false
+
+      - name: Use Python 3.14.9 on the GitHub-hosted runner for real iCode 0.43.0
+        id: hosted-python
+        if: inputs.native_runner != 'self-hosted'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14.9'
+          architecture: x64
+          check-latest: false
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Prepare real native prerequisites on the ephemeral GitHub-hosted runner
+        if: inputs.native_runner != 'self-hosted'
+        shell: pwsh
+        env:
+          DSH_HOSTED_PYTHON: ${{ steps.hosted-python.outputs.python-path }}
+        run: pwsh -NoProfile -File scripts/ci/prepare-native-hosted.ps1
+
+      - name: Full verification against real installed iCode, DSH, Desktop and browser
+        run: node scripts/ci/verify.mjs --suite full --require-supported-node
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, offline, native-windows]
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.prepare.result == 'success' &&
+      needs.offline.result == 'success' &&
+      (
+        needs.native-windows.result == 'success' ||
+        (needs.native-windows.result == 'skipped' && !(github.event_name == 'workflow_dispatch' && inputs.native == true))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout full history for changelog generation
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Use supported Node version
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+          check-latest: false
+
+      - name: Download verified release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist
+
+      - name: Re-verify release artifacts and SHA-256 bindings
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: node scripts/ci/release.mjs verify-artifacts --tag "$RELEASE_TAG"
+
+      - name: Build release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          NATIVE_RESULT: ${{ needs.native-windows.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          prev_tag=$(git tag --list 'v*' --merged HEAD --sort=-v:refname | grep -Fxv "$RELEASE_TAG" | head -n 1 || true)
+          changes_file="$RUNNER_TEMP/changes.md"
+          : > "$changes_file"
+
+          gen_args=(-f "tag_name=$RELEASE_TAG" -f "target_commitish=$GITHUB_SHA")
+          if [ -n "$prev_tag" ]; then
+            gen_args+=(-f "previous_tag_name=$prev_tag")
+          fi
+          gh_notes=$(gh api --method POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" "${gen_args[@]}" --jq .body 2>/dev/null || true)
+
+          if [ -n "$prev_tag" ]; then
+            commit_log=$(git log --no-merges -n 50 --pretty=format:'- %s (`%h`)' "${prev_tag}..HEAD" || true)
+          else
+            commit_log=$(git log --no-merges -n 30 --pretty=format:'- %s (`%h`)' HEAD || true)
+          fi
+
+          if [ -n "$gh_notes" ] && printf '%s\n' "$gh_notes" | grep -q '^\* '; then
+            printf '%s\n' "$gh_notes" > "$changes_file"
+          else
+            if [ -n "$commit_log" ]; then
+              printf '%s\n' "$commit_log" > "$changes_file"
+            fi
+            if [ -n "$gh_notes" ]; then
+              printf '\n%s\n' "$gh_notes" >> "$changes_file"
+            fi
+          fi
+
+          native_status="skipped"
+          if [ "$NATIVE_RESULT" = "success" ]; then
+            native_status="passed"
+          fi
+
+          node scripts/ci/release.mjs notes \
+            --tag "$RELEASE_TAG" \
+            --sha "$GITHUB_SHA" \
+            --native-status "$native_status" \
+            --run-url "$RUN_URL" \
+            --changes-file "$changes_file" \
+            --out "$RUNNER_TEMP/release-notes.md"
+
+      - name: Create GitHub Release and upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_DRAFT: ${{ needs.prepare.outputs.draft }}
+          RELEASE_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          ZIP_NAME: ${{ needs.prepare.outputs.zip_name }}
+          TGZ_NAME: ${{ needs.prepare.outputs.tgz_name }}
+          SHA256_NAME: ${{ needs.prepare.outputs.sha256_name }}
+        run: |
+          existing_release=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" | node -e "
+            const tag = process.env.RELEASE_TAG;
+            const list = JSON.parse(require('fs').readFileSync(0, 'utf8')).flat();
+            const hit = list.find(r => r.tag_name === tag);
+            if (hit) console.log(hit.html_url || String(hit.id));
+          ")
+          if [ -n "$existing_release" ]; then
+            echo "Release for ${RELEASE_TAG} already exists (${existing_release}); refusing to duplicate or overwrite." >&2
+            exit 1
+          fi
+
+          tag_mode="create"
+          ref_err=$(mktemp)
+          if ref_out=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" 2>"$ref_err"); then
+            obj_type=$(printf '%s' "$ref_out" | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); console.log(d.object?.type || '')")
+            obj_sha=$(printf '%s' "$ref_out" | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); console.log(d.object?.sha || '')")
+            for _ in 1 2 3 4 5; do
+              if [ "$obj_type" != "tag" ]; then
+                break
+              fi
+              tag_json=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${obj_sha}")
+              obj_type=$(printf '%s' "$tag_json" | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); console.log(d.object?.type || '')")
+              obj_sha=$(printf '%s' "$tag_json" | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); console.log(d.object?.sha || '')")
+            done
+            if [ "$obj_type" != "commit" ] || [ "$obj_sha" != "$GITHUB_SHA" ]; then
+              echo "Remote tag ${RELEASE_TAG} points to ${obj_type}:${obj_sha}, expected commit:${GITHUB_SHA}." >&2
+              exit 1
+            fi
+            tag_mode="verify"
+          elif ! grep -qiE '404|Not Found' "$ref_err"; then
+            cat "$ref_err" >&2
+            exit 1
+          fi
+
+          release_args=(
+            "$RELEASE_TAG"
+            "dist/${ZIP_NAME}"
+            "dist/${TGZ_NAME}"
+            "dist/${SHA256_NAME}"
+            --title "dsh-icode ${RELEASE_TAG}"
+            --notes-file "$RUNNER_TEMP/release-notes.md"
+          )
+          if [ "$tag_mode" = "verify" ]; then
+            release_args+=(--verify-tag)
+          else
+            release_args+=(--target "$GITHUB_SHA")
+          fi
+          if [ "$RELEASE_DRAFT" = "true" ]; then
+            release_args+=(--draft)
+          fi
+          if [ "$RELEASE_PRERELEASE" = "true" ]; then
+            release_args+=(--prerelease)
+          fi
+
+          release_url=$(gh release create "${release_args[@]}")
+          echo "Created release: ${release_url}"
+
+          {
+            echo "## Release ${RELEASE_TAG}"
+            echo ""
+            echo "- **URL**: ${release_url}"
+            echo "- **Commit**: \`${GITHUB_SHA}\`"
+            echo "- **Draft**: \`${RELEASE_DRAFT}\`"
+            echo "- **Prerelease**: \`${RELEASE_PRERELEASE}\`"
+            echo ""
+            echo '```text'
+            cat "dist/${SHA256_NAME}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

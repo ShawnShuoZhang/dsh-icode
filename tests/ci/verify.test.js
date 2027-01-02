@@ -85,10 +85,11 @@ test('manifest check accepts this repository and rejects a drifted lock version'
   assert.match(checked.detail, /lock\/exports\/locale \(2 JSON files\)\/bundle patch consistent/)
   const dir = temp(t)
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
+  const currentVersion = pkg.version
   pkg.version = '9.9.9'
   writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg, null, 2))
   writeFileSync(join(dir, 'package-lock.json'), readFileSync(join(ROOT, 'package-lock.json')))
-  assert.throws(() => checkManifest(dir), /package-lock\.json version 0\.3\.0 differs from package 9\.9\.9/)
+  assert.throws(() => checkManifest(dir), new RegExp(`package-lock\\.json version ${currentVersion.replaceAll('.', '\\.')} differs from package 9\\.9\\.9`))
 })
 
 test('static source discovery includes CI files and ignores generated/dependency trees', () => {
