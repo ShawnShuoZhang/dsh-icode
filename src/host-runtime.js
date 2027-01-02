@@ -7,6 +7,15 @@
 // the same raw tool call through the real host tool pipeline with that Agent.
 // iCode remains the model/conversation owner; this shadow Agent only supplies
 // the DSH host's session/agent scope and native tool runtime.
+class DeclaredToolStep {
+  constructor(agent, declarations) {
+    this.agent = agent
+    this.entries = new Map(declarations.filter(Boolean).map(definition => [definition.name, definition]))
+  }
+  get declarations() { return [...this.entries.values()] }
+  declares(definition) { return !!definition && this.entries.get(definition.name) === definition }
+}
+
 export class DshHostRuntime {
   constructor(tools, logger) {
     this.tools = tools
@@ -96,8 +105,16 @@ export class DshHostRuntime {
 
   async execute(name, args, signal, context) {
     const agent = await this.agentFor(context.sessionId, context.cwd)
+    // Real DSH agent-loop captures ToolStep from the same agent-scoped root
+    // and passes it to tools.execute. Profile guards (dsh-ops official-tool
+    // hiding / dynamic publication) refuse every call when this is absent,
+    // reporting only "Function failed." after the model projection. Capture
+    // the exact visible definitions for this call's step.
+    const visible = this.tools.getAll(agent)
+    const declarations = Array.isArray(visible) ? [...visible] : [...visible]
+    const toolStep = new DeclaredToolStep(agent, declarations)
     const calls = [{type:'tool-call', id:context.callId || `icode-${Date.now()}-${Math.random().toString(16).slice(2)}`, name, arguments:JSON.stringify(args ?? {})}]
-    return this.tools.execute({calls, signal, agent})
+    return this.tools.execute({calls, signal, agent, toolStep})
   }
 
   async dispose() {

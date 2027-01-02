@@ -244,8 +244,9 @@ export class DshTools {
     // Only the post-policy model-visible projection crosses this boundary.
     const text = result.content.filter(x => x.type === 'text').map(x => x.text).join('\n')
     if (result.isError) {
-      const detail = result.error?.info?.reason || result.error?.message || result.error?.info?.code
-      if (result.error?.info?.code === 'APPROVAL_UNAVAILABLE') {
+      const errorInfo = result.error?.info
+      const detail = errorInfo?.reason || result.error?.message || errorInfo?.message || errorInfo?.code
+      if (errorInfo?.code === 'APPROVAL_UNAVAILABLE') {
         if (!this.askUnavailableNoted) {
           this.askUnavailableNoted = true
     this.logger?.warn?.(tr('k1272') + agentlessAskGuidance())
@@ -254,7 +255,12 @@ export class DshTools {
     this.trace({phase:'agentless-ask', name, code:'APPROVAL_UNAVAILABLE', guidance:agentlessAskGuidance(), original})
     throw new Error(agentlessAskGuidance() + (original ? tr('k1281') + original + tr('k0283') : ''))
       }
-      throw new Error(text || detail || 'DSH tool failed')
+      const base = text || detail || 'DSH tool failed'
+      // Preserve the model-visible text verbatim when it already carries the
+      // error. Only expose the structured reason when a generic projection
+      // (for example "Function failed.") swallowed the real cause.
+      const supplementary = text && detail && detail !== text && !text.includes(detail) ? detail : ''
+      throw new Error(supplementary ? base + ' · ' + supplementary : base)
     }
     const content=[]
     let remaining=16*1024*1024

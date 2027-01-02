@@ -54,7 +54,7 @@
 
 - **`default-open`**：默认以每个 iCode 会话的真实 DSH Host 影子 Agent 作用域为准——agent preset 实际可见的工具默认开放（包括 `read`/`glob`/`grep`/`bash`/`pwsh`/`edit` 以及已加载的 `timeline_*`/`session_*`/`team_task_*` 等宿主工具），不再按名称前缀整类隐藏；工具目录来自 `ctx.tools.getAll(agent)`，执行走真实 `ctx.tools.execute({calls,signal,agent})`。仍可失败的是宿主自身要求活 driver 或未接入 UI 服务的工具（例如 goal/提问等具体执行语义），由真实 Host 返回其错误而不是 iCode 伪造“可用”。无 HostRuntime 的旧回退路径继续保守只开放独立安全子集。`render_ui`、`validate_dsh_ui`、`write_visual_file` 与 `sidebar_open` 保留 iCode 适配（GenUI `meta` 经 journal 写入 `tool/result.meta` 并由面板自动展开；sidebar 由当前 cwd 解析并打开 better-sidebar/浏览器）。`deny` 始终优先；`allow: []`/`enabled:false` 关闭；安全模式强制关闭桥接。
 - 显式 `allow` 或 `deny` 可在 `/tools` 按会话控制主会话/子 Agent 共享范围；工作流节点按次授权。未知第三方工具默认按可独立规则开放，其风险属合同边界，可用 `allow`/`deny` 收紧。
-- **DSH Host 执行上下文**：每个 iCode 会话在 DSH Host 侧建立一个 idle 影子 Agent（标准 preset mount、真实 sessionId/cwd）；agent-scoped 工具目录和原生宿主工具执行统一走这个真实上下文，替代旧的 agentless 裸调。
+- **DSH Host 执行上下文**：每个 iCode 会话在 DSH Host 侧建立一个 idle 影子 Agent（标准 preset mount、真实 sessionId/cwd）；agent-scoped 工具目录和原生宿主工具执行统一走这个真实上下文，执行携带捕获的 `toolStep`（匹配 dsh-ops 动态工具/官方工具替换守卫），替代旧的 agentless 裸调。
 - 配置示例（存为 `tools.yml` 后 `npm start -- --patch .\tools.yml`，或写入 DSH profile 的插件配置）：
 
 ```yaml
