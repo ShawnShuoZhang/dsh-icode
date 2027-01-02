@@ -563,10 +563,14 @@ class Backend:
             return None
         if method.startswith("session/"):
             sid = req.get("sessionId") or req.get("address", {}).get("sessionId")
-            # A header can still be mounted while DSH processes a removal.
-            # An in-flight branch poll then has nothing left to display.
-            if method in ("session/header", "session/sidebar") and sid and sid not in self.chats:
+            # A header can still be mounted while DSH processes a removal, or a
+            # global panel (Hooks / Hook Log / Debug) may open from a DSH/welcome session.
+            if method in ("session/header", "session/sidebar") and (not sid or sid not in self.chats):
                 return {"missing": True}
+            if method == "session/hookLog" and (not sid or sid not in self.chats):
+                if req.get("runId"):
+                    raise ValueError("此 Hook 的记录已过期")
+                return {"records": [], "dropped": 0}
             if method == "session/tools" and (not sid or sid not in self.chats):
                 key_id = sid or "__global__"
                 if req.get("save"):

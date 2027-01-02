@@ -185,7 +185,7 @@
       }
       const dockBlocks=[]
       const seen=new Set()
-      const collect=(parent,maxH=area.height*0.45)=>{
+      const collect=(parent,maxH=area.height*0.72)=>{
         if(!parent||!parent.children)return
         for(const el of parent.children){
           if(seen.has(el)||el===card||el===node||el.contains(anchor)||el.contains(card)||card.contains(el))continue
@@ -204,21 +204,31 @@
           cur=cur.parentElement
         }
         collect(seat)
-        if(seat.parentElement&&seat.parentElement!==content)collect(seat.parentElement,96)
+        if(seat.parentElement)collect(seat.parentElement)
       }
-      // Also guard against GenUI / artifact / session cards directly in the chat viewport.
+      if(content&&content!==seat&&content!==seat?.parentElement)collect(content)
+      // Also detect any docked card / GenUI panel / artifact sitting directly above
+      // the composer inside the chat column regardless of attribute/class names.
       const cardObstacles=[]
-      for(const el of viewport.querySelectorAll('[data-session-panel],[data-genui],[data-artifact]')){
-        if(el===card||el===node||el.contains(card)||isHidden(el))continue
+      const scanRoot=content||viewport
+      for(const el of scanRoot.querySelectorAll('[data-session-panel],[data-genui],[data-artifact],section,aside,div')){
+        if(el===card||el===node||el===seat||el===viewport||el===content||el.contains(card)||card.contains(el)||el.contains(anchor)||isHidden(el))continue
         const r=el.getBoundingClientRect()
-        if(r.width>0&&r.height>0&&r.right>chatBounds.left&&r.left<chatBounds.right&&r.bottom>chatBounds.top&&r.top<chatBounds.bottom){
+        if(r.width<=0||r.height<=0||r.height>area.height*0.78)continue
+        if(r.right<=chatBounds.left||r.left>=chatBounds.right||r.bottom<=chatBounds.top||r.top>=chatBounds.bottom)continue
+        const isTagged=el.matches?.('[data-session-panel],[data-genui],[data-artifact]')
+        // Catch GenUI/plugin cards docked immediately above composer (collapsed bar or expanded panel).
+        const isAboveComposerCard=r.width>=Math.max(160,box.width*0.45)&&r.height>=28
+          &&r.bottom>=box.top-28&&r.bottom<=box.top+12&&r.top<box.top-12
+        if(isTagged||isAboveComposerCard){
           cardObstacles.push(r)
+          if(isAboveComposerCard)dockBlocks.push(r)
         }
       }
-      // Collect every visible interactive control in the viewport so Buddy never overlaps
-      // buttons, tabs, selects, export/close actions, or composer controls.
+      // Collect every visible interactive control in the chat column so Buddy never
+      // grazes or overlaps buttons, tabs, selects, GenUI actions, or composer controls.
       const controls=[]
-      for(const el of viewport.querySelectorAll('button,[role="button"],[role="tab"],select,.di-select-trigger')){
+      for(const el of scanRoot.querySelectorAll('button,[role="button"],[role="tab"],select,.di-select-trigger')){
         if(el===node||node.contains(el)||isHidden(el))continue
         const r=el.getBoundingClientRect()
         if(r.width<=0||r.height<=0||r.width>360||r.height>120)continue
@@ -229,15 +239,15 @@
       const topAnchor=Math.min(box.top,...aboveDockBlocks.map(r=>r.top))
       const left=box.left-w-8,right=box.right+8
       const middle=clamp(box.top+Math.max(0,Math.min(116,box.height)-h)/2,minY,maxY)
-      const top=topAnchor-h-4
-      const overlaps=(x,y,r)=>!!r&&r.width>0&&r.height>0&&x<r.right+2&&x+w>r.left-2&&y<r.bottom+2&&y+h>r.top-2
+      const top=topAnchor-h-8
+      const overlaps=(x,y,r,pad=8)=>!!r&&r.width>0&&r.height>0&&x<r.right+pad&&x+w>r.left-pad&&y<r.bottom+pad&&y+h>r.top-pad
       const insideBounds=(x,y)=>x>=minX&&x<=maxX&&y>=minY&&y<=maxY
       const isFree=(x,y)=>insideBounds(x,y)
-        &&!overlaps(x,y,box)
-        &&!overlaps(x,y,block)
-        &&!dockBlocks.some(r=>overlaps(x,y,r))
-        &&!cardObstacles.some(r=>overlaps(x,y,r))
-        &&!controls.some(r=>overlaps(x,y,r))
+        &&!overlaps(x,y,box,6)
+        &&!overlaps(x,y,block,8)
+        &&!dockBlocks.some(r=>overlaps(x,y,r,8))
+        &&!cardObstacles.some(r=>overlaps(x,y,r,8))
+        &&!controls.some(r=>overlaps(x,y,r,8))
       const candidates=[
         [left,middle],
         [right,middle],
