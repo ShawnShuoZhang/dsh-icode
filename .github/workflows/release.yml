@@ -12,7 +12,7 @@ on:
         default: ''
         type: string
       draft:
-        description: Save the GitHub Release as a draft instead of publishing immediately (skips npm publish)
+        description: Save the GitHub Release as a draft instead of publishing immediately (skips market index and npm publish)
         required: false
         default: false
         type: boolean
@@ -25,10 +25,15 @@ on:
           - auto
           - 'true'
           - 'false'
-      publish_npm:
-        description: Publish the verified tarball to npmjs.org for DSH native update detection (auto-skipped when draft=true)
+      publish_market:
+        description: Update the DSH format-1 Plugin Market index.json on the market branch for native DSH Discover updates
         required: false
         default: true
+        type: boolean
+      publish_npm:
+        description: Optionally also publish the verified tarball to npmjs.org (requires NPM_TOKEN secret or npm Trusted Publishing)
+        required: false
+        default: false
         type: boolean
       native:
         description: Run Windows native acceptance before creating the Release (manual dispatch only)
@@ -61,6 +66,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
       draft: ${{ steps.meta.outputs.draft }}
+      publish_market: ${{ steps.meta.outputs.publish_market }}
       publish_npm: ${{ steps.meta.outputs.publish_npm }}
       npm_tag: ${{ steps.meta.outputs.npm_tag }}
       zip_name: ${{ steps.meta.outputs.zip_name }}
@@ -84,6 +90,7 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_DRAFT: ${{ inputs.draft }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_PUBLISH_MARKET: ${{ inputs.publish_market }}
           INPUT_PUBLISH_NPM: ${{ inputs.publish_npm }}
         run: |
           args=(resolve --event "$GITHUB_EVENT_NAME" --ref-name "$GITHUB_REF_NAME" --output "$GITHUB_OUTPUT")
@@ -91,7 +98,7 @@ jobs:
             if [ -n "$INPUT_TAG" ]; then
               args+=(--tag "$INPUT_TAG")
             fi
-            args+=(--draft "${INPUT_DRAFT:-false}" --prerelease "${INPUT_PRERELEASE:-auto}" --publish-npm "${INPUT_PUBLISH_NPM:-true}")
+            args+=(--draft "${INPUT_DRAFT:-false}" --prerelease "${INPUT_PRERELEASE:-auto}" --publish-market "${INPUT_PUBLISH_MARKET:-true}" --publish-npm "${INPUT_PUBLISH_NPM:-false}")
           fi
           node scripts/ci/release.mjs "${args[@]}"
 
@@ -229,7 +236,7 @@ jobs:
         run: node scripts/ci/verify.mjs --suite full --require-supported-node
 
   publish:
-    name: Publish to npm & GitHub Release
+    name: Publish GitHub Release & DSH Market Index
     needs: [prepare, offline, native-windows]
     if: >-
       always() &&
@@ -246,7 +253,7 @@ jobs:
       contents: write
       id-token: write
     steps:
-      - name: Checkout full history for changelog generation
+      - name: Checkout full history for changelog and market index generation
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -310,7 +317,25 @@ jobs:
           fi
           echo "tag_mode=${tag_mode}" >> "$GITHUB_OUTPUT"
 
-      - name: Publish verified tarball to npm
+      - name: Build and validate DSH format-1 Plugin Market index.json
+        id: market_build
+        if: needs.prepare.outputs.publish_market == 'true'
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          MARKET_INDEX_URL: https://raw.githubusercontent.com/${{ github.repository }}/market/index.json
+          MARKET_GIT_URL: git+${{ github.server_url }}/${{ github.repository }}.git?ref=market
+        run: |
+          node scripts/ci/release.mjs market-index \
+            --repo-url "$REPO_URL" \
+            --index-url "$MARKET_INDEX_URL" \
+            --current-tag "$RELEASE_TAG" \
+            --current-sha "$GITHUB_SHA" \
+            --out "$RUNNER_TEMP/index.json"
+          echo "index_url=${MARKET_INDEX_URL}" >> "$GITHUB_OUTPUT"
+          echo "git_url=${MARKET_GIT_URL}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish verified tarball to npm (optional)
         id: npm
         if: needs.prepare.outputs.publish_npm == 'true'
         env:
@@ -361,7 +386,6 @@ jobs:
             npm publish "$tgz_path" --registry https://registry.npmjs.org/ --access public --tag "$NPM_TAG" --provenance
           fi
 
-          # Trigger best-effort npmmirror sync so DSH fallback registry sees the new version quickly.
           curl -fsSL --max-time 15 -X PUT "https://registry-direct.npmmirror.com/dsh-icode/sync" >/dev/null 2>&1 || true
           echo "status=published" >> "$GITHUB_OUTPUT"
 
@@ -370,6 +394,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           NATIVE_RESULT: ${{ needs.native-windows.result }}
+          PUBLISH_MARKET: ${{ needs.prepare.outputs.publish_market }}
+          MARKET_INDEX_URL: ${{ steps.market_build.outputs.index_url }}
+          MARKET_GIT_URL: ${{ steps.market_build.outputs.git_url }}
           NPM_STATUS: ${{ steps.npm.outputs.status || 'skipped' }}
           NPM_TAG: ${{ needs.prepare.outputs.npm_tag }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -405,26 +432,38 @@ jobs:
           if [ "$NATIVE_RESULT" = "success" ]; then
             native_status="passed"
           fi
+          market_status="skipped"
+          if [ "$PUBLISH_MARKET" = "true" ]; then
+            market_status="published"
+          fi
 
-          node scripts/ci/release.mjs notes \
-            --tag "$RELEASE_TAG" \
-            --sha "$GITHUB_SHA" \
-            --native-status "$native_status" \
-            --npm-status "$NPM_STATUS" \
-            --npm-tag "$NPM_TAG" \
-            --run-url "$RUN_URL" \
-            --changes-file "$changes_file" \
+          notes_args=(
+            notes
+            --tag "$RELEASE_TAG"
+            --sha "$GITHUB_SHA"
+            --native-status "$native_status"
+            --market-status "$market_status"
+            --npm-status "$NPM_STATUS"
+            --npm-tag "$NPM_TAG"
+            --run-url "$RUN_URL"
+            --changes-file "$changes_file"
             --out "$RUNNER_TEMP/release-notes.md"
+          )
+          if [ -n "$MARKET_INDEX_URL" ]; then
+            notes_args+=(--market-index-url "$MARKET_INDEX_URL")
+          fi
+          if [ -n "$MARKET_GIT_URL" ]; then
+            notes_args+=(--market-git-url "$MARKET_GIT_URL")
+          fi
+          node scripts/ci/release.mjs "${notes_args[@]}"
 
       - name: Create GitHub Release and upload assets
+        id: gh_release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-          PACKAGE_VERSION: ${{ needs.prepare.outputs.version }}
           RELEASE_DRAFT: ${{ needs.prepare.outputs.draft }}
           RELEASE_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
-          NPM_STATUS: ${{ steps.npm.outputs.status || 'skipped' }}
-          NPM_TAG: ${{ needs.prepare.outputs.npm_tag }}
           TAG_MODE: ${{ steps.preflight.outputs.tag_mode }}
           ZIP_NAME: ${{ needs.prepare.outputs.zip_name }}
           TGZ_NAME: ${{ needs.prepare.outputs.tgz_name }}
@@ -452,11 +491,78 @@ jobs:
 
           release_url=$(gh release create "${release_args[@]}")
           echo "Created release: ${release_url}"
+          echo "url=${release_url}" >> "$GITHUB_OUTPUT"
 
+      - name: Publish DSH Plugin Market index.json to market branch
+        id: market_push
+        if: needs.prepare.outputs.publish_market == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          MARKET_INDEX_URL: ${{ steps.market_build.outputs.index_url }}
+          MARKET_GIT_URL: ${{ steps.market_build.outputs.git_url }}
+        run: |
+          work_dir=$(mktemp -d)
+          cleanup() { rm -rf "$work_dir"; }
+          trap cleanup EXIT
+
+          git_auth_header=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -C "$work_dir" init -q
+          git -C "$work_dir" config user.name "github-actions[bot]"
+          git -C "$work_dir" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git -C "$work_dir" -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${git_auth_header}" fetch --depth=1 "$REPO_URL" refs/heads/market:refs/remotes/origin/market 2>/dev/null; then
+            git -C "$work_dir" checkout -q -B market refs/remotes/origin/market
+          else
+            git -C "$work_dir" checkout -q --orphan market
+          fi
+
+          cp "$RUNNER_TEMP/index.json" "$work_dir/index.json"
+          cat > "$work_dir/README.md" <<EOF
+          # dsh-icode DSH Plugin Market Index
+
+          Add either URL below in DeepSeek Harness (**Plugins -> Custom Plugin Index -> Discover -> Index sources**):
+
+          - HTTPS: \`${MARKET_INDEX_URL}\`
+          - Git: \`${MARKET_GIT_URL}\`
+
+          Auto-updated by \`.github/workflows/release.yml\` on each published release (latest: \`${RELEASE_TAG}\`).
+          EOF
+
+          git -C "$work_dir" add index.json README.md
+          if git -C "$work_dir" diff --cached --quiet; then
+            echo "market branch already up to date."
+          else
+            git -C "$work_dir" commit -q -m "chore(market): publish dsh-icode ${RELEASE_TAG} index"
+            git -C "$work_dir" -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${git_auth_header}" push "$REPO_URL" HEAD:refs/heads/market
+          fi
+          echo "status=published" >> "$GITHUB_OUTPUT"
+
+      - name: Write workflow summary
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_URL: ${{ steps.gh_release.outputs.url }}
+          PACKAGE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_DRAFT: ${{ needs.prepare.outputs.draft }}
+          RELEASE_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          MARKET_STATUS: ${{ steps.market_push.outputs.status || 'skipped' }}
+          MARKET_INDEX_URL: ${{ steps.market_build.outputs.index_url }}
+          MARKET_GIT_URL: ${{ steps.market_build.outputs.git_url }}
+          NPM_STATUS: ${{ steps.npm.outputs.status || 'skipped' }}
+          NPM_TAG: ${{ needs.prepare.outputs.npm_tag }}
+          SHA256_NAME: ${{ needs.prepare.outputs.sha256_name }}
+        run: |
           {
             echo "## Release ${RELEASE_TAG}"
             echo ""
-            echo "- **GitHub Release**: ${release_url}"
+            echo "- **GitHub Release**: ${RELEASE_URL}"
+            if [ "$MARKET_STATUS" = "published" ]; then
+              echo "- **DSH Plugin Index (HTTPS)**: \`${MARKET_INDEX_URL}\`"
+              echo "- **DSH Plugin Index (Git)**: \`${MARKET_GIT_URL}\`"
+            else
+              echo "- **DSH Plugin Index**: skipped"
+            fi
             if [ "$NPM_STATUS" = "published" ]; then
               echo "- **npm**: https://www.npmjs.com/package/dsh-icode/v/${PACKAGE_VERSION} (\`--tag ${NPM_TAG}\`)"
             else

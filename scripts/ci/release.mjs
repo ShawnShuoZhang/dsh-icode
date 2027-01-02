@@ -1,18 +1,29 @@
 #!/usr/bin/env node
-// Release validation, artifact verification and release-notes generator used by
-// .github/workflows/release.yml (and safe to invoke locally for dry runs).
-// Uses only Node built-ins plus scripts/ci/verify.mjs; no network calls.
+// Release validation, artifact verification, DSH plugin market index generation,
+// and release-notes generator used by .github/workflows/release.yml (and safe
+// to invoke locally for dry runs). Uses only Node built-ins plus verify.mjs.
+import {spawnSync} from 'node:child_process'
 import {appendFileSync, existsSync, readFileSync, realpathSync, statSync, writeFileSync} from 'node:fs'
 import {join, resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {ROOT, UsageError, checkManifest, verifyPackageArtifacts} from './verify.mjs'
 
 const TAG_RE = /^v(\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?)$/
+const EXACT_SEMVER_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/
+const COMMIT_RE = /^[0-9a-f]{40}$/
+const LANGUAGE_ID_RE = /^[a-z]{2,8}(?:-[a-z0-9]{1,8})*$/
+const PACKAGE_NAME_RE = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/
+const DATA_ICON_RE = /^data:(?:image\/svg\+xml|image\/png|image\/jpeg|image\/webp);base64,([A-Za-z0-9+/]*={0,2})$/
+const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
+const MAX_INLINE_ICON_BYTES = 32 * 1024
+const MAX_PUBLISH_TIMESTAMP = 1e11
+
 const USAGE = `dsh-icode release helper
 
 Usage:
   node scripts/ci/release.mjs resolve [options]
   node scripts/ci/release.mjs verify-artifacts [--tag <vX.Y.Z>]
+  node scripts/ci/release.mjs market-index [options]
   node scripts/ci/release.mjs notes [options]
 
 Subcommands:
@@ -20,6 +31,8 @@ Subcommands:
                     release metadata (optionally writing to --output).
   verify-artifacts  Validate manifest and dist/dsh-icode-<version>.{zip,tgz,sha256}
                     integrity and SHA-256 bindings.
+  market-index      Build and validate DSH format-1 plugin market index.json
+                    from repository v* release tags plus the current release.
   notes             Verify dist/ artifacts and generate Markdown release notes.
 
 Options (resolve):
@@ -28,13 +41,25 @@ Options (resolve):
   --tag <vX.Y.Z>                          Explicit tag override (workflow_dispatch/local)
   --draft <true|false>                    Create draft release (default: false)
   --prerelease <auto|true|false>          Prerelease mode (default: auto)
-  --publish-npm <true|false>              Publish verified tarball to npm (default: true; forced false on draft)
+  --publish-market <true|false>           Update DSH market index.json branch (default: true; forced false on draft)
+  --publish-npm <true|false>              Publish verified tarball to npm (default: false; forced false on draft)
   --output <path>                         Append key=value lines (e.g. $GITHUB_OUTPUT)
+
+Options (market-index):
+  --repo-url <https://github.com/o/r>     Canonical HTTPS repository URL (without trailing .git)
+  --index-url <url>                       Published index.json URL used for validation
+  --current-tag <vX.Y.Z>                  Include/update current release tag even before tag push
+  --current-sha <40-hex-sha>              Commit SHA for --current-tag (default: GITHUB_SHA)
+  --current-timestamp <unix-seconds>      Publish timestamp for --current-tag
+  --out <path>                            Write index.json to file instead of stdout
 
 Options (notes):
   --tag <vX.Y.Z>                          Release tag (defaults to v<package.json version>)
   --sha <commit>                          Verified commit SHA
   --native-status <passed|skipped>        Whether Windows native acceptance passed in this run
+  --market-status <published|skipped>     Whether DSH plugin market index.json is updated in this run
+  --market-index-url <url>                HTTPS URL of index.json (e.g. raw.githubusercontent.com/.../market/index.json)
+  --market-git-url <url>                  Git URL of index.json (e.g. git+https://github.com/.../repo.git?ref=market)
   --npm-status <published|skipped>        Whether the package tarball was published to npm
   --npm-tag <latest|next|...>             npm dist-tag used when published (default: latest)
   --run-url <url>                         Workflow run URL
@@ -61,6 +86,39 @@ export function parseBool(value, name) {
   throw new UsageError(`--${name} must be true or false (got "${value}")`)
 }
 
+/** SemVer 2.0.0 precedence comparator (<0 if a<b, 0 if equal, >0 if a>b). */
+export function compareSemver(a, b) {
+  const split = v => {
+    const clean = String(v).split('+', 1)[0]
+    const dash = clean.indexOf('-')
+    const core = (dash >= 0 ? clean.slice(0, dash) : clean).split('.').map(Number)
+    const pre = dash >= 0 ? clean.slice(dash + 1).split('.') : []
+    return {core, pre}
+  }
+  const left = split(a)
+  const right = split(b)
+  for (let i = 0; i < 3; i++) {
+    if (left.core[i] !== right.core[i]) return left.core[i] < right.core[i] ? -1 : 1
+  }
+  if (!left.pre.length && !right.pre.length) return 0
+  if (!left.pre.length) return 1
+  if (!right.pre.length) return -1
+  const len = Math.max(left.pre.length, right.pre.length)
+  for (let i = 0; i < len; i++) {
+    if (i >= left.pre.length) return -1
+    if (i >= right.pre.length) return 1
+    const x = left.pre[i]
+    const y = right.pre[i]
+    if (x === y) continue
+    const xNum = /^\d+$/.test(x)
+    const yNum = /^\d+$/.test(y)
+    if (xNum && yNum) return Number(x) < Number(y) ? -1 : 1
+    if (xNum !== yNum) return xNum ? -1 : 1
+    return x < y ? -1 : 1
+  }
+  return 0
+}
+
 export function resolveReleaseConfig({
   root = ROOT,
   event = 'local',
@@ -68,7 +126,8 @@ export function resolveReleaseConfig({
   inputTag = '',
   inputDraft = false,
   inputPrerelease = 'auto',
-  inputPublishNpm = true,
+  inputPublishMarket = true,
+  inputPublishNpm = false,
 } = {}) {
   const {pkg} = checkManifest(root)
   const trigger = String(event || 'local').trim()
@@ -101,7 +160,9 @@ export function resolveReleaseConfig({
   else throw new UsageError(`--prerelease must be auto, true, or false (got "${inputPrerelease}")`)
 
   const draft = trigger === 'push' ? false : parseBool(inputDraft, 'draft')
-  const requestedNpm = trigger === 'push' ? true : parseBool(inputPublishNpm, 'publish-npm')
+  const requestedMarket = trigger === 'push' ? true : parseBool(inputPublishMarket, 'publish-market')
+  const requestedNpm = trigger === 'push' ? false : parseBool(inputPublishNpm, 'publish-npm')
+  const publishMarket = draft ? false : requestedMarket
   const publishNpm = draft ? false : requestedNpm
   if (publishNpm && pkg.private === true) {
     throw new Error('Cannot publish to npm while package.json has "private": true')
@@ -113,6 +174,7 @@ export function resolveReleaseConfig({
     version: pkg.version,
     prerelease,
     draft,
+    publish_market: publishMarket,
     publish_npm: publishNpm,
     npm_tag: npmTag,
     zip_name: `${base}.zip`,
@@ -180,11 +242,235 @@ export function verifyReleaseArtifacts({root = ROOT, tag = ''} = {}) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// DSH official format-1 Plugin Market Index generator & validator.
+// Rules mirror @deepseek-ai/dsh-plugin-market-index (format: 1) so DSH's
+// built-in plugin-market / Discover tab accepts the generated index.json and
+// performs native Git-commit update detection + one-click upgrades.
+// ---------------------------------------------------------------------------
+function assertLocalizedText(value, path) {
+  if (typeof value === 'string') {
+    if (!value.trim()) throw new Error(`${path} must be a non-empty string`)
+    return
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(`${path} must be a string or localized object`)
+  }
+  for (const [lang, text] of Object.entries(value)) {
+    if (!LANGUAGE_ID_RE.test(lang)) throw new Error(`${path}.${lang} must be a lowercase language id`)
+    if (typeof text !== 'string' || !text.trim()) throw new Error(`${path}.${lang} must be non-empty`)
+  }
+  if (!Object.hasOwn(value, 'en')) throw new Error(`${path} must contain en`)
+}
+
+export function validateMarketIndex(index, indexUrl = 'https://raw.githubusercontent.com/ShawnShuoZhang/dsh-icode/market/index.json') {
+  const base = new URL(indexUrl)
+  if (!['https:', 'http:'].includes(base.protocol) && !base.protocol.startsWith('git+')) {
+    throw new Error(`Invalid index URL protocol: ${indexUrl}`)
+  }
+  if (!index || typeof index !== 'object' || Array.isArray(index)) throw new Error('$ must be an object')
+  if (index.format !== 1) throw new Error('$.format must be 1')
+  assertLocalizedText(index.title, '$.title')
+  if (index.description !== undefined) assertLocalizedText(index.description, '$.description')
+  if (!Array.isArray(index.plugins)) throw new Error('$.plugins must be an array')
+  const seenPlugins = new Set()
+  for (let i = 0; i < index.plugins.length; i++) {
+    const p = index.plugins[i]
+    const path = `$.plugins[${i}]`
+    if (!p || typeof p !== 'object' || Array.isArray(p)) throw new Error(`${path} must be an object`)
+    if (typeof p.name !== 'string' || p.name.length > 214 || !PACKAGE_NAME_RE.test(p.name)) {
+      throw new Error(`${path}.name must be a valid npm package name`)
+    }
+    if (seenPlugins.has(p.name)) throw new Error(`${path}.name duplicates ${p.name}`)
+    seenPlugins.add(p.name)
+    if (p.title !== undefined) assertLocalizedText(p.title, `${path}.title`)
+    if (p.description !== undefined) assertLocalizedText(p.description, `${path}.description`)
+    if (p.icon !== undefined) {
+      if (typeof p.icon !== 'string' || !p.icon.trim()) throw new Error(`${path}.icon must be non-empty`)
+      if (p.icon.startsWith('data:')) {
+        const match = DATA_ICON_RE.exec(p.icon)
+        if (!match || !match[1] || !BASE64_RE.test(match[1])) throw new Error(`${path}.icon must be a valid base64 data image URL`)
+        const payload = match[1]
+        const bytes = payload.length / 4 * 3 - (payload.endsWith('==') ? 2 : payload.endsWith('=') ? 1 : 0)
+        if (bytes > MAX_INLINE_ICON_BYTES) throw new Error(`${path}.icon exceeds ${MAX_INLINE_ICON_BYTES} bytes`)
+      } else {
+        const resolved = new URL(p.icon, base)
+        if (resolved.protocol !== 'https:') throw new Error(`${path}.icon must resolve to https:`)
+      }
+    }
+    if (p.homepage !== undefined) {
+      const hp = new URL(p.homepage)
+      if (!['https:', 'http:'].includes(hp.protocol)) throw new Error(`${path}.homepage must be http(s)`)
+    }
+    if (p.repository !== undefined) {
+      if (!p.repository || typeof p.repository !== 'object' || Array.isArray(p.repository)) {
+        throw new Error(`${path}.repository must be an object`)
+      }
+      const repo = new URL(p.repository.url)
+      if (!['https:', 'http:'].includes(repo.protocol) || repo.username || repo.password || repo.href.includes('?') || repo.href.includes('#')) {
+        throw new Error(`${path}.repository.url must be a clean http(s) URL`)
+      }
+    }
+    if (!Array.isArray(p.versions) || p.versions.length === 0) throw new Error(`${path}.versions must be a non-empty array`)
+    const seenVersions = new Set()
+    for (let j = 0; j < p.versions.length; j++) {
+      const v = p.versions[j]
+      const vPath = `${path}.versions[${j}]`
+      if (typeof v.version !== 'string' || !EXACT_SEMVER_RE.test(v.version)) throw new Error(`${vPath}.version must be an exact SemVer`)
+      if (seenVersions.has(v.version)) throw new Error(`${vPath}.version duplicates ${v.version}`)
+      seenVersions.add(v.version)
+      if (!Number.isInteger(v.publishTimestamp) || v.publishTimestamp < 0 || v.publishTimestamp >= MAX_PUBLISH_TIMESTAMP) {
+        throw new Error(`${vPath}.publishTimestamp must be an integer Unix seconds timestamp`)
+      }
+      if (!v.source || typeof v.source !== 'object') throw new Error(`${vPath}.source must be an object`)
+      if (v.source.type === 'git') {
+        if (typeof v.source.commit !== 'string' || !COMMIT_RE.test(v.source.commit)) {
+          throw new Error(`${vPath}.source.commit must be a lowercase 40-hex commit SHA`)
+        }
+        const git = new URL(v.source.url)
+        if (git.protocol !== 'https:' || git.href !== v.source.url || git.username || git.password ||
+            git.href.includes('?') || git.href.includes('#') || !/^(?:\/[^/]+){2,}$/.test(git.pathname) ||
+            /\.(?:tgz|tar\.gz)$/i.test(git.pathname)) {
+          throw new Error(`${vPath}.source.url must be a canonical https Git repository URL`)
+        }
+      } else if (v.source.type === 'npm') {
+        if (v.source.registry !== undefined) {
+          const reg = new URL(v.source.registry)
+          if (!['https:', 'http:'].includes(reg.protocol) || reg.href.includes('?') || reg.href.includes('#')) {
+            throw new Error(`${vPath}.source.registry must be a clean http(s) URL`)
+          }
+        }
+      } else {
+        throw new Error(`${vPath}.source.type must be "git" or "npm"`)
+      }
+      if (v.engines?.dsh !== undefined) {
+        if (typeof v.engines.dsh !== 'string' || !v.engines.dsh.trim() || v.engines.dsh.startsWith('workspace:')) {
+          throw new Error(`${vPath}.engines.dsh must be a valid SemVer range`)
+        }
+      }
+    }
+  }
+  return index
+}
+
+function normalizeRepoBaseUrl(raw) {
+  const cleaned = String(raw || '').trim().replace(/^git\+/, '').replace(/\.git$/i, '').replace(/\/+$/, '')
+  const parsed = new URL(cleaned)
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error(`Invalid canonical HTTPS repository URL: "${raw}"`)
+  }
+  return parsed.href
+}
+
+export function collectGitVersionEntries(root = ROOT) {
+  const tagList = spawnSync('git', ['tag', '--list', 'v*'], {cwd: root, encoding: 'utf8', windowsHide: true})
+  if (tagList.error || tagList.status !== 0) {
+    throw new Error(`Failed to list git tags: ${tagList.stderr || tagList.error?.message || tagList.status}`)
+  }
+  const entries = []
+  for (const tag of tagList.stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean)) {
+    let parsed
+    try { parsed = parseTag(tag) } catch { continue }
+    const rev = spawnSync('git', ['rev-list', '-n', '1', '--format=%H %ct', tag], {cwd: root, encoding: 'utf8', windowsHide: true})
+    if (rev.error || rev.status !== 0) continue
+    const match = /([0-9a-f]{40})\s+(\d+)/.exec(rev.stdout)
+    if (!match) continue
+    const [, commit, ts] = match
+    const show = spawnSync('git', ['show', `${commit}:package.json`], {cwd: root, encoding: 'utf8', windowsHide: true})
+    if (show.error || show.status !== 0) continue
+    let manifest
+    try { manifest = JSON.parse(show.stdout) } catch { continue }
+    if (manifest?.name !== 'dsh-icode' || manifest?.version !== parsed.version) continue
+    if (!manifest?.dsh?.bundle) continue
+    entries.push({
+      version: parsed.version,
+      commit,
+      publishTimestamp: Number(ts),
+      dshEngine: typeof manifest.engines?.dsh === 'string' && manifest.engines.dsh.trim() ? manifest.engines.dsh.trim() : undefined,
+    })
+  }
+  return entries
+}
+
+export function buildMarketIndex({
+  root = ROOT,
+  repoUrl,
+  entries,
+  indexUrl,
+} = {}) {
+  const {pkg} = checkManifest(root)
+  const baseRepo = normalizeRepoBaseUrl(repoUrl || pkg.repository?.url || 'https://github.com/ShawnShuoZhang/dsh-icode')
+  const gitRepoUrl = `${baseRepo}.git`
+  const resolvedIndexUrl = indexUrl || `${baseRepo.replace('https://github.com/', 'https://raw.githubusercontent.com/')}/market/index.json`
+  const enLocale = JSON.parse(readFileSync(join(root, 'locale', 'en.json'), 'utf8'))
+  const zhLocale = JSON.parse(readFileSync(join(root, 'locale', 'zh.json'), 'utf8'))
+  const iconSvg = readFileSync(join(root, 'icon.svg'))
+  const iconDataUrl = `data:image/svg+xml;base64,${iconSvg.toString('base64')}`
+
+  const byVersion = new Map()
+  for (const item of entries || []) {
+    byVersion.set(item.version, item)
+  }
+  const versions = [...byVersion.values()]
+    .sort((left, right) => compareSemver(right.version, left.version))
+    .map(item => {
+      const record = {
+        version: item.version,
+        publishTimestamp: item.publishTimestamp,
+        source: {
+          type: 'git',
+          url: gitRepoUrl,
+          commit: String(item.commit || '').trim().toLowerCase(),
+        },
+      }
+      if (item.dshEngine) record.engines = {dsh: item.dshEngine}
+      return record
+    })
+
+  const owner = new URL(baseRepo).pathname.split('/').filter(Boolean)[0] || 'ShawnShuoZhang'
+  const index = {
+    format: 1,
+    title: {
+      en: 'dsh-icode Plugin Index',
+      zh: 'dsh-icode 插件索引',
+    },
+    description: {
+      en: 'Official GitHub release index for dsh-icode (supports native DSH Discover installation and one-click Git-commit upgrades).',
+      zh: 'dsh-icode 官方 GitHub 发布索引（支持通过 DSH「发现」安装与新版本原生一键更新）。',
+    },
+    plugins: [
+      {
+        name: pkg.name,
+        title: {
+          en: enLocale.meta?.title || pkg.name,
+          zh: zhLocale.meta?.title || enLocale.meta?.title || pkg.name,
+        },
+        description: {
+          en: enLocale.meta?.description || pkg.description,
+          zh: zhLocale.meta?.description || enLocale.meta?.description || pkg.description,
+        },
+        icon: iconDataUrl,
+        author: owner,
+        homepage: pkg.homepage || `${baseRepo}#readme`,
+        repository: {url: baseRepo},
+        metadata: {
+          keywords: Array.isArray(pkg.keywords) && pkg.keywords.length ? [...pkg.keywords] : ['dsh-plugin', 'deepseek-harness', 'icode'],
+        },
+        versions,
+      },
+    ],
+  }
+  return validateMarketIndex(index, resolvedIndexUrl)
+}
+
 export function formatReleaseNotes({
   root = ROOT,
   tag = '',
   sha = '',
   nativeStatus = 'skipped',
+  marketStatus = 'skipped',
+  marketIndexUrl = '',
+  marketGitUrl = '',
   npmStatus = 'skipped',
   npmTag = 'latest',
   runUrl = '',
@@ -193,6 +479,10 @@ export function formatReleaseNotes({
   const normalizedNative = String(nativeStatus || 'skipped').trim().toLowerCase()
   if (!['passed', 'skipped'].includes(normalizedNative)) {
     throw new UsageError(`--native-status must be passed or skipped (got "${nativeStatus}")`)
+  }
+  const normalizedMarket = String(marketStatus || 'skipped').trim().toLowerCase()
+  if (!['published', 'skipped'].includes(normalizedMarket)) {
+    throw new UsageError(`--market-status must be published or skipped (got "${marketStatus}")`)
   }
   const normalizedNpm = String(npmStatus || 'skipped').trim().toLowerCase()
   if (!['published', 'skipped'].includes(normalizedNpm)) {
@@ -219,24 +509,25 @@ export function formatReleaseNotes({
     `| Node | \`${pkg.engines?.node || 'unspecified'}\` |`,
     '| iCode | iCode-TUI `0.43.0` (Python 3.14) |',
     '',
-    '### Quick Install (Windows x64)',
+    '### Quick Install & Native DSH Auto-Update (Windows x64)',
     '',
   ]
+  if (normalizedMarket === 'published' && (marketIndexUrl || marketGitUrl)) {
+    const urls = [marketIndexUrl && `\`${marketIndexUrl}\``, marketGitUrl && `\`${marketGitUrl}\``].filter(Boolean).join(' or ')
+    lines.push(
+      `- **DSH Plugin Index / Discover (recommended, native update detection)**:`,
+      '  1. In DSH Desktop/Web open **Plugins**, enable the experimental **Custom Plugin Index** bundle (once).',
+      `  2. Open the **Discover** tab -> **Index sources** and add ${urls}.`,
+      `  3. Install \`${pkg.name}\` from **Discover** (if a previous local-folder install exists, uninstall the local copy first; your iCode sessions are preserved). Future releases automatically show **Update available** in Discover with one-click upgrade.`,
+    )
+  }
   if (normalizedNpm === 'published') {
     lines.push(
-      `- **DSH Plugin Manager (recommended, native update detection)**: open **Plugins -> Add plugin** in DSH Desktop/Web and enter \`${pkg.name}\` (or run \`dsh plugin --profile desktop add ${pkg.name}\`). Future versions published to npm appear directly in the plugin page for one-click upgrade.`,
-      `- **npm package**: [\`${pkg.name}@${pkg.version}\`](${npmUrl}) (dist-tag \`${cleanNpmTag}\`)`,
-      `- **Offline ZIP**: download \`${assets.zip.name}\`, verify its SHA-256 against \`${assets.sha256.name}\`, extract to a separate folder, quit DeepSeek Harness completely, and run \`start-desktop.cmd\` (or \`start.cmd\` for Web).`,
-    )
-  } else {
-    lines.push(
-      `1. Download \`${assets.zip.name}\` (and verify its SHA-256 against \`${assets.sha256.name}\`).`,
-      '2. Extract the archive to a stable directory separate from the DeepSeek Harness installation directory.',
-      '3. **DSH Desktop**: quit DeepSeek Harness completely, then double-click `start-desktop.cmd` (use `start-desktop.cmd install` / `remove` for install-only or uninstall).',
-      '4. **DSH Web**: double-click `start.cmd` (or run `.\\start.cmd --port 0` if the default port is in use).',
+      `- **npm registry**: [\`${pkg.name}@${pkg.version}\`](${npmUrl}) (dist-tag \`${cleanNpmTag}\`) — install via **Plugins -> Add plugin** -> \`${pkg.name}\`.`,
     )
   }
   lines.push(
+    `- **Offline ZIP**: download \`${assets.zip.name}\`, verify its SHA-256 against \`${assets.sha256.name}\`, extract to a separate folder, quit DeepSeek Harness completely, and run \`start-desktop.cmd\` (or \`start.cmd\` for Web).`,
     '',
     '### Release Assets & SHA-256',
     '',
@@ -254,6 +545,12 @@ export function formatReleaseNotes({
     lines.push('- **Windows native acceptance** (`verify.mjs --suite full --require-supported-node`): **PASS** in this release workflow run.')
   } else {
     lines.push('- **Windows native acceptance**: **Not run** in this release workflow (offline checks + reproducible packaging only; trigger `Release` or `CI` manually with `native=true` to run hosted Windows native acceptance).')
+  }
+  if (normalizedMarket === 'published') {
+    const refLabel = marketIndexUrl ? `[index.json](${marketIndexUrl})` : 'the `market` branch `index.json`'
+    lines.push(`- **DSH Plugin Market Index**: **Updated** (${refLabel}, validated against DSH format-1 schema).`)
+  } else {
+    lines.push('- **DSH Plugin Market Index**: **Skipped** in this release workflow run.')
   }
   if (normalizedNpm === 'published') {
     lines.push(`- **npm registry**: **Published** [\`${pkg.name}@${pkg.version}\`](${npmUrl}) (\`--tag ${cleanNpmTag}\`, exact verified \`.tgz\`).`)
@@ -277,14 +574,18 @@ export function formatReleaseNotes({
 export function parseCliArgs(argv) {
   if (!argv.length || argv.includes('--help') || argv.includes('-h')) return {help: true}
   const [command, ...rest] = argv
-  if (!['resolve', 'verify-artifacts', 'notes'].includes(command)) {
+  if (!['resolve', 'verify-artifacts', 'market-index', 'notes'].includes(command)) {
     throw new UsageError(`unknown subcommand "${command}"`)
   }
   const flags = {}
   const allowed = {
-    resolve: new Set(['event', 'ref-name', 'tag', 'draft', 'prerelease', 'publish-npm', 'output']),
+    resolve: new Set(['event', 'ref-name', 'tag', 'draft', 'prerelease', 'publish-market', 'publish-npm', 'output']),
     'verify-artifacts': new Set(['tag']),
-    notes: new Set(['tag', 'sha', 'native-status', 'npm-status', 'npm-tag', 'run-url', 'changes-file', 'out']),
+    'market-index': new Set(['repo-url', 'index-url', 'current-tag', 'current-sha', 'current-timestamp', 'out']),
+    notes: new Set([
+      'tag', 'sha', 'native-status', 'market-status', 'market-index-url', 'market-git-url',
+      'npm-status', 'npm-tag', 'run-url', 'changes-file', 'out',
+    ]),
   }[command]
 
   for (let i = 0; i < rest.length; i++) {
@@ -330,7 +631,8 @@ export function run(argv, {root = ROOT, env = process.env} = {}) {
         inputTag: flags.tag ?? '',
         inputDraft: flags.draft ?? false,
         inputPrerelease: flags.prerelease ?? 'auto',
-        inputPublishNpm: flags['publish-npm'] ?? true,
+        inputPublishMarket: flags['publish-market'] ?? true,
+        inputPublishNpm: flags['publish-npm'] ?? false,
       })
       const output = formatGithubOutputs(config)
       if (flags.output) appendFileSync(flags.output, output, 'utf8')
@@ -346,6 +648,42 @@ export function run(argv, {root = ROOT, env = process.env} = {}) {
       )
       return 0
     }
+    if (command === 'market-index') {
+      const {pkg} = checkManifest(root)
+      const entries = collectGitVersionEntries(root)
+      const currentTag = flags['current-tag'] ?? `v${pkg.version}`
+      const parsedCurrent = parseTag(currentTag)
+      if (parsedCurrent.version !== pkg.version) {
+        throw new Error(`--current-tag ${parsedCurrent.tag} does not match package.json version ${pkg.version}`)
+      }
+      let currentSha = (flags['current-sha'] ?? env.GITHUB_SHA ?? '').trim().toLowerCase()
+      if (!currentSha) {
+        const head = spawnSync('git', ['rev-parse', 'HEAD'], {cwd: root, encoding: 'utf8', windowsHide: true})
+        if (head.error || head.status !== 0) throw new Error('Unable to resolve current commit SHA')
+        currentSha = head.stdout.trim().toLowerCase()
+      }
+      let currentTs = flags['current-timestamp'] !== undefined ? Number(flags['current-timestamp']) : NaN
+      if (!Number.isInteger(currentTs)) {
+        const tsRes = spawnSync('git', ['show', '-s', '--format=%ct', currentSha], {cwd: root, encoding: 'utf8', windowsHide: true})
+        currentTs = tsRes.status === 0 ? Number(tsRes.stdout.trim()) : Math.floor(Date.now() / 1000)
+      }
+      entries.push({
+        version: parsedCurrent.version,
+        commit: currentSha,
+        publishTimestamp: currentTs,
+        dshEngine: typeof pkg.engines?.dsh === 'string' && pkg.engines.dsh.trim() ? pkg.engines.dsh.trim() : undefined,
+      })
+      const index = buildMarketIndex({
+        root,
+        repoUrl: flags['repo-url'],
+        entries,
+        indexUrl: flags['index-url'],
+      })
+      const serialized = JSON.stringify(index, null, 2) + '\n'
+      if (flags.out) writeFileSync(flags.out, serialized, 'utf8')
+      else process.stdout.write(serialized)
+      return 0
+    }
     if (command === 'notes') {
       let changesText = ''
       if (flags['changes-file']) {
@@ -357,6 +695,9 @@ export function run(argv, {root = ROOT, env = process.env} = {}) {
         tag: flags.tag ?? '',
         sha: flags.sha ?? env.GITHUB_SHA ?? '',
         nativeStatus: flags['native-status'] ?? 'skipped',
+        marketStatus: flags['market-status'] ?? 'skipped',
+        marketIndexUrl: flags['market-index-url'] ?? '',
+        marketGitUrl: flags['market-git-url'] ?? '',
         npmStatus: flags['npm-status'] ?? 'skipped',
         npmTag: flags['npm-tag'] ?? 'latest',
         runUrl: flags['run-url'] ?? '',
