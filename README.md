@@ -34,13 +34,26 @@
 
 ### Windows Desktop
 
-- **方式一（推荐，纯 GitHub 原生自动检测新版本与一键更新）**：
+- **方式一（推荐，DSH「发现」安装 + 原生自动检测新版本与一键更新）**：
   1. 在 DSH Desktop 侧栏打开「插件」，启用一次实验性的 **自定义插件索引**（Custom Plugin Index）组合包。
   2. 打开「插件 → 发现 → 索引源」，添加以下任一官方索引地址：
      - HTTPS：`https://raw.githubusercontent.com/ShawnShuoZhang/dsh-icode/market/index.json`
      - Git：`git+https://github.com/ShawnShuoZhang/dsh-icode.git?ref=market`
-  3. 在「发现」页点击安装 `dsh-icode`（自动拉取 `dist` 精简运行包 ~370 KB，不含测试与大体积截图；如之前装过本地目录版，请先卸载本地版并清理残留软链，不会影响已有 iCode 会话历史）。之后每次发布新版本，DSH「发现」页会自动提示 **「有新版本」** 并支持一键更新与失败回滚。
-- **方式二（离线 ZIP / 本地源码）**：
+  3. 在「发现」页点击安装 `dsh-icode`（自动拉取 `dist` 精简运行包约 357 KB，不含测试与大体积截图）。之后每次发布新版本，DSH「发现」页会自动提示 **「有新版本」** 并支持一键更新与失败回滚。
+- **方式二（DSH 命令行安装，配合方式一索引同样支持原生一键更新）**：
+  先从应用菜单或托盘完全退出 Desktop，在 PowerShell 中执行：
+
+```powershell
+# 如之前装过本地目录版，先卸载并清理 DSH 0.4 可能残留的 junction 与临时目录（不影响 iCode 会话历史）
+dsh plugin --profile desktop remove dsh-icode
+cmd /c rmdir "%USERPROFILE%\.dsh\profiles\desktop\node_modules\dsh-icode" 2>$null
+Remove-Item -LiteralPath "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\dsh-icode_tmp_*" -Recurse -Force -ErrorAction SilentlyContinue
+
+# 安装 v0.3.3 精简运行包（~357 KB；后续新版本的精简 commit 见对应 GitHub Release 说明或 market/index.json）
+dsh plugin --profile desktop add git+https://github.com/ShawnShuoZhang/dsh-icode.git#91141fe0e0ea0a3b1f386129876d36f85f1e8948
+```
+
+- **方式三（离线 ZIP / 本地源码）**：
   1. 安装 [DSH Desktop](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.zh.md) 与本机 iCode；保留原安装目录，将本插件 ZIP 解压到另一个固定目录（源码检出先 npm ci）。
   2. 若 Desktop 正在运行，从应用菜单或托盘完全退出；双击 start-desktop.cmd 或执行 npm run start:desktop。
   3. 首次使用 Desktop 先完成初始化并退出一次；之后直接打开，应用记住上次后端。iCode 设置/模型在左下角「更多」→「iCode 设置」。
@@ -55,7 +68,7 @@
 
 ### Web
 
-解压 ZIP 后双击 start.cmd（附带 ws），启动器复用现有 DSH Web 配置并在本次启动加载插件；打开本次输出的地址，默认端口占用时执行 .\start.cmd --port 0。源码启动：npm ci，然后 npm start -- --port 0。可用 DSH_CLI 指定 DSH CLI、DSH_ICODE_PYTHON 指定 iCode uv Python、DSH_ICODE_WORKDIR 指定已存在工作目录；常驻安装用 npm run install:web（重启生效）/ npm run remove:web。
+常驻安装到 DSH Web 可直接使用精简包命令行：`dsh plugin --profile web add git+https://github.com/ShawnShuoZhang/dsh-icode.git#91141fe0e0ea0a3b1f386129876d36f85f1e8948`（或通过「发现」添加上方 `market/index.json` 安装与一键更新）。也可解压 ZIP 后双击 start.cmd（附带 ws），启动器复用现有 DSH Web 配置并在本次启动加载插件；打开本次输出的地址，默认端口占用时执行 .\start.cmd --port 0。源码启动：npm ci，然后 npm start -- --port 0。可用 DSH_CLI 指定 DSH CLI、DSH_ICODE_PYTHON 指定 iCode uv Python、DSH_ICODE_WORKDIR 指定已存在工作目录；本地目录常驻安装用 npm run install:web（重启生效）/ npm run remove:web。
 
 ## 工具桥（默认开放）
 
