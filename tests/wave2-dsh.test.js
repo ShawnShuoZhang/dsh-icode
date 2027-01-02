@@ -12,8 +12,17 @@ import {apply as applyHost} from '../src/index.js'
 import {Terminals} from '../src/terminal.js'
 import {workingDirectory,pythonPath} from '../src/worker.js'
 import {resolveProfileName,requireLaunchProfile,profileFile,root} from '../scripts/dsh.js'
-import {cleanupStaleProfileLink} from '../scripts/desktop.js'
+import {cleanupStaleProfileLink,cleanupStaleProfileTempDirs} from '../scripts/desktop.js'
 import {platformSupport} from '../scripts/runtime.js'
+
+function stdlibPython() {
+  try { return pythonPath() } catch {}
+  for (const candidate of [process.env.PYTHON, 'python', 'python3'].filter(Boolean)) {
+    const probe = spawnSync(candidate, ['-I', '-B', '-X', 'utf8', '--version'], {encoding:'utf8', windowsHide:true})
+    if (!probe.error && probe.status === 0) return candidate
+  }
+  throw new Error('No Python 3 interpreter found for stdlib-only unit checks')
+}
 
 test('W2/P2-01 DSH-INT-09: exported Config is a synchronous Standard Schema; valid tools normalize, invalid types/keys reject readably', () => {
   // t48: DSH 0.4 Config.listConfigs recognizes only the native Schemastery
@@ -175,7 +184,7 @@ test('W2/P2-04 DSH-OPS-06/INT-08: package.py required set is explicit, covers ne
     '  import shutil; shutil.rmtree(tmp)',
     'print("PACKAGE_REQUIRED_OK", len(req))',
   ].join('\n')
-  const result = spawnSync(pythonPath(), ['-c', script, join(root, 'scripts', 'package.py'), root], {encoding:'utf8', windowsHide:true, timeout:30000, env:{...process.env, PYTHONDONTWRITEBYTECODE:'1'}})
+  const result = spawnSync(stdlibPython(), ['-c', script, join(root, 'scripts', 'package.py'), root], {encoding:'utf8', windowsHide:true, timeout:30000, env:{...process.env, PYTHONDONTWRITEBYTECODE:'1'}})
   assert.equal(result.status, 0, result.stdout + result.stderr)
   assert.match(result.stdout, /PACKAGE_REQUIRED_OK \d+/)
 })
@@ -201,7 +210,7 @@ test('W2/P1-06 DSH-OPS-08: cross-process view write lock serializes, rejects fre
     '  assert not lock.exists(), "lock released after write"',
     'print("VIEW_LOCK_OK")',
   ].join('\n')
-  const result = spawnSync(pythonPath(), ['-c', script, join(root, 'backend')], {encoding:'utf8', windowsHide:true, timeout:30000, env:{...process.env, PYTHONDONTWRITEBYTECODE:'1'}})
+  const result = spawnSync(stdlibPython(), ['-c', script, join(root, 'backend')], {encoding:'utf8', windowsHide:true, timeout:30000, env:{...process.env, PYTHONDONTWRITEBYTECODE:'1'}})
   assert.equal(result.status, 0, result.stdout + result.stderr)
   assert.match(result.stdout, /VIEW_LOCK_OK/)
 })
@@ -243,15 +252,27 @@ test('W2/P2-07: Host safe mode disables tool bridge, reports readable degradatio
   }
 })
 
-test('t42/F-03 DSH-OPS-02: stale profile link cleanup removes only links (real junction in probe) and never deletes a real directory', () => {
+test('t42/F-03 DSH-OPS-02: stale profile link and pnpm temp dir cleanup remove only managed remnants and never touch real packages', () => {
   const base=mkdtempSync(join(tmpdir(),'t42-link-clean-'))
   try{
     const profile=join(base,'profiles','desktop','package.json')
     mkdirSync(join(base,'profiles','desktop'),{recursive:true})
     assert.deepEqual(cleanupStaleProfileLink(profile),{removed:false,reason:'absent'})
-    const realDir=join(base,'profiles','desktop','node_modules','dsh-icode')
+    assert.deepEqual(cleanupStaleProfileTempDirs(profile),[])
+    const modulesDir=join(base,'profiles','desktop','node_modules')
+    const realDir=join(modulesDir,'dsh-icode')
+    const siblingDir=join(modulesDir,'other-plugin')
+    const tmpOne=join(modulesDir,'dsh-icode_tmp_1984_3')
+    const tmpTwo=join(modulesDir,'dsh-icode_tmp_2027_9')
     mkdirSync(realDir,{recursive:true});writeFileSync(join(realDir,'package.json'),'{"name":"dsh-icode"}')
+    mkdirSync(siblingDir,{recursive:true});writeFileSync(join(siblingDir,'package.json'),'{"name":"other-plugin"}')
+    mkdirSync(tmpOne,{recursive:true});writeFileSync(join(tmpOne,'stale.txt'),'x')
+    mkdirSync(tmpTwo,{recursive:true});writeFileSync(join(tmpTwo,'stale.txt'),'y')
     assert.deepEqual(cleanupStaleProfileLink(profile),{removed:false,reason:'not-a-link'})
-    assert.ok(existsSync(join(realDir,'package.json')),'real plugin directory must never be deleted by stale-link cleanup')
+    assert.deepEqual(cleanupStaleProfileTempDirs(profile).sort(),['dsh-icode_tmp_1984_3','dsh-icode_tmp_2027_9'])
+    assert.equal(existsSync(tmpOne),false)
+    assert.equal(existsSync(tmpTwo),false)
+    assert.ok(existsSync(join(realDir,'package.json')),'real plugin directory must never be deleted by stale-link or temp cleanup')
+    assert.ok(existsSync(join(siblingDir,'package.json')),'sibling packages must never be touched by temp cleanup')
   }finally{rmSync(base,{recursive:true,force:true})}
 })

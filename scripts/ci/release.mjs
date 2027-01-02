@@ -10,7 +10,11 @@ import {
 } from 'node:fs'
 import {dirname, join, relative, resolve, sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {ROOT, UsageError, checkManifest, verifyPackageArtifacts} from './verify.mjs'
+import {gzipSync} from 'node:zlib'
+import {
+  ROOT, UsageError, checkIndexAssets, checkJsRelativeImports, checkManifest,
+  listFiles, verifyPackageArtifacts,
+} from './verify.mjs'
 
 const TAG_RE = /^v(\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?)$/
 const EXACT_SEMVER_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/
@@ -22,6 +26,7 @@ const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=
 const MAX_INLINE_ICON_BYTES = 32 * 1024
 const MAX_PUBLISH_TIMESTAMP = 1e11
 const MAX_SLIM_DIST_BYTES = 2 * 1024 * 1024
+const MAX_SLIM_GZIP_BYTES = 512 * 1024
 
 const SLIM_SINGLE_FILES = [
   'cordis.patch.yml',
@@ -41,7 +46,8 @@ const USAGE = `dsh-icode release helper
 Usage:
   node scripts/ci/release.mjs resolve [options]
   node scripts/ci/release.mjs verify-artifacts [--tag <vX.Y.Z>]
-  node scripts/ci/release.mjs prepare-slim-dist --out-dir <dir>
+  node scripts/ci/release.mjs prepare-slim-dist --out-dir <dir> [--output <path>]
+  node scripts/ci/release.mjs prev-tag [--tag <vX.Y.Z>]
   node scripts/ci/release.mjs market-index [options]
   node scripts/ci/release.mjs notes [options]
 
@@ -49,9 +55,11 @@ Subcommands:
   resolve           Validate tag/manifest/lockfile consistency and emit
                     release metadata (optionally writing to --output).
   verify-artifacts  Validate manifest and dist/dsh-icode-<version>.{zip,tgz,sha256}
-                    integrity and SHA-256 bindings.
+                    integrity, ZIP CRC, and SHA-256 bindings.
   prepare-slim-dist Populate <dir> with only the runtime files needed by DSH
-                    (excludes tests, docs/compat, screenshots/GIFs; ~370 KB tar.gz).
+                    (excludes tests, docs/compat, screenshots/GIFs; verifies
+                    ESM import closure and <=512 KiB tar.gz budget).
+  prev-tag          Resolve the highest preceding SemVer v* tag merged into HEAD.
   market-index      Build and validate DSH format-1 plugin market index.json
                     from dist branch slim commits + repository v* release tags.
   notes             Verify dist/ artifacts and generate Markdown release notes.
@@ -186,7 +194,10 @@ export function resolveReleaseConfig({
   else throw new UsageError(`--prerelease must be auto, true, or false (got "${inputPrerelease}")`)
 
   const draft = trigger === 'push' ? false : parseBool(inputDraft, 'draft')
-  const requestedMarket = trigger === 'push' ? true : parseBool(inputPublishMarket, 'publish-market')
+  // On automatic tag pushes, prereleases (e.g. v0.4.0-rc.1) do not update the
+  // stable DSH Discover market index by default so stable users are not
+  // prompted to install RCs. Manual workflow_dispatch can still opt in.
+  const requestedMarket = trigger === 'push' ? !prerelease : parseBool(inputPublishMarket, 'publish-market')
   const requestedNpm = trigger === 'push' ? false : parseBool(inputPublishNpm, 'publish-npm')
   const publishMarket = draft ? false : requestedMarket
   const publishNpm = draft ? false : requestedNpm
@@ -243,14 +254,14 @@ function formatBytes(bytes) {
   return `${bytes} B`
 }
 
-export function verifyReleaseArtifacts({root = ROOT, tag = ''} = {}) {
+export function verifyReleaseArtifacts({root = ROOT, tag = '', verifyZip = false} = {}) {
   const {pkg} = checkManifest(root)
   const targetTag = String(tag || '').trim() || `v${pkg.version}`
   const parsed = parseTag(targetTag)
   if (parsed.version !== pkg.version) {
     throw new Error(`Tag ${parsed.tag} (version ${parsed.version}) does not match package.json version ${pkg.version}`)
   }
-  const verified = verifyPackageArtifacts(root, pkg)
+  const verified = verifyPackageArtifacts(root, pkg, {verifyZip})
   const base = `dsh-icode-${pkg.version}`
   const dist = join(root, 'dist')
   const shaPath = join(dist, `${base}.sha256`)
@@ -266,6 +277,34 @@ export function verifyReleaseArtifacts({root = ROOT, tag = ''} = {}) {
       sha256: {name: `${base}.sha256`, path: shaPath, size: statSync(shaPath).size},
     },
   }
+}
+
+function estimateTarGzBytes(baseDir, relFiles) {
+  const chunks = []
+  for (const rel of relFiles) {
+    const data = readFileSync(join(baseDir, rel))
+    const header = Buffer.alloc(512)
+    const name = rel.slice(0, 100)
+    header.write(name, 0, 100, 'utf8')
+    header.write('0000644\0', 100, 8, 'ascii')
+    header.write('0000000\0', 108, 8, 'ascii')
+    header.write('0000000\0', 116, 8, 'ascii')
+    header.write(data.length.toString(8).padStart(11, '0') + '\0', 124, 12, 'ascii')
+    header.write('00000000000\0', 136, 12, 'ascii')
+    header.fill(32, 148, 156)
+    header[156] = 48
+    header.write('ustar\0', 257, 6, 'ascii')
+    header.write('00', 263, 2, 'ascii')
+    let sum = 0
+    for (const byte of header) sum += byte
+    header.write(sum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'ascii')
+    const padLen = Math.ceil(data.length / 512) * 512
+    const padded = Buffer.alloc(padLen)
+    data.copy(padded)
+    chunks.push(header, padded)
+  }
+  chunks.push(Buffer.alloc(1024))
+  return gzipSync(Buffer.concat(chunks), {level: 9}).length
 }
 
 // ---------------------------------------------------------------------------
@@ -301,8 +340,8 @@ export function prepareSlimDist({root = ROOT, outDir} = {}) {
     relFiles.add(rel)
   }
   for (const rel of walkRegularFiles(join(root, 'src'), 'src')) relFiles.add(rel)
-  for (const name of readdirSync(join(root, 'backend')).sort()) {
-    if (name.endsWith('.py')) relFiles.add(`backend/${name}`)
+  for (const rel of walkRegularFiles(join(root, 'backend'), 'backend')) {
+    if (rel.endsWith('.py')) relFiles.add(rel)
   }
   for (const name of readdirSync(join(root, 'locale')).sort()) {
     if (name.endsWith('.json')) relFiles.add(`locale/${name}`)
@@ -373,10 +412,33 @@ export function prepareSlimDist({root = ROOT, outDir} = {}) {
       throw new Error(`Slim runtime tree missing locale detail file ${meta.detail} referenced by ${localeFile}`)
     }
   }
+  // Verify every package export, relative JS import, and index.js asset resolves
+  // inside the slim output tree so dist commits can never drop a runtime file.
+  for (const [key, expTarget] of Object.entries(slimPkg.exports || {})) {
+    const clean = String(expTarget).replace(/^\.\//, '')
+    if (clean.includes('*')) {
+      const dir = join(target, dirname(clean))
+      if (!existsSync(dir) || !readdirSync(dir).some(f => f.endsWith('.json'))) {
+        throw new Error(`Slim runtime tree missing export ${key} (${expTarget})`)
+      }
+    } else if (!existsSync(join(target, clean))) {
+      throw new Error(`Slim runtime tree missing export ${key} (${expTarget})`)
+    }
+  }
+  const slimJsFiles = listFiles(target, ['.js', '.mjs', '.cjs'])
+  checkJsRelativeImports(target, slimJsFiles)
+  if (readFileSync(join(target, 'src', 'index.js'), 'utf8').includes('const styles')) {
+    checkIndexAssets(target)
+  }
   if (totalBytes > MAX_SLIM_DIST_BYTES) {
     throw new Error(`Slim runtime tree too large (${totalBytes} B > ${MAX_SLIM_DIST_BYTES} B limit)`)
   }
-  return {files: copied.sort(), fileCount: copied.length, totalBytes, version: pkg.version}
+  const sortedFiles = copied.sort()
+  const gzipBytes = estimateTarGzBytes(target, sortedFiles)
+  if (gzipBytes > MAX_SLIM_GZIP_BYTES) {
+    throw new Error(`Slim runtime tar.gz too large (${gzipBytes} B > ${MAX_SLIM_GZIP_BYTES} B limit)`)
+  }
+  return {files: sortedFiles, fileCount: sortedFiles.length, totalBytes, gzipBytes, version: pkg.version}
 }
 
 // ---------------------------------------------------------------------------
@@ -499,7 +561,34 @@ function normalizeRepoBaseUrl(raw) {
   return parsed.href
 }
 
-export function collectGitVersionEntries(root = ROOT) {
+/** Find the highest preceding SemVer v* tag merged into HEAD (correct SemVer ordering, unlike git's default v:refname). */
+export function findPreviousTag({root = ROOT, currentTag = ''} = {}) {
+  const current = currentTag ? parseTag(currentTag) : null
+  const tagList = spawnSync('git', ['tag', '--list', 'v*', '--merged', 'HEAD'], {cwd: root, encoding: 'utf8', windowsHide: true})
+  if (tagList.error || tagList.status !== 0) {
+    throw new Error(`Failed to list merged git tags: ${tagList.stderr || tagList.error?.message || tagList.status}`)
+  }
+  const candidates = []
+  for (const raw of tagList.stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean)) {
+    let parsed
+    try { parsed = parseTag(raw) } catch { continue }
+    if (current) {
+      if (parsed.tag === current.tag) continue
+      if (compareSemver(parsed.version, current.version) >= 0) continue
+    }
+    candidates.push(parsed)
+  }
+  if (!candidates.length) return ''
+  // For a stable release, prefer comparing against the previous stable release
+  // when one exists; otherwise fall back to the highest preceding tag.
+  const pool = current && !current.isPrereleaseTag && candidates.some(c => !c.isPrereleaseTag)
+    ? candidates.filter(c => !c.isPrereleaseTag)
+    : candidates
+  pool.sort((a, b) => compareSemver(b.version, a.version))
+  return pool[0].tag
+}
+
+export function collectGitVersionEntries(root = ROOT, {includePrerelease = false} = {}) {
   const tagList = spawnSync('git', ['tag', '--list', 'v*'], {cwd: root, encoding: 'utf8', windowsHide: true})
   if (tagList.error || tagList.status !== 0) {
     throw new Error(`Failed to list git tags: ${tagList.stderr || tagList.error?.message || tagList.status}`)
@@ -508,6 +597,7 @@ export function collectGitVersionEntries(root = ROOT) {
   for (const tag of tagList.stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean)) {
     let parsed
     try { parsed = parseTag(tag) } catch { continue }
+    if (!includePrerelease && parsed.isPrereleaseTag) continue
     const rev = spawnSync('git', ['rev-list', '-n', '1', '--format=%H %ct', tag], {cwd: root, encoding: 'utf8', windowsHide: true})
     if (rev.error || rev.status !== 0) continue
     const match = /([0-9a-f]{40})\s+(\d+)/.exec(rev.stdout)
@@ -530,7 +620,7 @@ export function collectGitVersionEntries(root = ROOT) {
 }
 
 /** Collect slim distribution entries from a checkout of the append-only `dist` branch (newest commit per version wins). */
-export function collectDistBranchEntries(distRepoDir) {
+export function collectDistBranchEntries(distRepoDir, {includePrerelease = false} = {}) {
   const log = spawnSync('git', ['log', '--format=%H %ct', 'HEAD'], {cwd: distRepoDir, encoding: 'utf8', windowsHide: true})
   if (log.error || log.status !== 0) {
     throw new Error(`Failed to read dist branch commits: ${log.stderr || log.error?.message || log.status}`)
@@ -546,6 +636,7 @@ export function collectDistBranchEntries(distRepoDir) {
     let manifest
     try { manifest = JSON.parse(show.stdout) } catch { continue }
     if (manifest?.name !== 'dsh-icode' || typeof manifest?.version !== 'string' || !EXACT_SEMVER_RE.test(manifest.version)) continue
+    if (!includePrerelease && manifest.version.includes('-')) continue
     if (!manifest?.dsh?.bundle || seen.has(manifest.version)) continue
     seen.add(manifest.version)
     entries.push({
@@ -629,11 +720,21 @@ export function buildMarketIndex({
   return validateMarketIndex(index, resolvedIndexUrl)
 }
 
+function readExpectedIcodeVersion(root) {
+  const compatPath = join(root, 'backend', 'compat.py')
+  if (existsSync(compatPath)) {
+    const match = /^EXPECTED_VERSION\s*=\s*"([^"]+)"/m.exec(readFileSync(compatPath, 'utf8'))
+    if (match) return match[1]
+  }
+  return '0.43.0'
+}
+
 export function formatReleaseNotes({
   root = ROOT,
   tag = '',
   sha = '',
   slimSha = '',
+  slimBytes = 0,
   nativeStatus = 'skipped',
   marketStatus = 'skipped',
   marketIndexUrl = '',
@@ -663,6 +764,11 @@ export function formatReleaseNotes({
   if (cleanSlimSha && !COMMIT_RE.test(cleanSlimSha)) {
     throw new UsageError(`--slim-sha must be a 40-hex commit SHA (got "${slimSha}")`)
   }
+  const parsedSlimBytes = Number(slimBytes || 0)
+  const slimSizeLabel = Number.isFinite(parsedSlimBytes) && parsedSlimBytes > 0
+    ? `~${Math.round(parsedSlimBytes / 1024)} KB`
+    : '~360 KB'
+  const icodeVersion = readExpectedIcodeVersion(root)
   const info = verifyReleaseArtifacts({root, tag})
   const {pkg, assets} = info
   const shortSha = sha ? String(sha).trim().slice(0, 12) : ''
@@ -679,7 +785,7 @@ export function formatReleaseNotes({
     `| Platform | Windows x64 (macOS / Linux are not supported) |`,
     `| DSH | \`engines.dsh = ${pkg.engines?.dsh || 'unspecified'}\` (Desktop / Web) |`,
     `| Node | \`${pkg.engines?.node || 'unspecified'}\` |`,
-    '| iCode | iCode-TUI `0.43.0` (Python 3.14) |',
+    `| iCode | iCode-TUI \`${icodeVersion}\` (Python 3.14) |`,
     '',
     '### Quick Install & Native DSH Auto-Update (Windows x64)',
     '',
@@ -687,15 +793,16 @@ export function formatReleaseNotes({
   if (normalizedMarket === 'published' && (marketIndexUrl || marketGitUrl)) {
     const urls = [marketIndexUrl && `\`${marketIndexUrl}\``, marketGitUrl && `\`${marketGitUrl}\``].filter(Boolean).join(' or ')
     lines.push(
-      `- **DSH Plugin Index / Discover (recommended, ~370 KB slim runtime package + native update detection)**:`,
+      `- **DSH Plugin Index / Discover (recommended, ${slimSizeLabel} slim runtime package + native update detection)**:`,
       '  1. In DSH Desktop/Web open **Plugins**, enable the experimental **Custom Plugin Index** bundle (once).',
       `  2. Open the **Discover** tab -> **Index sources** and add ${urls}.`,
       `  3. Install \`${pkg.name}\` from **Discover** (if a previous local-folder install exists, quit Desktop, uninstall it and remove any leftover \`node_modules\\dsh-icode\` junction; your iCode sessions are preserved). Future releases automatically show **Update available** in Discover with one-click upgrade.`,
     )
     if (cleanSlimSha) {
       lines.push(
-        `- **Fast CLI install (slim ~370 KB commit, links with the Discover index above)**:`,
+        `- **Fast CLI install (slim ${slimSizeLabel} commit, links with the Discover index above)**:`,
         `  \`dsh plugin --profile desktop add git+${repoBase}.git#${cleanSlimSha}\``,
+        '  *(If upgrading from a local-folder install on Windows, quit Desktop and clear any stale `%USERPROFILE%\\.dsh\\profiles\\desktop\\node_modules\\dsh-icode` junction first to avoid `ERR_PNPM_EPERM`.)*',
       )
     }
   }
@@ -754,17 +861,18 @@ export function formatReleaseNotes({
 export function parseCliArgs(argv) {
   if (!argv.length || argv.includes('--help') || argv.includes('-h')) return {help: true}
   const [command, ...rest] = argv
-  if (!['resolve', 'verify-artifacts', 'prepare-slim-dist', 'market-index', 'notes'].includes(command)) {
+  if (!['resolve', 'verify-artifacts', 'prepare-slim-dist', 'prev-tag', 'market-index', 'notes'].includes(command)) {
     throw new UsageError(`unknown subcommand "${command}"`)
   }
   const flags = {}
   const allowed = {
     resolve: new Set(['event', 'ref-name', 'tag', 'draft', 'prerelease', 'publish-market', 'publish-npm', 'output']),
     'verify-artifacts': new Set(['tag']),
-    'prepare-slim-dist': new Set(['out-dir']),
-    'market-index': new Set(['repo-url', 'index-url', 'dist-repo', 'current-tag', 'current-sha', 'current-timestamp', 'out']),
+    'prepare-slim-dist': new Set(['out-dir', 'output']),
+    'prev-tag': new Set(['tag']),
+    'market-index': new Set(['repo-url', 'index-url', 'dist-repo', 'current-tag', 'current-sha', 'current-timestamp', 'include-prerelease', 'out']),
     notes: new Set([
-      'tag', 'sha', 'slim-sha', 'native-status', 'market-status', 'market-index-url', 'market-git-url',
+      'tag', 'sha', 'slim-sha', 'slim-bytes', 'native-status', 'market-status', 'market-index-url', 'market-git-url',
       'npm-status', 'npm-tag', 'run-url', 'changes-file', 'out',
     ]),
   }[command]
@@ -821,7 +929,7 @@ export function run(argv, {root = ROOT, env = process.env} = {}) {
       return 0
     }
     if (command === 'verify-artifacts') {
-      const result = verifyReleaseArtifacts({root, tag: flags.tag ?? ''})
+      const result = verifyReleaseArtifacts({root, tag: flags.tag ?? '', verifyZip: true})
       process.stdout.write(
         `[PASS] release artifacts verified for ${result.tag}: ${result.detail}\n` +
         `  ${result.assets.zip.name} (${result.assets.zip.size} B) sha256=${result.assets.zip.sha256}\n` +
@@ -831,23 +939,39 @@ export function run(argv, {root = ROOT, env = process.env} = {}) {
     }
     if (command === 'prepare-slim-dist') {
       const result = prepareSlimDist({root, outDir: flags['out-dir']})
+      if (flags.output) {
+        appendFileSync(flags.output, formatGithubOutputs({
+          slim_file_count: result.fileCount,
+          slim_total_bytes: result.totalBytes,
+          slim_gzip_bytes: result.gzipBytes,
+          slim_gzip_kb: Math.round(result.gzipBytes / 1024),
+        }), 'utf8')
+      }
       process.stdout.write(
         `[PASS] prepared slim runtime tree for dsh-icode@${result.version}: ` +
-        `${result.fileCount} files (${formatBytes(result.totalBytes)})\n`
+        `${result.fileCount} files (${formatBytes(result.totalBytes)} unpacked, ${formatBytes(result.gzipBytes)} tar.gz)\n`
       )
+      return 0
+    }
+    if (command === 'prev-tag') {
+      const prev = findPreviousTag({root, currentTag: flags.tag ?? ''})
+      if (prev) process.stdout.write(prev + '\n')
       return 0
     }
     if (command === 'market-index') {
       const {pkg} = checkManifest(root)
-      const entries = collectGitVersionEntries(root)
-      if (flags['dist-repo']) {
-        // Slim dist-branch commits take precedence over full-repo v* tags.
-        entries.push(...collectDistBranchEntries(flags['dist-repo']))
-      }
       const currentTag = flags['current-tag'] ?? `v${pkg.version}`
       const parsedCurrent = parseTag(currentTag)
       if (parsedCurrent.version !== pkg.version) {
         throw new Error(`--current-tag ${parsedCurrent.tag} does not match package.json version ${pkg.version}`)
+      }
+      const includePrerelease = flags['include-prerelease'] !== undefined
+        ? parseBool(flags['include-prerelease'], 'include-prerelease')
+        : parsedCurrent.isPrereleaseTag
+      const entries = collectGitVersionEntries(root, {includePrerelease})
+      if (flags['dist-repo']) {
+        // Slim dist-branch commits take precedence over full-repo v* tags.
+        entries.push(...collectDistBranchEntries(flags['dist-repo'], {includePrerelease}))
       }
       let currentSha = (flags['current-sha'] ?? env.GITHUB_SHA ?? '').trim().toLowerCase()
       if (!currentSha) {
@@ -889,6 +1013,7 @@ export function run(argv, {root = ROOT, env = process.env} = {}) {
         tag: flags.tag ?? '',
         sha: flags.sha ?? env.GITHUB_SHA ?? '',
         slimSha: flags['slim-sha'] ?? '',
+        slimBytes: flags['slim-bytes'] ?? 0,
         nativeStatus: flags['native-status'] ?? 'skipped',
         marketStatus: flags['market-status'] ?? 'skipped',
         marketIndexUrl: flags['market-index-url'] ?? '',
@@ -913,7 +1038,8 @@ export function run(argv, {root = ROOT, env = process.env} = {}) {
   return 0
 }
 
-const invokedPath = process.argv[1] ? realpathSync.native(resolve(process.argv[1])) : ''
+let invokedPath = ''
+try { invokedPath = process.argv[1] ? realpathSync.native(resolve(process.argv[1])) : '' } catch {}
 let thisPath = ''
 try { thisPath = realpathSync.native(fileURLToPath(import.meta.url)) } catch {}
 if (invokedPath && thisPath && invokedPath === thisPath) {

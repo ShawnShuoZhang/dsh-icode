@@ -9,9 +9,10 @@ import test from 'node:test'
 import {gzipSync} from 'node:zlib'
 import {ROOT, UsageError} from '../../scripts/ci/verify.mjs'
 import {
-  buildMarketIndex, collectDistBranchEntries, compareSemver, formatGithubOutputs,
-  formatReleaseNotes, parseBool, parseCliArgs, parseSha256Manifest, parseTag,
-  prepareSlimDist, resolveReleaseConfig, validateMarketIndex, verifyReleaseArtifacts,
+  buildMarketIndex, collectDistBranchEntries, compareSemver, findPreviousTag,
+  formatGithubOutputs, formatReleaseNotes, parseBool, parseCliArgs,
+  parseSha256Manifest, parseTag, prepareSlimDist, resolveReleaseConfig,
+  validateMarketIndex, verifyReleaseArtifacts,
 } from '../../scripts/ci/release.mjs'
 
 const temp = (t, label = 'dsh-icode-release-') => {
@@ -148,7 +149,13 @@ test('resolveReleaseConfig enforces tag-manifest match, market default and npm o
   const pre = makeFixtureRepo(t, '0.3.3-rc.1')
   const prePush = resolveReleaseConfig({root: pre.dir, event: 'push', refName: 'v0.3.3-rc.1'})
   assert.equal(prePush.prerelease, true)
+  assert.equal(prePush.publish_market, false, 'prerelease tag push must not publish to stable DSH market by default')
   assert.equal(prePush.npm_tag, 'next')
+  const preDispatchOptIn = resolveReleaseConfig({
+    root: pre.dir, event: 'workflow_dispatch', inputPublishMarket: 'true',
+  })
+  assert.equal(preDispatchOptIn.prerelease, true)
+  assert.equal(preDispatchOptIn.publish_market, true)
 
   const priv = makeFixtureRepo(t, '0.3.3', {privatePkg: true})
   assert.equal(resolveReleaseConfig({root: priv.dir, event: 'push', refName: 'v0.3.3'}).publish_market, true)
@@ -158,11 +165,13 @@ test('resolveReleaseConfig enforces tag-manifest match, market default and npm o
   )
 })
 
-test('prepareSlimDist exports only runtime files without tests, compat docs or screenshots', t => {
+test('prepareSlimDist exports only runtime files, enforces import closure and tar.gz budget', t => {
   const out = temp(t, 'dsh-icode-slim-')
+  const rootPkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
   const result = prepareSlimDist({root: ROOT, outDir: out})
   assert.ok(result.fileCount >= 60 && result.fileCount <= 120, `unexpected slim file count: ${result.fileCount}`)
   assert.ok(result.totalBytes < 2 * 1024 * 1024, `slim tree too large: ${result.totalBytes}`)
+  assert.ok(result.gzipBytes > 50 * 1024 && result.gzipBytes <= 512 * 1024, `unexpected slim gzip bytes: ${result.gzipBytes}`)
   assert.ok(existsSync(join(out, 'src/index.js')))
   assert.ok(existsSync(join(out, 'src/terminal.js')))
   assert.ok(existsSync(join(out, 'scripts/dsh.js')))
@@ -178,12 +187,18 @@ test('prepareSlimDist exports only runtime files without tests, compat docs or s
   const slimPkg = JSON.parse(readFileSync(join(out, 'package.json'), 'utf8'))
   assert.equal(slimPkg.name, 'dsh-icode')
   assert.equal(slimPkg.bundleDependencies, undefined)
-  assert.equal(slimPkg.dependencies?.ws, '8.23.4')
+  assert.equal(slimPkg.dependencies?.ws, rootPkg.dependencies.ws)
   assert.ok(!slimPkg.files.includes('tests'))
   assert.ok(!slimPkg.files.includes('docs'))
+
+  // If a runtime file imports an uncopied script outside the allowlist, prepareSlimDist must fail.
+  const broken = makeFixtureRepo(t, '0.3.3')
+  writeFileSync(join(broken.dir, 'src/terminal.js'), 'import "../scripts/uncopied-helper.js"\n')
+  writeFileSync(join(broken.dir, 'scripts/uncopied-helper.js'), 'export const x = 1\n')
+  assert.throws(() => prepareSlimDist({root: broken.dir, outDir: temp(t, 'dsh-icode-slim-bad-')}), /unresolved relative import/)
 })
 
-test('collectDistBranchEntries reads slim branch history and overrides full-repo SHAs', t => {
+test('collectDistBranchEntries filters prereleases by default and findPreviousTag uses SemVer ordering', t => {
   const repo = temp(t, 'dsh-icode-dist-git-')
   const git = args => {
     const res = spawnSync('git', args, {cwd: repo, encoding: 'utf8', windowsHide: true})
@@ -200,19 +215,35 @@ test('collectDistBranchEntries reads slim branch history and overrides full-repo
   writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n')
   git(['add', '-A'])
   git(['commit', '-q', '-m', 'slim 0.3.2'])
+  git(['tag', 'v0.3.2'])
   const sha032 = git(['rev-parse', 'HEAD'])
+
+  pkg.version = '0.3.3-rc.1'
+  writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n')
+  git(['add', '-A'])
+  git(['commit', '-q', '-m', 'slim 0.3.3-rc.1'])
+  git(['tag', 'v0.3.3-rc.1'])
+  const sha033rc = git(['rev-parse', 'HEAD'])
 
   pkg.version = '0.3.3'
   writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n')
   git(['add', '-A'])
   git(['commit', '-q', '-m', 'slim 0.3.3'])
+  git(['tag', 'v0.3.3'])
   const sha033 = git(['rev-parse', 'HEAD'])
 
-  const entries = collectDistBranchEntries(repo)
-  assert.deepEqual(entries.map(e => [e.version, e.commit]), [
+  assert.deepEqual(collectDistBranchEntries(repo).map(e => [e.version, e.commit]), [
     ['0.3.3', sha033],
     ['0.3.2', sha032],
   ])
+  assert.deepEqual(collectDistBranchEntries(repo, {includePrerelease: true}).map(e => [e.version, e.commit]), [
+    ['0.3.3', sha033],
+    ['0.3.3-rc.1', sha033rc],
+    ['0.3.2', sha032],
+  ])
+  assert.equal(findPreviousTag({root: repo, currentTag: 'v0.3.3'}), 'v0.3.2', 'stable release compares to previous stable tag')
+  assert.equal(findPreviousTag({root: repo, currentTag: 'v0.3.3-rc.1'}), 'v0.3.2')
+  assert.equal(findPreviousTag({root: repo, currentTag: 'v0.3.2'}), '')
 })
 
 test('buildMarketIndex and validateMarketIndex produce a valid DSH format-1 index', t => {
@@ -336,21 +367,29 @@ test('CLI resolves current repository version and generates validated market ind
   assert.equal(parsedIndex.plugins[0].versions[0].version, pkg.version)
 })
 
-test('release.yml workflow adheres to triggers, least privilege, slim dist/market safety and injection hygiene', () => {
+test('release.yml workflow adheres to triggers, least privilege, serialized publish, askpass auth and ls-remote safety', () => {
   const yml = readFileSync(join(ROOT, '.github', 'workflows', 'release.yml'), 'utf8')
   assert.match(yml, /^\s+tags:\s*\n\s+-\s+'v\*'/m)
   assert.match(yml, /^\s+workflow_dispatch:/m)
   assert.match(yml, /^permissions:\s*\n\s+contents:\s*read/m)
   assert.match(yml, /id-token:\s*write/)
   assert.match(yml, /cancel-in-progress:\s*false/)
-  const checkouts = yml.match(/uses:\s*actions\/checkout@v4/g) || []
+  assert.match(yml, /publish:[\s\S]*?concurrency:\s*\n\s+group:\s*release-publish\s*\n\s+cancel-in-progress:\s*false/)
+  const checkouts = yml.match(/uses:\s*actions\/checkout@v7/g) || []
   const noPersist = yml.match(/persist-credentials:\s*false/g) || []
   assert.ok(checkouts.length >= 4, 'expected checkouts in prepare, offline, native-windows, publish')
   assert.equal(noPersist.length, checkouts.length, 'every checkout must set persist-credentials: false')
+  assert.doesNotMatch(yml, /actions\/(?:checkout|setup-node|upload-artifact|download-artifact)@v4|actions\/setup-python@v5/)
   assert.match(yml, /needs\.native-windows\.result == 'skipped' && !\(github\.event_name == 'workflow_dispatch' && inputs\.native == true\)/)
   assert.match(yml, /node scripts\/ci\/verify\.mjs --suite offline --require-supported-node/)
   assert.match(yml, /node scripts\/ci\/verify\.mjs --suite full --require-supported-node/)
-  assert.match(yml, /node scripts\/ci\/release\.mjs prepare-slim-dist --out-dir "\$dist_repo"/)
+  assert.match(yml, /node scripts\/ci\/release\.mjs prepare-slim-dist --out-dir "\$dist_repo" --output "\$GITHUB_OUTPUT"/)
+  assert.match(yml, /node scripts\/ci\/release\.mjs prev-tag --tag "\$RELEASE_TAG"/)
+  assert.match(yml, /--slim-bytes "\$SLIM_GZIP_BYTES"/)
+  assert.match(yml, /git ls-remote --exit-code --heads "\$REPO_URL" dist/)
+  assert.match(yml, /git ls-remote --exit-code --heads "\$REPO_URL" market/)
+  assert.match(yml, /export GIT_ASKPASS="\$askpass"/)
+  assert.doesNotMatch(yml, /extraheader=AUTHORIZATION:\s*basic/, 'never expose base64 token on git CLI argv')
   assert.match(yml, /HEAD:refs\/heads\/dist/)
   assert.match(yml, /node scripts\/ci\/release\.mjs market-index/)
   assert.match(yml, /HEAD:refs\/heads\/market/)

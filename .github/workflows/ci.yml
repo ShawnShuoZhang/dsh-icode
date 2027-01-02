@@ -26,7 +26,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   offline:
@@ -44,29 +44,30 @@ jobs:
           - '26.13.1'
     steps:
       - name: Checkout without persisting credentials
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Use supported Node version
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
           check-latest: false
 
       - name: Use standard Python 3 for static parsing and packaging
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
       - name: Install locked dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
 
-      - name: Offline verification (pure tests, CI self-tests, static, two package builds and artifact checks)
+      - name: Offline verification (static, hygiene, packaging, slim dist, core/compat/CI tests)
         run: node scripts/ci/verify.mjs --suite offline --require-supported-node
 
   native-windows:
     name: Native acceptance (manual, hosted windows-latest or trusted self-hosted)
+    needs: [offline]
     # This job never runs for pushes, pull requests, or a default dispatch.
     # A skipped native job is not evidence that native acceptance passed.
     # Manual native=true runs on the ephemeral GitHub-hosted windows-latest
@@ -78,12 +79,12 @@ jobs:
     timeout-minutes: 240
     steps:
       - name: Checkout without persisting credentials
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Use supported Node version
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24.22.3'
           check-latest: false
@@ -91,7 +92,7 @@ jobs:
       - name: Use Python 3.14.9 on the GitHub-hosted runner for real iCode 0.43.0
         id: hosted-python
         if: inputs.native_runner != 'self-hosted'
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.14.9'
           architecture: x64
