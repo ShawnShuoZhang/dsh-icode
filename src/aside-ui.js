@@ -76,27 +76,43 @@
             date.toLocaleDateString()+' '+clock)))
     }
     function Aside({data,sessionId,update,live,report}){
-      const list=useRef(null),text=useRef(null),threads=useRef(null)
+      const list=useRef(null),text=useRef(null)
       const saved=useRef(readDraft(sessionId))
       const atBottom=useRef(true)
+      const [threadId,setThreadId]=useState(()=>saved.current?.thread||'')
+      const [topicOpen,setTopicOpen]=useState(false)
+      const threadRef=useRef(threadId)
+      threadRef.current=threadId
       const [ready,setReady]=useState(()=>!!saved.current?.text.trim())
       const [sending,setSending]=useState(()=>!!saved.current?.pending)
       const choices=new Map([['',tr('k0011')]])
       for(const r of data.history)if(!choices.has(r.thread))choices.set(r.thread,tr('k0012')+r.question.slice(0,36))
+      const activeThread=choices.has(threadId)?threadId:''
+      const activeLabel=choices.get(activeThread)||tr('k0011')
       useLayoutEffect(()=>{
         if(atBottom.current)list.current.scrollTop=list.current.scrollHeight
       },[data])
-      const save=()=>{
+      const save=(overrideThread)=>{
         const value=text.current.value
-        if(value)writeDraft(sessionId,{text:value,thread:threads.current.value})
+        const nextThread=overrideThread!==undefined?overrideThread:threadRef.current
+        if(value)writeDraft(sessionId,{text:value,thread:nextThread})
         else writeDraft(sessionId)
         setReady(!!value.trim())
       }
+      const pickThread=id=>{
+        const next=choices.has(id)?id:''
+        threadRef.current=next
+        setThreadId(next)
+        setTopicOpen(false)
+        save(next)
+      }
       const follow=(thread,quote)=>{
-        threads.current.value=thread
+        const next=choices.has(thread)?thread:''
+        threadRef.current=next
+        setThreadId(next)
         const box=text.current
         if(quote)box.setRangeText(quote,box.selectionStart,box.selectionEnd,'end')
-        save()
+        save(next)
         box.focus()
       }
       // DSH can unmount the tab before iCode acknowledges the question.
@@ -130,12 +146,34 @@
         draft.pending=post(draft)
         void receipt(draft.pending)
       }
+      const topicItems=Array.from(choices,([id,label])=>({
+        id:id||'__new__',
+        label,
+        icon:id===activeThread?h(ui.IconCheckOutlineRegular,{size:14}):h('span',{style:{display:'inline-block',width:'14px',height:'14px'},'aria-hidden':'true'}),
+      }))
       return h('div',{className:'di-btw'},
         h('div',{className:'di-topic'},
           h('div',{className:'di-topic-select'},
-            h('select',{ref:threads,'aria-label':tr('k0013'),defaultValue:saved.current?.thread||'',onChange:save},
-              ...Array.from(choices,([id,label])=>h('option',{key:id,value:id},label))),
-            h(ui.IconChevronDownOutlineRegular,{size:14})),
+            h(ui.Menu,{
+              open:topicOpen,
+              portal:true,
+              side:'bottom',
+              autoFocus:true,
+              items:topicItems,
+              onClose:()=>setTopicOpen(false),
+              onSelect:id=>pickThread(id==='__new__'?'':id),
+              anchor:h(ui.Button,{
+                variant:'ghost',
+                size:'sm',
+                className:'di-topic-trigger',
+                'aria-label':tr('k0013'),
+                'aria-haspopup':'menu',
+                'aria-expanded':topicOpen,
+                onClick:()=>setTopicOpen(v=>!v),
+              },
+              h('span',{className:'di-topic-label'},activeLabel),
+              h(ui.IconChevronDownOutlineRegular,{size:14})),
+            })),
           h('small',null,tr('k0014'))),
         h('div',{ref:list,className:'di-asides',role:'log','aria-label':tr('k0015'),
           onScroll:ev=>{const el=ev.currentTarget;atBottom.current=el.scrollHeight-el.scrollTop-el.clientHeight<36}},

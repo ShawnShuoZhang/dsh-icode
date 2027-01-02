@@ -1138,7 +1138,7 @@ export class IcodeTurnBridge {
     const agents = this.ctx?.get?.('agents')
     const agent = safeCall(() => agents?.get?.(sessionId))
     const openTurn = agent?.session
-      ? safeCall(() => agents?.turnBoundaryOf?.(agent.session)?.openTurnStartSeq !== null) === true
+      ? safeCall(() => agents?.turnBoundaryOf?.(agent.session)?.openTurnStartSeq != null) === true
       : false
     if (this.activeTurns.has(sessionId) || agent?.state === 'running' || agent?.status === 'running' || openTurn) {
       throw new Error(tr('k1747'))
@@ -1327,7 +1327,7 @@ export class IcodeTurnBridge {
       ? safeCall(() => presets?.selectableProjectionHandle?.stateOf?.(agent.session))
       : undefined
     const openTurn = agent?.session
-      ? safeCall(() => agents?.turnBoundaryOf?.(agent.session)?.openTurnStartSeq !== null) === true
+      ? safeCall(() => agents?.turnBoundaryOf?.(agent.session)?.openTurnStartSeq != null) === true
       : false
     const hasStarted = Boolean(
       selectableState === 'started'

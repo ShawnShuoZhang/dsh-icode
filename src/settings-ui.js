@@ -43,7 +43,7 @@
     bypass:()=>tr('k0357'),off:()=>tr('k0077'),on:()=>tr('k1081'),local:()=>tr('k1082'),remote:()=>tr('k1083'),refuse:()=>tr('k1084'),warn:()=>tr('k1085'),
     guarded:()=>tr('k1086'),host:()=>tr('k1087'),offline:()=>tr('k1088')})
   const print=value=>JSON.stringify(value,null,2)
-  const ask=text=>{if(!confirm(text))throw new Error(tr('k0003'))}
+  const ask=text=>confirm(text)
   function group(title,nodes){
     return e('section',{class:'di-pref-group'},e('h4',{},title),e('div',{class:'di-pref-list'},nodes))
   }
@@ -194,12 +194,12 @@
       if(!keys.length)return notify(tr('k1118'))
       if(updates['approval.allow_git_writes']===true||['auto','bypass'].includes(updates['approval.default_mode'])||
         rows.some(({s})=>s.risk==='DANGEROUS'&&updates[s.key]===true))
-        ask(tr('k1119'))
-      ask(tr('k1120')+keys.join('\n'))
+        if(!ask(tr('k1119')))return
+      if(!ask(tr('k1120')+keys.join('\n')))return
       const save=cleanup=>call('config/saveSettings',{updates,remove,revision:data.revision,confirm:true,cleanup})
       const result=await save()
       if(result.cleanup){
-        ask(tr('k1121')+print(result.cleanup))
+        if(!ask(tr('k1121')+print(result.cleanup)))return
         const checked=await save(result.cleanup)
         if(checked.cleanup)throw new Error(tr('k1122'))
       }

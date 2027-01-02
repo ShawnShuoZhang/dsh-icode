@@ -1798,6 +1798,11 @@
     "k1791": "重启后端立即生效",
     "k1792": "重启 iCode 后端",
     "k1793": "最近沙箱拦截/审计事件",
+    "k1794": "已关闭",
+    "k1795": "部分降级",
+    "k1796": "隔离验证通过",
+    "k1797": "尚未检查；所选 Shell 后端将在首次执行命令时启动。",
+    "k1798": "未检查",
     "t0001": "请在 DSH 标签使用{p0}（iCode 标签未提供 {p1}；DSH 原标签不受影响）",
     "t0002": "{p0} (bundled 解包): {p1}",
   }
@@ -3593,14 +3598,20 @@
     "k1791": "Restart backend now",
     "k1792": "Restart iCode backend",
     "k1793": "Recent sandbox events",
+    "k1794": "Disabled",
+    "k1795": "Degraded",
+    "k1796": "Confinement works",
+    "k1797": "Not checked; the selected Shell backend starts on its first command.",
+    "k1798": "Not checked",
     "t0001": "Use the DSH tab for {p0} (the iCode tab does not provide {p1}; the original DSH tab is unaffected)",
     "t0002": "{p0} (bundled unpacked): {p1}",
   }
   let active='zh',rendered='zh',bound=null
-  let rawSession=null
+  let rawSession=null,rawLocal=null
   try{rawSession=root.sessionStorage}catch{}
+  try{rawLocal=root.localStorage}catch{}
   function normalize(value){
-    const id=String(value??'').trim().toLowerCase()
+    const id=String(value??'').trim().toLowerCase().replace(/_/g,'-')
     if(id==='zh'||id==='zh-hans'||id==='zh-cn'||id.startsWith('zh-'))return 'zh'
     // iCode's backend locale id maps to DSH's built-in zh id. Every other
     // DSH locale (en/ja/es/fr/de/ru/pt/custom) falls back to English, never zh.
@@ -3609,9 +3620,7 @@
   function nativeLocale(value){return normalize(value)==='zh'?'zh-Hans':'en'}
   function detect(){
     try{const hint=rawSession?.getItem(HINT);if(hint)return normalize(hint)}catch{}
-    if(typeof root.localStorage!=='undefined'){
-      try{const hint=root.localStorage.getItem(HINT);if(hint)return normalize(hint)}catch{}
-    }
+    try{const hint=rawLocal?.getItem(HINT);if(hint)return normalize(hint)}catch{}
     // Node 24 exposes a built-in navigator.language (en-US on Linux CI) even
     // though there is no browser document. Only a real browser-shaped global
     // (both window and document objects) may derive a provisional locale from
@@ -3629,7 +3638,7 @@
   rendered=active
   function interpolate(template,params){
     if(!params)return template
-    return template.replace(/\{(\w+)\}/g,(match,name)=>name in params?String(params[name]):match)
+    return template.replace(/\{(\w+)\}/g,(match,name)=>Object.hasOwn(params,name)?String(params[name]):match)
   }
   function translate(locale,key,params){
     const dict=normalize(locale)==='zh'?ZH:EN
@@ -3648,8 +3657,9 @@
     return translate(active,key,params)
   }
   function remember(id){
-    try{rawSession?.setItem(HINT,normalize(id))}catch{}
-    try{root.localStorage?.setItem(HINT,normalize(id))}catch{}
+    const norm=normalize(id)
+    try{rawSession?.setItem(HINT,norm)}catch{}
+    try{rawLocal?.setItem(HINT,norm)}catch{}
   }
   function bindOfficial(translator,locale){
     const previous=active

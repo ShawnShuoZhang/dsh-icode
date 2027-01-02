@@ -119,7 +119,16 @@
       close.onclick = () => box.remove()
       box.append(close)
     }
-    document.body?.append(box)
+    let stack = typeof document?.querySelector === 'function'
+      ? document.querySelector('.di-notice-stack')
+      : null
+    if (!stack && document?.body && typeof document.createElement === 'function') {
+      stack = document.createElement('div')
+      stack.className = 'di-notice-stack'
+      stack.setAttribute('data-dsh-plugin', 'dsh-icode')
+      document.body.append(stack)
+    }
+    ;(stack || document.body)?.append(box)
     return box
   }
 

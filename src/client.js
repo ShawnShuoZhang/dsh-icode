@@ -1067,6 +1067,64 @@
               }
             }, [engine, sessionId])
 
+            // Hide iCode-only secondary conversation tabs (iCode Trajectory / iCode Tasks)
+            // when switched back to DSH engine (unless currently active/selected).
+            useLayoutEffect(() => {
+              const cluster = clusterRef.current
+              if (!cluster || typeof cluster.closest !== 'function') return
+              const root = cluster.closest('[data-conversation-content]') || cluster.closest('main') || document.body
+              if (!root || typeof root.querySelectorAll !== 'function') return
+              const marked = new Set()
+              const clearMarked = () => {
+                for (const el of marked) {
+                  try { el.removeAttribute('data-di-icode-only-tab') } catch {}
+                }
+                marked.clear()
+              }
+              if (engine === 'icode') {
+                clearMarked()
+                return
+              }
+              const icodeTabLabels = new Set([
+                String(tr('k1766') || '').trim().toLowerCase(),
+                String(tr('k1767') || '').trim().toLowerCase(),
+                'icode \u8f68\u8ff9',
+                'icode \u4efb\u52a1',
+                'icode trajectory',
+                'icode tasks',
+              ].filter(Boolean))
+              const syncTabs = () => {
+                const next = new Set()
+                const tabs = root.querySelectorAll('[role="tab"], [data-view-tab], nav button, [data-slot="conversation.view"] button')
+                for (const el of tabs) {
+                  if (el.closest?.('[data-dsh-plugin="dsh-icode"]')) continue
+                  if (el.getAttribute('aria-selected') === 'true' || el.getAttribute('data-active') === 'true') continue
+                  const text = (el.textContent || '').trim().toLowerCase()
+                  if (!text || !icodeTabLabels.has(text)) continue
+                  next.add(el)
+                }
+                for (const el of [...marked]) {
+                  if (!next.has(el)) {
+                    try { el.removeAttribute('data-di-icode-only-tab') } catch {}
+                    marked.delete(el)
+                  }
+                }
+                for (const el of next) {
+                  if (el.getAttribute('data-di-icode-only-tab') !== 'true') {
+                    el.setAttribute('data-di-icode-only-tab', 'true')
+                  }
+                  marked.add(el)
+                }
+              }
+              syncTabs()
+              const mo = typeof MutationObserver === 'function' ? new MutationObserver(syncTabs) : null
+              mo?.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-selected', 'data-active'] })
+              return () => {
+                mo?.disconnect()
+                clearMarked()
+              }
+            }, [engine, sessionId])
+
             return h('div', {
               ref: clusterRef,
               className: 'di-header-cluster',
@@ -1095,6 +1153,18 @@
             const keepOverflowOpenRef = useRef(false)
             const overflowGuardRef = useRef({ minHeaderW: 0, minTier: 0 })
 
+            const [agents, setAgents] = useState([])
+            const [currentAgent, setCurrentAgent] = useState('')
+            const [mode, setMode] = useState('manual')
+            const [switching, setSwitching] = useState(false)
+            const [status, setStatus] = useState(() => (api.running.has(sessionId) ? tr('k0094') : ''))
+            const [waiting, setWaiting] = useState(() => [...api.flows.values()].find(f => f.pending) || null)
+            const [pendingCount, setPendingCount] = useState(() => api.pending.get(sessionId) || 0)
+            const [branch, setBranch] = useState('')
+            const [tools, setTools] = useState(null)
+            const [hooks, setHooks] = useState(0)
+            const [sandbox, setSandbox] = useState(null)
+
             useLayoutEffect(() => {
               const bar = barRef.current
               const cluster = clusterRef?.current || bar?.closest?.('.di-header-cluster')
@@ -1108,6 +1178,7 @@
               const computeAvail = () => {
                 const headerRect = header.getBoundingClientRect()
                 const clusterRect = cluster.getBoundingClientRect()
+                const parentRect = cluster.parentElement?.getBoundingClientRect?.() || headerRect
                 if (!headerRect.width) return null
                 // Locate the rightmost non-dsh-icode utility container in the same header row
                 // (elements following .di-header-cluster's parent slot container).
@@ -1140,9 +1211,9 @@
                   : (header.clientWidth - clusterOffsetLeft - 140)
                 // If a flex-grow sibling immediately before our slot expanded when we collapsed,
                 // include its recoverable spare width so growing the window restores higher tiers.
-                let branch = cluster
-                while (branch.parentElement && branch.parentElement !== header) branch = branch.parentElement
-                const prev = branch.previousElementSibling
+                let branchEl = cluster
+                while (branchEl.parentElement && branchEl.parentElement !== header) branchEl = branchEl.parentElement
+                const prev = branchEl.previousElementSibling
                 if (prev && typeof getComputedStyle === 'function') {
                   const grow = parseFloat(getComputedStyle(prev).flexGrow || '0')
                   if (grow > 0) {
@@ -1160,14 +1231,16 @@
                 const pillW = pillEl ? pillEl.getBoundingClientRect().width + 6 : 0
                 const barAvail = avail - pillW
                 const rightLimit = rightUtilitiesLeft !== null ? rightUtilitiesLeft - 4 : headerRect.right - 4
-                const colliding = clusterRect.right > rightLimit
+                const barOverflow = bar.scrollWidth > bar.clientWidth + 1
+                const parentOverflow = clusterRect.right > parentRect.right + 1
+                const colliding = clusterRect.right > rightLimit || barOverflow || parentOverflow
                 return { barAvail, headerW: header.clientWidth, colliding }
               }
               const sync = () => {
                 raf = 0
                 const m = computeAvail()
                 if (!m) return
-                let nextTier = m.barAvail >= 460 ? 0 : m.barAvail >= 320 ? 1 : m.barAvail >= 200 ? 2 : 3
+                let nextTier = m.barAvail >= 520 ? 0 : m.barAvail >= 380 ? 1 : m.barAvail >= 225 ? 2 : 3
                 const guard = overflowGuardRef.current
                 if (m.colliding) {
                   setTier(prev => {
@@ -1192,12 +1265,13 @@
               const ro = new ResizeObserver(schedule)
               ro.observe(header)
               ro.observe(cluster)
+              ro.observe(bar)
               sync()
               return () => {
                 ro.disconnect()
                 if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
               }
-            }, [clusterRef])
+            }, [clusterRef, branch, tools, hooks, sandbox, status, waiting, pendingCount, currentAgent, mode])
 
             useLayoutEffect(() => {
               const bar = barRef.current
@@ -1215,18 +1289,6 @@
               setOverflowOpen(false)
               setOverflowView('root')
             }, [sessionId, tier])
-
-            const [agents, setAgents] = useState([])
-            const [currentAgent, setCurrentAgent] = useState('')
-            const [mode, setMode] = useState('manual')
-            const [switching, setSwitching] = useState(false)
-            const [status, setStatus] = useState(() => (api.running.has(sessionId) ? tr('k0094') : ''))
-            const [waiting, setWaiting] = useState(() => [...api.flows.values()].find(f => f.pending) || null)
-            const [pendingCount, setPendingCount] = useState(() => api.pending.get(sessionId) || 0)
-            const [branch, setBranch] = useState('')
-            const [tools, setTools] = useState(null)
-            const [hooks, setHooks] = useState(0)
-            const [sandbox, setSandbox] = useState(null)
 
             useEffect(() => {
               let dead = false

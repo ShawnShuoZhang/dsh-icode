@@ -451,24 +451,22 @@ html[data-di-icode] [data-slot="sidebar.settings"] {
   align-items: center;
   position: relative;
 }
-.di-topic-select svg {
-  pointer-events: none;
-  position: absolute;
-  right: 8px;
+.di-topic-trigger {
+  max-width: 100%;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.di-topic-trigger svg {
+  flex: none;
   color: var(--dsw-alias-label-secondary, var(--ink));
 }
-.di-panel .di-topic select {
-  max-width: 100%;
+.di-topic-label {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
-  appearance: none;
-  padding: 6px 28px 6px 10px;
-  font: inherit;
-  border: 0;
-  color: var(--dsw-alias-label-primary, CanvasText);
-  background: var(--dsw-alias-bg-base, Canvas);
-}
-.di-panel .di-topic select:hover {
-  background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 8%, transparent));
+  white-space: nowrap;
 }
 .di-asides {
   display: flex;

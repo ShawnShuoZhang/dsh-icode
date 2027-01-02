@@ -136,10 +136,27 @@
       notify(enable?tr('k1780')+chosen+tr('k1781'):tr('k1782'))
       await go('sandbox')
     }
+    const localizeSandboxState=raw=>{
+      const key=String(raw||'').trim().toLowerCase()
+      if(key==='active')return tr('k1787')
+      if(key==='inactive')return tr('k1788')
+      if(key==='disabled'||key==='off')return tr('k1794')
+      if(key==='degraded'||key==='partial')return tr('k1795')
+      return raw||tr('k1788')
+    }
+    const localizeSandboxDetail=raw=>{
+      const text=String(raw||'').trim()
+      if(!text)return ''
+      const lower=text.toLowerCase()
+      if(lower==='confinement works')return tr('k1796')
+      if(lower==='not checked; the selected shell backend starts on its first command.')return tr('k1797')
+      if(lower==='not checked')return tr('k1798')
+      return text
+    }
     const restartBackend=async()=>{
       if(!confirm(tr('k1783')))return
       const res=await call('bridge/restartWorker',{})
-      const st=res?.sandbox?.state||'inactive'
+      const st=localizeSandboxState(res?.sandbox?.state||'inactive')
       notify(tr('k1784')+st)
       await go('sandbox')
     }
@@ -148,7 +165,7 @@
       const r=await run('probe',{confirm:true,background:true})
       await go('sandbox',{job:r.job})
     }
-    show(row(name(tr('k0557')),code(sandbox.state),small(sandbox.mechanism||''),filler(),jump('settings',tr('k0558'),{filter:'sandbox.'})),
+    show(row(name(tr('k0557')),code(localizeSandboxState(sandbox.state)),small(sandbox.mechanism||''),filler(),jump('settings',tr('k0558'),{filter:'sandbox.'})),
       sandbox.requested&&sandbox.state!=='active'?warn(tr('k0559')):null,
       needsRestart?warn(tr('k1785')):null,
       (sandbox.reasons||[]).map(reason=>small(reason)),small(tr('k0560')),
@@ -164,7 +181,7 @@
             :button(tr('k1792'),restartBackend))),
       row(name(tr('k0561')),code(data?.selected_backend||tr('k0562'))),
       Object.entries(backends).map(([key,r])=>card(row(name(key),code(r.supported?tr('k0563'):tr('k0564'))),
-        small(r.live_check||r.mechanism))),more(tr('k0565'),pre(data)),
+        small(localizeSandboxDetail(r.live_check||r.mechanism)))),more(tr('k0565'),pre(data)),
       row(button(tr('k0566'),probe),jump('approval')),await jobs(ctx,'sandbox'),
       eventList.length?card(title(tr('k1793')),pre(eventList)):null,
       title(tr('k0567')),grantList.length?grantList.map(g=>card(row(code(g.kind),name(g.path),filler(),
