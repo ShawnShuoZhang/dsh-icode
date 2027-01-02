@@ -112,7 +112,10 @@ test('sidebar_open resolves against the active iCode cwd and emits a real sideba
   const {rt,id,req}=await setup(t)
   const file=join(rt.fx.cwd,'sidebar-note.txt')
   writeFileSync(file,'note')
-  rt.fx.model.actions=[{trigger:'sidebar-open-test',name:'dsh_sidebar_open',args:{target:'sidebar-note.txt'}}]
+  rt.fx.model.actions=[
+    {trigger:'sidebar-open-test',name:'dsh_sidebar_open',args:{target:'sidebar-note.txt'}},
+    {trigger:'sidebar-abs-test',name:'dsh_sidebar_open',args:{target:file,title:'Note card'}},
+  ]
   rt.worker.tools={
     catalog:()=>[{name:'sidebar_open',description:'Open in sidebar',parameters:{type:'object',properties:{target:{type:'string'},title:{type:'string'}},required:['target']}}],
     execute:async()=>{throw new Error('sidebar_open must be adapted without a DSH Agent')},
@@ -128,9 +131,18 @@ test('sidebar_open resolves against the active iCode cwd and emits a real sideba
     kind:'file',target:realpathSync.native(file),title:'sidebar-note.txt',delivered:true,
   })
   assert.match(result.event.data.message.content[0].text,/Dispatched the sidebar request to open file "sidebar-note.txt"/)
+  await rt.prompt(id,'sidebar-abs-test')
+  const approval2=await rt.take(e=>e.event==='approval/request','approval')
+  await rt.answer(approval2.eventId,'allowed-once')
+  await rt.done(id)
+  const absolute=(await req('events')).records.findLast(r=>r.event.type==='tool/result')
+  assert.deepEqual(absolute.event.data.meta,{
+    kind:'file',target:realpathSync.native(file),title:'Note card',delivered:true,
+  },'Windows drive-letter absolute path must resolve as a local file, not URL scheme C:')
   await rt.open()
-  const replayed=(await req('events')).records.find(r=>r.event.type==='tool/result')
-  assert.equal(replayed.event.data.meta,undefined,'replaying history must not reopen the sidebar as a side effect')
+  const replayed=(await req('events')).records.filter(r=>r.event.type==='tool/result')
+  assert.ok(replayed.length>=2)
+  assert.ok(replayed.every(r=>r.event.data.meta===undefined),'replaying history must not reopen the sidebar as a side effect')
 })
 
 test('real blocking user_prompt_submit hook calls into the DSH approval channel',async t=>{

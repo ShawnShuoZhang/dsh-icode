@@ -114,7 +114,9 @@ class DshProvider(ContextProvider):
             kind, target = "url", raw
             if not title:
                 title = parsed.hostname
-        elif parsed.scheme:
+        elif parsed.scheme and not (len(parsed.scheme) == 1 and parsed.scheme.isalpha()):
+            # Windows drive letters parse as a one-letter URL scheme (C:\...);
+            # they are local paths, not unsupported URL schemes.
             raise ValueError("sidebar_open accepts only local paths or http(s) URLs")
         else:
             path = Path(raw).expanduser()

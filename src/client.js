@@ -445,6 +445,7 @@
   const openedSidebarRequests=new Set()
   function SidebarOpenToolView({sessionId,block}){
     const meta=block&&typeof block==='object'&&block.meta&&typeof block.meta==='object'?block.meta:null
+    const [problem,setProblem]=useState('')
     useEffect(()=>{
       if(!meta||meta.delivered===false)return
       const {kind,target,title}=meta
@@ -467,9 +468,44 @@
           }
         }
         openedSidebarRequests.add(key)
-      }catch(error){api.panel?.notify?.(tr('k1744')+(error?.message||error))}
+      }catch(error){
+        const message=tr('k1744')+(error?.message||error)
+        setProblem(message)
+        api.panel?.notify?.(message)
+      }
     },[meta?.kind,meta?.target,meta?.title,meta?.delivered,block?.callId,sessionId])
-    return null
+    return problem?h('div',{className:'di-card','data-sidebar-open':'error',role:'alert'},problem):null
+  }
+  // DSH GenUI publishes every settled render_ui spec to its session panel,
+  // but its dock starts collapsed (a single "面板 …" header row), which made
+  // render_ui look like text-only inside iCode. Auto-reveal a new spec once;
+  // a manual collapse of the same content is left alone.
+  let revealedGenuiKey=''
+  function revealGenuiPanel(){
+    const panel=document.querySelector('[data-genui-panel]')
+    if(!panel) return
+    const toggle=panel.querySelector('button[aria-expanded]')
+    if(!toggle||toggle.getAttribute('aria-expanded')!=='false') return
+    const title=toggle.querySelector('[class*="panelTitle"]')?.textContent||toggle.textContent||''
+    const body=panel.querySelector('[data-genui-panel-body]')
+    const key=title+'|'+(body?.textContent?.length||0)
+    if(key===revealedGenuiKey) return
+    revealedGenuiKey=key
+    toggle.click()
+  }
+  if(isIcode&&typeof MutationObserver==='function'){
+    let scheduled=false,timer,initial
+    const scan=()=>{scheduled=false;revealGenuiPanel()}
+    const observer=new MutationObserver(()=>{
+      if(scheduled)return
+      scheduled=true
+      timer=setTimeout(scan,120)
+    })
+    observer.observe(document.documentElement,{childList:true,subtree:true})
+    ctx.effect(()=>{
+      initial=setTimeout(scan,600)
+      return ()=>{observer.disconnect();clearTimeout(initial);clearTimeout(timer)}
+    },'dsh-icode: reveal GenUI panel')
   }
   if(i18n&&locale&&typeof locale.register==='function'&&typeof locale.bind==='function'&&typeof locale.getSnapshot==='function'){
     try{
