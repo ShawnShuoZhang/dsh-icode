@@ -52,7 +52,7 @@
 
 ## 工具桥（默认开放）
 
-- **`default-open`**：默认开放 DSH 注册工具（含内置与插件工具），无需预先写 `allow`；`/tools` 会列出当前注册工具并按会话控制共享范围。`deny` 始终优先；`allow: []` 或 `enabled: false` 可关闭；写 `allow: [..]` 则收敛为显式白名单；安全模式仍强制关闭桥接。
+- **`default-open`**：默认开放可独立使用的 DSH 注册/插件工具，无需预先写 `allow`；`/tools` 列出这些工具并按会话控制共享范围。DSH 宿主 UI（如 `render_ui`/`sidebar_open`）、Agent 编排、会话/终端/团队状态类默认隐藏——它们独立执行会报 `requires an initiating agent` 或只在 DSH 原生会话渲染，可用显式 `allow` 纳入（边界不变）。`deny` 始终优先；`allow: []` 或 `enabled: false` 关闭；安全模式强制关闭桥接。
 - 显式 `allow` 后可在 `/tools` 按会话控制主会话/子 Agent 共享范围；工作流节点按次授权。未知第三方工具需显式 `allow`，其风险属合同边界。
 - 配置示例（存为 `tools.yml` 后 `npm start -- --patch .\tools.yml`，或写入 DSH profile 的插件配置）：
 

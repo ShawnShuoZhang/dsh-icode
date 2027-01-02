@@ -11,9 +11,10 @@ import {basename, dirname, join, resolve, sep} from 'node:path'
 // own: the shared Team-board tools (team_task_*) are declared `independent`
 // because they work without an Agent, yet they mutate shared state. Metadata
 // is self-reported by the tool and therefore cannot grant exposure: the
-// default catalog is OPEN: every DSH-registered tool, including plugin tools,
-// is exposed by default. Optional allow narrows to a whitelist; deny always
-// wins and enabled:false / safe mode still close the bridge.
+// default catalog is OPEN for independently runnable DSH/plugin tools.
+// Host-UI, agent-orchestration and session/team-state families stay hidden
+// because their standalone execution fails or has no renderer in the iCode
+// view; explicit allow can still opt them in, deny always wins.
 const SHARED_STATE_PREFIXES = [
   'agent_teams_', 'team_task_', 'session_', 'terminal_', 'user_terminal_',
   'remote_ssh_', 'mover_', 'subagent_', 'job_', 'ops_', 'schedule_', 'mcp__',
@@ -139,7 +140,11 @@ export class DshTools {
   allowed(definition) {
     if (!definition || !this.enabled || this.deny.has(definition.name)) return false
     if (this.allow) return this.allow.has(definition.name)
-    return true
+    // DSH tool metadata host:'independent' does not guarantee standalone
+    // execution (render_ui/sidebar_open/goal/team tools still need the DSH
+    // conversation or an initiating Agent). Keep only the portable names in
+    // the default catalog; opt into host-bound families explicitly via allow.
+    return !sharedStateTool(definition.name)
   }
 
   status() {

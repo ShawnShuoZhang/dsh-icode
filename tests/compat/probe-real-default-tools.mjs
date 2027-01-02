@@ -76,7 +76,7 @@ try {
     assert.equal(snapshot.bridge.mode, 'default-open')
     assert.equal(snapshot.bridge.allow, null)
     assert.equal(snapshot.bridge.problem, '')
-    assert.match(snapshot.bridge.summary, /默认开放所有 DSH 注册工具/)
+    assert.match(snapshot.bridge.summary, /默认开放可独立使用的 DSH 注册\/插件工具/)
   }
   assert.ok(runtime.dsh_tools.length > 0, 'model-visible DSH tool list must be populated by default')
   assert.deepEqual(runtime.bridge, after.bridge)
