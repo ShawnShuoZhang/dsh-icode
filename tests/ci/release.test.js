@@ -80,7 +80,7 @@ function makeFixtureRepo(t, version = '0.3.3', {privatePkg = false} = {}) {
   writeFileSync(join(dir, 'locale/en.json'), '{"meta":{"title":"iCode backend switcher","detail":"docs/DETAIL.en.md","description":"English description"}}\n')
   writeFileSync(join(dir, 'locale/zh.json'), '{"meta":{"title":"iCode 后端切换","detail":"docs/DETAIL.md","description":"中文简介"}}\n')
   const required = [
-    'package.json', 'src/index.js', 'src/client.js', 'backend/main.py', 'node_modules/ws/package.json',
+    'package.json', 'src/index.js', 'src/client.js', 'backend/main.py',
     'tests/fixtures/echo/package.json', 'tests/run-web.js', 'docs/DETAIL.md', 'docs/COVERAGE.md',
     'start.cmd', 'start-desktop.cmd', 'scripts/ci/verify.mjs', 'tests/ci/verify.test.js',
   ]
@@ -188,7 +188,8 @@ test('prepareSlimDist exports only runtime files, enforces import closure and ta
   const slimPkg = JSON.parse(readFileSync(join(out, 'package.json'), 'utf8'))
   assert.equal(slimPkg.name, 'dsh-icode')
   assert.equal(slimPkg.bundleDependencies, undefined)
-  assert.equal(slimPkg.dependencies?.ws, rootPkg.dependencies.ws)
+  assert.equal(rootPkg.dependencies, undefined)
+  assert.equal(slimPkg.dependencies, undefined)
   assert.ok(!slimPkg.files.includes('tests'))
   assert.ok(!slimPkg.files.includes('docs'))
 
@@ -316,6 +317,8 @@ test('verifyReleaseArtifacts and formatReleaseNotes validate digests and report 
     changesText: '- feat: example change (`abcdef1`)',
   })
   assert.match(marketNotes, /## dsh-icode v0\.3\.3/)
+  assert.match(marketNotes, /zero runtime npm dependencies/)
+  assert.doesNotMatch(marketNotes, /ws@/)
   assert.match(marketNotes, new RegExp(sha256(zip)))
   assert.match(marketNotes, new RegExp(sha256(tgz)))
   assert.match(marketNotes, /raw\.githubusercontent\.com\/ShawnShuoZhang\/dsh-icode\/market\/index\.json/)

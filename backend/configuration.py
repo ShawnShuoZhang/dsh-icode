@@ -525,26 +525,35 @@ class Configuration:
             handle.override(**loaded[cwd])
             handle.confirm_written({k: loaded[cwd][v] for k,v in fields.items()})
 
+    async def _resolve_chat(self, req):
+        app = self.app
+        if callable(getattr(app, "resolve_chat_or_global", None)):
+            return await app.resolve_chat_or_global(req)
+        return app.chat(req["sessionId"])
+
     async def command(self, action, req):
         app = self.app
         if action == "discoverModels":
             return await discover_models(req)
         if action == "checkConnection":
-            return await check_connection(req, app.chat(req["sessionId"]))
+            return await check_connection(req, await self._resolve_chat(req))
         if action == "promptCache":
             return await asyncio.to_thread(prompt_cache, req)
         async with self.lock:
             if action == "themes":
                 import themes
-                return await asyncio.to_thread(themes.command, req, app.chat(req["sessionId"]).cwd)
+                chat = await self._resolve_chat(req)
+                return await asyncio.to_thread(themes.command, req, chat.cwd)
             if action == "mcpImportPreview":
-                return await asyncio.to_thread(mcp_import, req, app.chat(req["sessionId"]))
+                chat = await self._resolve_chat(req)
+                return await asyncio.to_thread(mcp_import, req, chat)
             if action == "profiles":
-                return await asyncio.to_thread(profiles, app, app.chat(req["sessionId"]))
+                chat = await self._resolve_chat(req)
+                return await asyncio.to_thread(profiles, app, chat)
             if action == "editor":
                 return await asyncio.to_thread(editor, req)
             if action == "settings":
-                chat = app.chat(req["sessionId"])
+                chat = await self._resolve_chat(req)
                 info = await asyncio.to_thread(settings_info, chat.cwd)
                 info.update(agents=list(app.agents), models=app.model_options(),
                             defaultModel=app.default_model, sessionModel=chat.model)
@@ -557,7 +566,8 @@ class Configuration:
             elif action == "saveProfile":
                 result = await asyncio.to_thread(edit_profile, req)
             elif action == "mcpImport":
-                result = await asyncio.to_thread(mcp_import, req, app.chat(req["sessionId"]), True)
+                chat = await self._resolve_chat(req)
+                result = await asyncio.to_thread(mcp_import, req, chat, True)
             elif action == "removeProfile":
                 if not req.get("reset"):
                     is_agent = req["type"] == "agent"

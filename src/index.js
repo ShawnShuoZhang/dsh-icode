@@ -6,6 +6,7 @@ import { Worker } from './worker.js'
 import { Config, normalizedConfig } from './config-schema.js'
 import { IcodeLlmAdapter } from './icode-llm-adapter.js'
 import { IcodeTurnBridge } from './icode-turn-bridge.js'
+import { FALLBACK_NATIVE_TOOL, NATIVE_TOOL_NAMES } from './icode-native-tools.js'
 import { registerIcodeCommands } from './icode-commands.js'
 
 export const name = 'dsh-icode'
@@ -17,8 +18,7 @@ export const inject = []
 
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8')
 const styles = ['style.css', 'panel.css', 'settings.css']
-const scripts = [
-  'i18n.js',
+const scripts = ['i18n.js',
   'icode-bridge-client.js',
   'panel.js',
   'views.js',
@@ -77,7 +77,8 @@ async function readRpc(req) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Invalid call')
   }
-  if (parsed.type === 'client-request') {
+  if (parsed.type !== undefined) {
+    if (parsed.type !== 'client-request') throw new Error('Invalid call')
     const { rpcId, method, payload } = parsed
     if (typeof rpcId !== 'string' || typeof method !== 'string' || !payload || typeof payload !== 'object') {
       throw new Error('Invalid call')
@@ -154,11 +155,101 @@ function isForwardableSseFrame(frame) {
   return false
 }
 
+export function createNativeToolsView(ctx, getToolsConfig, safeMode = false) {
+  const readToolsConfig = () => {
+    const cfg = typeof getToolsConfig === 'function' ? getToolsConfig() : getToolsConfig
+    return cfg && typeof cfg === 'object' ? cfg : {}
+  }
+  const readAgentTools = target => {
+    if (!target?.ctx) return []
+    try {
+      if (typeof target.ctx.tools?.getAll === 'function') {
+        const list = target.ctx.tools.getAll()
+        if (Array.isArray(list) && list.length > 0) return list
+      }
+    } catch {}
+    try {
+      const svc = target.ctx.get?.('tools')
+      if (typeof svc?.getAll === 'function') {
+        const list = svc.getAll()
+        if (Array.isArray(list) && list.length > 0) return list
+      }
+    } catch {}
+    return []
+  }
+  return {
+    catalog(context = {}) {
+      const toolsCfg = readToolsConfig()
+      if (safeMode || toolsCfg.enabled === false) return []
+      const agents = ctx?.get?.('agents')
+      const sid = typeof context?.sessionId === 'string' ? context.sessionId : ''
+      const agent = sid ? agents?.get?.(sid) : (agents?.list?.()?.[0] ?? null)
+      let raw = readAgentTools(agent)
+      if (raw.length === 0) {
+        const list = agents?.list?.()
+        if (Array.isArray(list)) {
+          for (const candidate of list) {
+            if (!candidate || candidate === agent) continue
+            raw = readAgentTools(candidate)
+            if (raw.length > 0) break
+          }
+        }
+      }
+      if (raw.length === 0) {
+        try {
+          const globalTools = ctx?.get?.('tools')
+          if (typeof globalTools?.getAll === 'function') {
+            const list = globalTools.getAll()
+            if (Array.isArray(list)) raw = list
+          }
+        } catch {}
+      }
+      const allow = Array.isArray(toolsCfg.allow) ? new Set(toolsCfg.allow) : null
+      const deny = new Set(Array.isArray(toolsCfg.deny) ? toolsCfg.deny : [])
+      const out = []
+      const seen = new Set()
+      for (const tool of raw) {
+        if (!tool || typeof tool.name !== 'string' || !tool.name || seen.has(tool.name)) continue
+        if (NATIVE_TOOL_NAMES.has(tool.name) || tool.name === FALLBACK_NATIVE_TOOL) continue
+        if (deny.has(tool.name)) continue
+        if (allow && !allow.has(tool.name)) continue
+        seen.add(tool.name)
+        out.push({
+          name: tool.name,
+          description: tool.description ?? '',
+          parameters: tool.parameters ?? { type: 'object', properties: {} },
+        })
+      }
+      return out
+    },
+    status() {
+      const toolsCfg = readToolsConfig()
+      const allow = Array.isArray(toolsCfg.allow) ? toolsCfg.allow : null
+      const deny = Array.isArray(toolsCfg.deny) ? toolsCfg.deny : []
+      return {
+        source: 'dsh-icode config.tools',
+        mode: safeMode
+          ? 'safe-mode'
+          : (toolsCfg.enabled === false ? 'disabled' : (allow ? 'explicit-allow' : 'native-open')),
+        enabled: !safeMode && toolsCfg.enabled !== false,
+        allow,
+        deny,
+        problem: false,
+      }
+    },
+  }
+}
+
 export function apply(ctx, rawConfig = {}) {
   const config = normalizedConfig(rawConfig)
   const safeMode = process.env.DSH_ICODE_SAFE_MODE === '1'
   const logger = ctx.logger ?? console
-  const worker = new Worker(null, logger)
+  if (safeMode) {
+    logger.warn?.('[dsh-icode] ' + tr('k1749'))
+  }
+  const getToolsConfig = () => (config?.tools && typeof config.tools === 'object' ? config.tools : {})
+  const nativeToolsView = createNativeToolsView(ctx, getToolsConfig, safeMode)
+  const worker = new Worker(nativeToolsView, logger)
 
   let llmAdapter = null
   let turnBridge = null
@@ -199,7 +290,7 @@ export function apply(ctx, rawConfig = {}) {
 
   const restartWorker = async signal => {
     if (turnBridge?.activeTurns?.size > 0) {
-      throw new Error('请等待当前运行中的任务完成后再重启 iCode 后端。')
+      throw new Error(tr('k1748'))
     }
     await worker.restart()
     if (turnBridge) {
@@ -247,7 +338,7 @@ export function apply(ctx, rawConfig = {}) {
   // 2. Install Mode 1 native turn bridge (intercepts DSH llm/stream for iCode agents).
   mountOptional(ctx, ['llm', 'agents'], scope => {
     const bridge = new IcodeTurnBridge(scope, worker, {
-      getToolsConfig: () => config.tools,
+      getToolsConfig,
       getDefaultIcodeModel: () => llmAdapter?.defaultModelId?.() ?? '',
       broadcastSse,
       safeMode,

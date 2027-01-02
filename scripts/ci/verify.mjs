@@ -8,8 +8,8 @@
 import {spawn, spawnSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {
-  existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
-  rmSync, statSync, symlinkSync,
+  existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
+  rmSync, statSync,
 } from 'node:fs'
 import {createRequire} from 'node:module'
 import {tmpdir} from 'node:os'
@@ -213,9 +213,14 @@ export function checkManifest(root) {
   if (lock.version !== pkg.version) fail(`package-lock.json version ${lock.version} differs from package ${pkg.version}`)
   if (lock.name !== pkg.name) fail('package-lock.json name differs from package.json')
   if (!lock.packages?.[''] || lock.packages[''].version !== pkg.version) fail('package-lock.json root package version is inconsistent')
-  if (!pkg.dependencies || Object.keys(pkg.dependencies).length === 0) fail('package.json has no dependencies')
-  for (const [name, version] of Object.entries(pkg.dependencies)) {
-    if (lock.packages[''].dependencies?.[name] !== version) fail(`package-lock.json root dependency ${name} differs from package.json`)
+  const pkgDeps = pkg.dependencies && typeof pkg.dependencies === 'object' ? pkg.dependencies : {}
+  const lockDeps = lock.packages[''].dependencies && typeof lock.packages[''].dependencies === 'object'
+    ? lock.packages[''].dependencies : {}
+  if (Object.keys(lockDeps).length !== Object.keys(pkgDeps).length) {
+    fail('package-lock.json root dependencies differ from package.json')
+  }
+  for (const [name, version] of Object.entries(pkgDeps)) {
+    if (lockDeps[name] !== version) fail(`package-lock.json root dependency ${name} differs from package.json`)
     if (lock.packages['node_modules/' + name]?.version !== version) fail(`package-lock.json entry for ${name} differs from package.json`)
   }
   if (typeof pkg.engines?.node !== 'string' || !pkg.engines.node.trim()) fail('package.json engines.node is missing')
@@ -224,7 +229,7 @@ export function checkManifest(root) {
   if (pkg.bundleDependencies !== undefined) {
     if (!Array.isArray(pkg.bundleDependencies)) fail('package.json bundleDependencies must be an array')
     for (const dep of pkg.bundleDependencies) {
-      if (!Object.hasOwn(pkg.dependencies, dep)) fail(`bundleDependencies entry "${dep}" is missing from dependencies`)
+      if (!Object.hasOwn(pkgDeps, dep)) fail(`bundleDependencies entry "${dep}" is missing from dependencies`)
     }
   }
   if (!pkg.exports || typeof pkg.exports !== 'object') fail('package.json exports is missing')
@@ -586,9 +591,12 @@ export function checkRepoHygiene(root, python = null) {
       'except ImportError:',
       '    print("NO_PYYAML")',
       '    sys.exit(0)',
+      'class CordisSafeLoader(yaml.SafeLoader):',
+      '    pass',
+      'CordisSafeLoader.add_constructor("tag:yaml.org,2002:js", lambda loader, node: loader.construct_scalar(node))',
       'for path in sys.argv[1:]:',
       '    with open(path, "r", encoding="utf-8") as fh:',
-      '        data = yaml.safe_load(fh)',
+      '        data = yaml.load(fh, Loader=CordisSafeLoader)',
       '    if data is None:',
       '        raise SystemExit(f"empty YAML: {path}")',
       'print(f"PYYAML_OK {len(sys.argv) - 1}")',
@@ -704,7 +712,7 @@ export function inspectTarGz(bytes) {
 }
 
 const TAR_REQUIRED = [
-  'package.json', 'src/index.js', 'src/client.js', 'backend/main.py', 'node_modules/ws/package.json',
+  'package.json', 'src/index.js', 'src/client.js', 'backend/main.py',
   'tests/fixtures/echo/package.json', 'tests/run-web.js', 'docs/DETAIL.md', 'docs/COVERAGE.md',
   'start.cmd', 'start-desktop.cmd', 'scripts/ci/verify.mjs', 'tests/ci/verify.test.js',
 ]
@@ -790,7 +798,7 @@ export function verifyPackageArtifacts(
     if (parts.some(part => ['.local', '__pycache__', 'dist'].includes(part)) || path.endsWith('.pyc') || path.endsWith('.log')) {
       throw new Error('unexpected generated/local archive member ' + name)
     }
-    if (parts[0] === 'node_modules' && parts[1] !== 'ws') throw new Error('unexpected bundled dependency ' + name)
+    if (parts[0] === 'node_modules') throw new Error('unexpected bundled dependency ' + name)
     return path
   })
   if (new Set(names).size !== names.length) throw new Error('duplicate tar member')
@@ -935,11 +943,7 @@ async function runReleaseDryRun(root, pkg) {
       readFileSync(metaOut, 'utf8').trim().split(/\r?\n/).filter(Boolean).map(line => line.split('=')),
     )
     // Smoke-import src/index.js directly from the isolated slim dist tree with
-    // only ws linked into slimDir/node_modules, proving zero missing runtime deps.
-    const wsSrc = join(root, 'node_modules', 'ws')
-    if (!existsSync(wsSrc)) fail('node_modules/ws is missing; run npm ci before verify')
-    mkdirSync(join(slimDir, 'node_modules'), {recursive: true})
-    symlinkSync(wsSrc, join(slimDir, 'node_modules', 'ws'), 'junction')
+    // zero node_modules, proving true zero-dependency runtime.
     const indexUrl = JSON.stringify(pathToFileURL(join(slimDir, 'src', 'index.js')).href)
     const smoke = await runNode([
       '--input-type=module', '-e',

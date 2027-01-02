@@ -289,12 +289,27 @@ async def interact_buddy(app, req):
     args = req.get("args", "")
     pet = split_command(args)[0] == "pet"
     quiet = pet and req.get("quiet") is True
-    chat = app.chat(req["sessionId"]) if pet else None
+    chat = None
+    if pet:
+        if callable(getattr(app, "resolve_chat_or_global", None)):
+            chat = await app.resolve_chat_or_global(req)
+        else:
+            sid = str(req.get("sessionId") or "").strip() if isinstance(req, dict) else ""
+            chats = getattr(app, "chats", None)
+            if sid and isinstance(chats, dict) and sid in chats:
+                chat = chats[sid]
+            elif sid and getattr(app, "native_bridge", None) is not None:
+                chat = await app.native_bridge.resolve_chat(sid)
+            elif not isinstance(chats, dict) and sid and callable(getattr(app, "chat", None)):
+                try:
+                    chat = app.chat(sid)
+                except (KeyError, ValueError):
+                    chat = None
     if pet and not reply_gate.acquire(blocking=False):
         raise ValueError("伙伴正在想怎么回答，请稍等。")
     reply = None
     try:
-        if pet and not quiet:
+        if pet and not quiet and chat is not None:
             entry = await asyncio.to_thread(current_buddy)
             if entry and not entry.muted:
                 # As in the TUI, a slow save must not block the model request.

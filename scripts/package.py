@@ -17,7 +17,6 @@ REQUIRED_RESOURCES = {
     "backend/main.py",
     "start.cmd",
     "start-desktop.cmd",
-    "node_modules/ws/package.json",
     "tests/fixtures/echo/package.json",
     "tests/run-web.js",
     "docs/DETAIL.md",
@@ -75,7 +74,7 @@ def main():
                 or key.endswith((".pyc", ".log"))
                 or key in files
                 or "\\" in key
-                or (node.parts[0] == "node_modules" and node.parts[1] != "ws")
+                or node.parts[0] == "node_modules"
             ):
                 raise ValueError(f"Unexpected archive member {key}")
             files[key] = tar.extractfile(member).read()

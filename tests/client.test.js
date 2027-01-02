@@ -187,6 +187,14 @@ test('client adapter probes every primitives export and falls back without crash
   const ok=run(full)
   assert.deepEqual(ok.issues,[])
   assert.equal(typeof ok.module.apply,'function')
+  const forwardRef={$$typeof:Symbol.for('react.forward_ref'),render(){}}
+  const nativeComponents=new Set(['Pill','Switch','Input','Button','Menu'])
+  const withForwardRefs=new Proxy({},{get:(_,name)=>name==='then'?undefined:nativeComponents.has(name)?forwardRef:()=>({})})
+  const okRef=run(withForwardRefs)
+  assert.deepEqual(okRef.issues,[])
+  for(const name of nativeComponents){
+    assert.ok(source.includes(`'${name}'`),`loadUi must probe ${name}`)
+  }
   const partial=run({})
   assert.equal(partial.issues.length,1)
   assert.equal(partial.issues[0].feature,'ui.primitives')
@@ -208,13 +216,12 @@ test('DOM marker cleanup: retired DSH 0.4 data-windows-menu selector is gone and
   assert.match(client,/loadUi\(require\)/)
 })
 
-test('Client mounts top-left [DSH | iCode] switcher, header engine pill, and sandbox controls reactively',()=>{
+test('Client mounts hero & header engine pills (no top-left sidebar switcher) and sandbox controls reactively',()=>{
   const source=readFileSync(new URL('../src/client.js',import.meta.url),'utf8')
   const i18nSource=readFileSync(new URL('../src/i18n.js',import.meta.url),'utf8')
   const css=readFileSync(new URL('../src/style.css',import.meta.url),'utf8')
   const mgmt=readFileSync(new URL('../src/management-ui.js',import.meta.url),'utf8')
 
-  assert.match(css,/\.di-tabs/)
   assert.match(css,/\.di-engine-pill/)
   assert.match(mgmt,/bridge\/restartWorker/)
 
@@ -249,6 +256,7 @@ test('Client mounts top-left [DSH | iCode] switcher, header engine pill, and san
   runInNewContext(i18nSource+'\n;\n'+source,{
     window,
     globalThis:window,
+    location:{protocol:'http:',hostname:'127.0.0.1',href:'http://127.0.0.1/'},
     document:{hidden:false,addEventListener(){},removeEventListener(){}},
     CustomEvent:class CustomEvent{constructor(type,init){this.type=type;this.detail=init?.detail}},
     Event:class Event{constructor(type){this.type=type}},
@@ -259,9 +267,22 @@ test('Client mounts top-left [DSH | iCode] switcher, header engine pill, and san
   })
   const mod=loaded.factory(name=>{
     if(name==='react')return react
-    if(name==='@deepseek-ai/dsh-client-ui-primitives/client')return new Proxy({},{get:(_,k)=>k==='then'?undefined:()=>({})})
+    if(name==='@deepseek-ai/dsh-client-ui-primitives/client'){
+      return new Proxy({},{get:(_,k)=>k==='then'?undefined:(props)=>({type:'primitive:'+String(k),props:props||{}})})
+    }
     throw new Error('unexpected require '+name)
   })
+  const sessions={
+    list:{
+      getSnapshot:()=>({
+        byId:{
+          'sess-dsh-1':{agentPreset:'standard'},
+          'sess-icode-1':{agentPreset:'icode'},
+        },
+      }),
+      subscribe:()=>()=>{},
+    },
+  }
   const ctx={
     slots:{
       inject(name,cb){cb();return ()=>{}},
@@ -270,25 +291,49 @@ test('Client mounts top-left [DSH | iCode] switcher, header engine pill, and san
     },
     remote:{$on:()=>()=>{}},
     locale:{register:()=>()=>{},bind:()=>k=>k,getSnapshot:()=>({active:'zh'}),subscribe:()=>()=>{}},
-    get:()=>undefined,
+    get:name=>name==='sessions'?sessions:undefined,
     inject(){},
     effect(){},
     on:()=>()=>{},
   }
   mod.apply(ctx)
 
-  const Switcher=registeredSlots.get('sidebar.session.action:dsh-icode-switcher')
-  assert.equal(typeof Switcher,'function','Must register top-left [DSH | iCode] switcher on sidebar.session.action')
-  const switcherTree=Switcher({wide:true,children:'NEW_BTN'})
-  const flatText=JSON.stringify(switcherTree)
-  assert.match(flatText,/"data-backend":"dsh"/)
-  assert.match(flatText,/"data-backend":"icode"/)
-  assert.match(flatText,/NEW_BTN/)
+  const flatten=(node,depth=0)=>{
+    if(!node||depth>5)return node
+    if(Array.isArray(node))return node.map(n=>flatten(n,depth+1))
+    if(typeof node==='object'&&typeof node.type==='function'){
+      try{return flatten(node.type(node.props||{}),depth+1)}catch{return node}
+    }
+    if(typeof node==='object'&&Array.isArray(node.children)){
+      return {...node,children:node.children.map(c=>flatten(c,depth+1))}
+    }
+    return node
+  }
+
+  assert.equal(
+    registeredSlots.has('sidebar.session.action:dsh-icode-switcher'),
+    false,
+    'Must NOT register removed top-left [DSH | iCode] switcher on sidebar.session.action',
+  )
+
+  const HeroEngine=registeredSlots.get('conversation.hero.options:dsh-icode-hero-engine')
+  assert.equal(typeof HeroEngine,'function','Must register engine pill on conversation.hero.options')
+  const heroTree=flatten(HeroEngine({sessionId:''}))
+  assert.ok(heroTree,'HeroEngine must render engine pill on New Session Hero screen')
+  assert.match(JSON.stringify(heroTree),/data-icode-engine-pill|di-engine-pill/)
 
   const HeaderActions=registeredSlots.get('conversation.session.header.actions:dsh-icode-header')
   assert.equal(typeof HeaderActions,'function','Must register header engine pill on conversation.session.header.actions')
-  // Renders engine pill even on non-iCode (DSH) sessions!
-  const dshHeader=HeaderActions({sessionId:'sess-dsh-1'})
+  // Renders engine pill on DSH sessions too.
+  const dshHeader=flatten(HeaderActions({sessionId:'sess-dsh-1'}))
   assert.ok(dshHeader,'HeaderActions must render compact engine pill on DSH sessions too')
-  assert.match(JSON.stringify(dshHeader),/di-header-cluster|EnginePill|dsh/)
+  const dshJson=JSON.stringify(dshHeader)
+  assert.match(dshJson,/data-icode-engine-pill|di-engine-pill/)
+  assert.match(dshJson,/"data-engine":"dsh"/)
+  // Renders engine pill + iCode header controls on iCode sessions.
+  const icodeHeader=flatten(HeaderActions({sessionId:'sess-icode-1'}))
+  assert.ok(icodeHeader,'HeaderActions must render engine pill and iCode bar on iCode sessions')
+  const icodeJson=JSON.stringify(icodeHeader)
+  assert.match(icodeJson,/data-icode-engine-pill|di-engine-pill/)
+  assert.match(icodeJson,/"data-engine":"icode"/)
 })

@@ -92,6 +92,14 @@ test('manifest check accepts this repository and rejects a drifted lock version'
   writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg, null, 2))
   writeFileSync(join(dir, 'package-lock.json'), readFileSync(join(ROOT, 'package-lock.json')))
   assert.throws(() => checkManifest(dir), new RegExp(`package-lock\\.json version ${currentVersion.replaceAll('.', '\\.')} differs from package 9\\.9\\.9`))
+  // Rejects stray lockfile dependencies when package.json is zero-dep.
+  const driftDir = temp(t)
+  const cleanPkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
+  const badLock = JSON.parse(readFileSync(join(ROOT, 'package-lock.json'), 'utf8'))
+  badLock.packages[''].dependencies = {ws: '8.23.4'}
+  writeFileSync(join(driftDir, 'package.json'), JSON.stringify(cleanPkg, null, 2))
+  writeFileSync(join(driftDir, 'package-lock.json'), JSON.stringify(badLock, null, 2))
+  assert.throws(() => checkManifest(driftDir), /package-lock\.json root dependencies differ from package\.json/)
 })
 
 test('static source discovery includes CI files and ignores generated/dependency trees', () => {
@@ -143,6 +151,7 @@ test('static repo hygiene validates this repository and rejects LF .cmd, broken 
     writeFileSync(join(dir, 'start.cmd'), '@echo off\r\necho ok\r\n')
     writeFileSync(join(dir, 'start-desktop.cmd'), '@echo off\r\necho ok\r\n')
     writeFileSync(join(dir, 'README.md'), '# ok\nSee [src](src/index.js)\n')
+    writeFileSync(join(dir, 'cordis.patch.yml'), '- insert:\n    - id: dsh-icode\n      name: dsh-icode\n      disabled: !!js "!ctx.get(\'profileContext\')"\n')
     writeFileSync(join(dir, 'src', 'index.js'), 'export const ok = 1\n')
     writeFileSync(join(dir, '.github', 'workflows', 'ci.yml'), [
       'name: CI',
@@ -260,7 +269,7 @@ test('package artifact checker validates the tgz and SHA-256 bindings and reject
   mkdirSync(dist)
   const manifest = {name: 'dsh-icode', version: '1.2.3'}
   const required = [
-    'package.json', 'src/index.js', 'src/client.js', 'backend/main.py', 'node_modules/ws/package.json',
+    'package.json', 'src/index.js', 'src/client.js', 'backend/main.py',
     'tests/fixtures/echo/package.json', 'tests/run-web.js', 'docs/DETAIL.md', 'docs/COVERAGE.md',
     'start.cmd', 'start-desktop.cmd', 'scripts/ci/verify.mjs', 'tests/ci/verify.test.js',
   ]
@@ -272,7 +281,15 @@ test('package artifact checker validates the tgz and SHA-256 bindings and reject
   const sumsPath = join(dist, base + '.sha256')
   writeFileSync(sumsPath, sums)
   const good = verifyPackageArtifacts(dir, manifest)
-  assert.match(good.detail, /13 tgz members safe and required; ZIP header, 2\/2 SHA-256 digests/)
+  assert.match(good.detail, /12 tgz members safe and required; ZIP header, 2\/2 SHA-256 digests/)
+
+  // Any bundled node_modules entry must be rejected in zero-dep v2.
+  const withBundledDep = makeTarGz([...required, 'node_modules/ws/package.json'].map(name => ['package/' + name, 'fixture ' + name]))
+  writeFileSync(join(dist, base + '.tgz'), withBundledDep)
+  writeFileSync(sumsPath, sha256(zip) + '  ' + base + '.zip\n' + sha256(withBundledDep) + '  ' + base + '.tgz\n')
+  assert.throws(() => verifyPackageArtifacts(dir, manifest), /unexpected bundled dependency/)
+  writeFileSync(join(dist, base + '.tgz'), tgz)
+  writeFileSync(sumsPath, sums)
 
   writeFileSync(join(dist, base + '.zip'), Buffer.concat([zip, Buffer.from('tampered')]))
   assert.throws(() => verifyPackageArtifacts(dir, manifest), /sha256 mismatch for .*\.zip/)

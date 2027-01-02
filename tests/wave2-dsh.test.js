@@ -8,7 +8,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import test from 'node:test'
 import {Config,validateConfig,normalizedConfig} from '../src/config-schema.js'
-import {apply as applyHost} from '../src/index.js'
+import {apply as applyHost, createNativeToolsView} from '../src/index.js'
 import {Terminals} from '../src/terminal.js'
 import {workingDirectory,pythonPath} from '../src/worker.js'
 import {resolveProfileName,requireLaunchProfile,profileFile,root} from '../scripts/dsh.js'
@@ -142,7 +142,7 @@ test('W2/P2-02 DSH-OPS-10/INT-36: every private CSS token read has an explicit f
   assert.deepEqual(missing, [], 'private token reads without fallback would break when DSH renames a token')
   assert.ok(!all.includes('data-windows-menu'), 'deleted DSH 0.4 marker must not remain in plugin CSS')
   const style = readFileSync(join(dir, 'style.css'), 'utf8')
-  assert.ok(style.includes('var(--dsh-windows-titlebar-height,0px)'))
+  assert.match(style, /var\(--dsh-windows-titlebar-height,\s*0px\)/)
   assert.ok(all.includes('light-dark('), 'native theme-aware colors remain used with fallbacks')
 })
 
@@ -176,6 +176,7 @@ test('W2/P2-04 DSH-OPS-06/INT-08: package.py required set is explicit, covers ne
     'must = ["src/config-schema.js","src/worker.js","src/i18n.js","locale/en.json","locale/zh.json","icon.svg","cordis.patch.yml","README.md","docs/DETAIL.md","docs/DETAIL.en.md","docs/compat/WAVE2-DSH.md","scripts/package.py","backend/viewlock.py"]',
     'absent = [key for key in must if key not in req]',
     'assert not absent, absent',
+    'assert not any(key.startswith("node_modules/") for key in req), [k for k in req if k.startswith("node_modules/")]',
     'tmp = Path(tempfile.mkdtemp())',
     'try:',
     '  try: mod.validate_sources(tmp); raise AssertionError("temp root must fail")',
@@ -275,4 +276,69 @@ test('t42/F-03 DSH-OPS-02: stale profile link and pnpm temp dir cleanup remove o
     assert.ok(existsSync(join(realDir,'package.json')),'real plugin directory must never be deleted by stale-link or temp cleanup')
     assert.ok(existsSync(join(siblingDir,'package.json')),'sibling packages must never be touched by temp cleanup')
   }finally{rmSync(base,{recursive:true,force:true})}
+})
+
+test('v2 nativeToolsView exposes agent-scoped DSH tools, excludes iCode native tools, and reports live bridge status', () => {
+  const cfg = {tools: {}}
+  const agentTools = [
+    {name: 'bash', description: 'native iCode shell'},
+    {name: 'icode_native_tool', description: 'fallback native mirror'},
+    {name: 'web_search', description: 'Search web', parameters: {type: 'object', properties: {q: {type: 'string'}}}},
+    {name: 'dsh_memory', description: 'Memory tool'},
+    {name: 'dsh_memory', description: 'Duplicate ignored'},
+  ]
+  const rootTools = [{name: 'root_only_tool', description: 'Root fallback tool'}]
+  const agentsMap = new Map([
+    ['sess-1', {ctx: {tools: {getAll: () => agentTools}}}],
+    ['sess-cordis', {ctx: {get: key => key === 'tools' ? {getAll: () => [{name: 'cordis_tool', description: 'via ctx.get'}]} : undefined}}],
+  ])
+  const ctx = {
+    get(name) {
+      if (name === 'agents') return {get: id => agentsMap.get(id), list: () => [...agentsMap.values()]}
+      if (name === 'tools') return {getAll: () => rootTools}
+      return undefined
+    },
+  }
+  const view = createNativeToolsView(ctx, () => cfg.tools, false)
+  assert.deepEqual(view.catalog({sessionId: 'sess-1'}).map(t => t.name), ['web_search', 'dsh_memory'])
+  assert.deepEqual(view.catalog({sessionId: 'sess-cordis'}).map(t => t.name), ['cordis_tool'])
+  assert.deepEqual(view.status(), {
+    source: 'dsh-icode config.tools',
+    mode: 'native-open',
+    enabled: true,
+    allow: null,
+    deny: [],
+    problem: false,
+  })
+
+  // Dynamic allow/deny and disabled updates take effect immediately.
+  cfg.tools = {allow: ['dsh_memory'], deny: []}
+  assert.deepEqual(view.catalog({sessionId: 'sess-1'}).map(t => t.name), ['dsh_memory'])
+  assert.equal(view.status().mode, 'explicit-allow')
+  assert.deepEqual(view.status().allow, ['dsh_memory'])
+
+  cfg.tools = {deny: ['web_search']}
+  assert.deepEqual(view.catalog({sessionId: 'sess-1'}).map(t => t.name), ['dsh_memory'])
+
+  cfg.tools = {enabled: false}
+  assert.deepEqual(view.catalog({sessionId: 'sess-1'}), [])
+  assert.equal(view.status().mode, 'disabled')
+  assert.equal(view.status().enabled, false)
+
+  // Falls back to root ctx.get('tools') when no agents have tools.
+  const emptyAgentsCtx = {
+    get(name) {
+      if (name === 'agents') return {get: () => undefined, list: () => []}
+      if (name === 'tools') return {getAll: () => rootTools}
+      return undefined
+    },
+  }
+  const rootView = createNativeToolsView(emptyAgentsCtx, () => ({}), false)
+  assert.deepEqual(rootView.catalog().map(t => t.name), ['root_only_tool'])
+
+  // Safe mode forces empty catalog and mode='safe-mode', enabled=false.
+  const safeView = createNativeToolsView(ctx, () => ({enabled: true}), true)
+  assert.deepEqual(safeView.catalog({sessionId: 'sess-1'}), [])
+  assert.equal(safeView.status().mode, 'safe-mode')
+  assert.equal(safeView.status().enabled, false)
 })

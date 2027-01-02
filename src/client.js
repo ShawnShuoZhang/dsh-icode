@@ -4,7 +4,6 @@
 ;(function bootstrapClient() {
   const i18n = globalThis.__DSH_ICODE_I18N__
   let tr = (key, params) => (i18n ? i18n.t(key, params) : key)
-  const bi = (zh, en) => ((i18n?.active || 'zh') === 'zh' ? zh : en)
 
   const loader = window.__ModuleLoader__
   if (!loader || typeof loader.load !== 'function') {
@@ -29,7 +28,7 @@
 
       function loadUi(require) {
         const names = [
-          'Button', 'Tooltip', 'Menu', 'UserMessageBubble', 'writeClipboard',
+          'Button', 'Pill', 'Switch', 'Input', 'Tooltip', 'Menu', 'UserMessageBubble', 'writeClipboard',
           'IconInfoOutlineRegular', 'IconTerminalOutlineRegular', 'IconClockOutlineRegular', 'IconQuestionOutlineRegular',
           'IconFilesDiffOutlineRegular', 'IconDatabaseOutlineRegular', 'IconGaugeOutlineRegular', 'IconSettingsOutlineRegular',
           'IconQuestionOutlineMedium', 'IconFilesDiffOutlineMedium', 'IconCheckOutlineRegular', 'IconCopyOutlineRegular',
@@ -58,6 +57,28 @@
         const fallbacks = {
           Button: ({ children, onClick, disabled, title, variant, size, ...rest }) =>
             h('button', { type: 'button', onClick, disabled, title, ...rest }, children),
+          Pill: ({ children, active, onClick, disabled, className, ...rest }) =>
+            h('button', {
+              type: 'button',
+              className,
+              'data-active': active ? 'true' : undefined,
+              'aria-pressed': active !== undefined ? !!active : undefined,
+              disabled,
+              onClick,
+              ...rest,
+            }, children),
+          Switch: ({ checked, onChange, label, disabled, className, ...rest }) =>
+            h('label', { className: className || 'di-ui-fallback-switch' },
+              h('input', {
+                type: 'checkbox',
+                checked: !!checked,
+                disabled,
+                onChange: e => onChange?.(!!e.target.checked),
+                ...rest,
+              }),
+              label && h('span', null, label)),
+          Input: ({ value, onChange, ...rest }) =>
+            h('input', { value, onChange, ...rest }),
           Tooltip: ({ children }) => children,
           Menu: ({ open, anchor, items = [], onSelect, onClose }) =>
             h('span', { className: 'di-ui-fallback-menu' }, anchor, open && h('div', { role: 'menu' },
@@ -65,8 +86,9 @@
                 type: 'button',
                 role: 'menuitem',
                 key: item.id || index,
+                disabled: item.disabled,
                 onClick: () => { onSelect?.(item.id, item); onClose?.() },
-              }, item.label)))),
+              }, item.icon, item.label)))),
           UserMessageBubble: ({ children, className }) => h('div', { className }, children),
           writeClipboard: async text => {
             try { await navigator.clipboard.writeText(text); return true } catch { return false }
@@ -74,7 +96,7 @@
         }
         const out = {}
         const missing = []
-        const componentExports = new Set(['Button', 'Tooltip', 'Menu', 'UserMessageBubble'])
+        const componentExports = new Set(['Button', 'Pill', 'Switch', 'Input', 'Tooltip', 'Menu', 'UserMessageBubble'])
         const isComponentObject = value => {
           if (typeof value !== 'object' || value === null || typeof value.$$typeof !== 'symbol') return false
           const tag = value.$$typeof
@@ -112,7 +134,7 @@
 
       const sideGuide = {
         btw: { order: 40, title: () => tr('k0625'), description: () => tr('k0092'), icon: ui.IconQuestionOutlineMedium },
-        diff: { order: 50, title: () => bi('改动审阅', 'Diff review'), description: () => tr('k0093'), icon: ui.IconFilesDiffOutlineMedium },
+        diff: { order: 50, title: () => tr('k1750'), description: () => tr('k0093'), icon: ui.IconFilesDiffOutlineMedium },
       }
 
       function Icon({ path, size = 17 }) {
@@ -226,44 +248,49 @@
         const currentDeny = deny.length ? deny.join(', ') : tr('k0134')
         return h('div', {
           'data-dsh-tools-config': '',
+          'data-dsh-plugin': 'dsh-icode',
+          'data-dsh-part': 'panel',
           className: 'di-dsh-tools-config',
-          style: { display: 'grid', gap: '10px', maxWidth: '620px', padding: '10px 0', fontSize: '13px', lineHeight: '1.5' },
         },
-        h('p', { style: { margin: 0 } }, tr('k0135')),
-        h('label', { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
-          h('input', {
-            type: 'checkbox',
+        h('p', { className: 'di-config-desc' }, tr('k0135')),
+        h('div', { className: 'di-config-toggle' },
+          h(ui.Switch, {
             'data-config-enabled': '',
             checked: enabled,
             disabled: !writable || saving,
-            onChange: e => setEnabled(!!e.target.checked),
-          }),
-          tr('k0136')),
-        h('label', { style: { display: 'grid', gap: '4px' } }, tr('k0137'),
+            label: tr('k0136'),
+            onChange: next => setEnabled(typeof next === 'boolean' ? next : !!(next?.target ? next.target.checked : next)),
+          })),
+        h('label', { className: 'di-config-field' }, tr('k0137'),
           h('textarea', {
             'data-config-allow': '',
+            className: 'di-config-textarea',
             rows: 3,
             value: allowDraft,
             disabled: !writable || saving,
             spellCheck: false,
             onChange: e => setAllowDraft(e.target.value),
-            style: { width: '100%', fontFamily: 'monospace' },
           })),
-        h('label', { style: { display: 'grid', gap: '4px' } }, tr('k0138'),
+        h('label', { className: 'di-config-field' }, tr('k0138'),
           h('textarea', {
             'data-config-deny': '',
+            className: 'di-config-textarea',
             rows: 2,
             value: denyDraft,
             disabled: !writable || saving,
             spellCheck: false,
             onChange: e => setDenyDraft(e.target.value),
-            style: { width: '100%', fontFamily: 'monospace' },
           })),
-        h('div', { style: { display: 'flex', gap: '10px', alignItems: 'center' } },
-          h('button', { type: 'button', 'data-config-save': '', disabled: !writable || saving, onClick: save },
-            saving ? tr('k0139') : tr('k0140')),
-          h('span', { 'data-config-message': '', 'aria-live': 'polite' }, message)),
-        h('p', { 'data-config-current': '', style: { margin: 0, opacity: 0.82 } },
+        h('div', { className: 'di-config-actions' },
+          h(ui.Button, {
+            variant: 'primary',
+            size: 'sm',
+            'data-config-save': '',
+            disabled: !writable || saving,
+            onClick: save,
+          }, saving ? tr('k0139') : tr('k0140')),
+          h('span', { 'data-config-message': '', className: 'di-config-message', 'aria-live': 'polite' }, message)),
+        h('p', { 'data-config-current': '', className: 'di-config-current' },
           tr('k0141') + String(currentEnabled) + ' · allow ' + currentAllow + ' · deny ' + currentDeny))
       }
 
@@ -280,8 +307,8 @@
           if (i18n && locale && typeof locale.register === 'function' &&
               typeof locale.bind === 'function' && typeof locale.getSnapshot === 'function') {
             try {
-              ctx.effect(() => locale.register('dsh-icode', { zh: i18n.ZH, en: i18n.EN }), 'dsh-icode: locale dictionaries')
-              const officialT = locale.bind('dsh-icode')
+              ctx.effect(() => locale.register('dsh-icode',{zh:i18n.ZH,en:i18n.EN}), 'dsh-icode: locale dictionaries')
+              const officialT=locale.bind('dsh-icode')
               const syncLocale = snapshot => {
                 const active = snapshot?.active || locale.getSnapshot()?.active || 'en'
                 i18n.bindOfficial(officialT, active)
@@ -291,10 +318,13 @@
               }
               ctx.effect(() => {
                 const off = typeof locale.subscribe === 'function'
-                  ? locale.subscribe(() => syncLocale(locale.getSnapshot()))
+                  ? locale.subscribe(()=>syncLocale(locale.getSnapshot()))
                   : null
                 const eventOff = typeof ctx.on === 'function' ? ctx.on('locale/change', syncLocale) : null
+                const onLocale = () => { api.panel?.refresh?.() }
+                window.addEventListener('icode:locale', onLocale)
                 return () => {
+                  window.removeEventListener('icode:locale', onLocale)
                   try { off?.() } catch {}
                   try { eventOff?.() } catch {}
                 }
@@ -657,10 +687,7 @@
             const target = targetEngine === 'icode' ? 'icode' : 'dsh'
             if (sid && switchingSessions.has(sid)) return
             if (sid && api.running.has(sid)) {
-              notifyToast(bi(
-                '请等待当前回复完成后再切换引擎',
-                'Wait for the current turn to finish before switching engines'
-              ))
+              notifyToast(tr('k1747'))
               return
             }
             if (!sid) {
@@ -675,9 +702,7 @@
                 } else if (typeof api.request === 'function') {
                   await api.request('bridge/setDefaultEngine', { engine: target })
                 }
-                notifyToast(target === 'icode'
-                  ? bi('默认引擎已设为 iCode', 'Default engine set to iCode')
-                  : bi('默认引擎已设为 DSH', 'Default engine set to DSH'))
+                notifyToast(target === 'icode' ? tr('k1751') : tr('k1752'))
               } catch (err) {
                 defaultEngineRef.current = prevDefault
                 notifyPresetListeners()
@@ -706,18 +731,12 @@
               if (nextEngine === 'icode') {
                 const pendingTurns = Number(res?.pendingDshTurns || 0)
                 notifyToast(pendingTurns > 0
-                  ? bi(
-                    '已切换至 iCode · 下轮将自动注入前 ' + pendingTurns + ' 轮 DSH 上下文',
-                    'Switched to iCode · Next turn injects ' + pendingTurns + ' prior DSH turn(s)'
-                  )
-                  : bi('已切换至 iCode', 'Switched to iCode') + modelSuffix)
+                  ? tr('k1753') + pendingTurns + tr('k1754')
+                  : tr('k1755') + modelSuffix)
               } else {
                 notifyToast(!res?.isBlank
-                  ? bi(
-                    '已切换至 DSH · 已无缝继承全部对话上下文',
-                    'Switched to DSH · Full conversation context preserved'
-                  )
-                  : bi('已切换至 DSH', 'Switched to DSH') + modelSuffix)
+                  ? tr('k1756')
+                  : tr('k1757') + modelSuffix)
               }
             } catch (err) {
               reportError(err)
@@ -870,29 +889,29 @@
 
           // 5. Slot injection helper with settle-window diagnostics.
           const slotLabels = {
-            'conversation.chat.user-actions': tr('k0158'),
-            'conversation.input.overlay': tr('k0159'),
-            'conversation.session.panel.activity.icon': tr('k0160'),
-            'conversation.input.model.options': tr('k0162'),
-            'contextMenu.icon': tr('k0163'),
-            'sidebar.right.pane.tab': tr('k0164'),
-            'sidebar.right.pane.tab.title': tr('k0165'),
-            'main': tr('k0166'),
-            'sidebar.footer.action': tr('k0167'),
-            'conversation.session.header.actions': tr('k0168'),
-            'conversation.view': tr('k0170'),
-            'sidebar.session.action': tr('k0171'),
+            'conversation.chat.user-actions': () => tr('k0158'),
+            'conversation.input.overlay': () => tr('k0159'),
+            'conversation.session.panel.activity.icon': () => tr('k0160'),
+            'conversation.input.model.options': () => tr('k0162'),
+            'contextMenu.icon': () => tr('k0163'),
+            'sidebar.right.pane.tab': () => tr('k0164'),
+            'sidebar.right.pane.tab.title': () => tr('k0165'),
+            'main': () => tr('k0166'),
+            'sidebar.footer.action': () => tr('k0167'),
+            'conversation.session.header.actions': () => tr('k0168'),
+            'conversation.view': () => tr('k0170'),
           }
+          const slotLabel = name => (typeof slotLabels[name] === 'function' ? slotLabels[name]() : name)
           const slotWarned = new Set()
           const slotsInject = typeof ctx.slots?.inject === 'function' ? ctx.slots.inject.bind(ctx.slots) : null
           const slotSettleMs = 1000
-          const injectSlot = (name, callback) => {
+          const injectSlot = (name, callback, opts = {}) => {
+            const optional = opts?.optional === true
             const feature = 'slot.' + name
-            const label = slotLabels[name] || name
             if (!slotsInject) {
-              if (!slotWarned.has(feature)) {
+              if (!optional && !slotWarned.has(feature)) {
                 slotWarned.add(feature)
-                report(feature, 'DSH slot "' + name + tr('k0172') + label + tr('k0173'))
+                report(feature, 'DSH slot "' + name + tr('k0172') + slotLabel(name) + tr('k0173'))
               }
               return () => {}
             }
@@ -914,15 +933,17 @@
                 return callback()
               })
             } catch (error) {
-              report(feature, 'DSH slot "' + name + tr('k0172') + label + tr('k0174') + (error?.message || error) + tr('k0175'))
+              if (!optional) {
+                report(feature, 'DSH slot "' + name + tr('k0172') + slotLabel(name) + tr('k0174') + (error?.message || error) + tr('k0175'))
+              }
               return () => {}
             }
-            if (!active) {
+            if (!active && !optional) {
               const settle = () => {
                 pendingTimer = null
                 if (active || disposed || slotWarned.has(feature)) return
                 slotWarned.add(feature)
-                report(feature, 'DSH slot "' + name + tr('k0172') + label + tr('k0176'))
+                report(feature, 'DSH slot "' + name + tr('k0172') + slotLabel(name) + tr('k0176'))
               }
               pendingTimer = typeof setTimeout === 'function'
                 ? setTimeout(settle, slotSettleMs)
@@ -941,67 +962,18 @@
           // Native React Components (scoped cleanly to iCode sessions where needed)
           // =========================================================================
 
-          // [0] Top-Left [ DSH | iCode ] Segmented Engine Switcher (above "New Session")
-          function EngineSwitcher({ wide, collapsed, children }) {
-            useLocaleTick()
-            const sid = activeSessionId()
-            const activeEngine = useSessionEngine(ctx, sid)
-            const isWide = wide !== undefined ? wide !== false : collapsed !== true
-            const isBusy = Boolean(sid && switchingSessions.has(sid))
-            if (!isWide) {
-              const nextEngine = activeEngine === 'icode' ? 'dsh' : 'icode'
-              return h('div', { className: 'di-stack di-narrow' },
-                h('div', {
-                  role: 'group',
-                  'aria-label': bi('切换引擎', 'Switch engine'),
-                  className: 'di-tabs di-tabs-compact',
-                  'data-icode-switcher': '',
-                },
-                h('button', {
-                  type: 'button',
-                  'data-backend': activeEngine,
-                  'aria-pressed': true,
-                  disabled: isBusy,
-                  title: activeEngine === 'icode'
-                    ? bi('当前：iCode · 点击切换至 DSH（保留上下文）', 'Current: iCode · Click to switch to DSH (keeps context)')
-                    : bi('当前：DSH · 点击切换至 iCode（自动注入上下文）', 'Current: DSH · Click to switch to iCode (auto-injects context)'),
-                  onClick: () => void performSwitch(nextEngine),
-                }, activeEngine === 'icode' ? 'iC' : 'DSH')),
-                children)
-            }
-            return h('div', { className: 'di-stack' },
-              h('div', {
-                role: 'group',
-                'aria-label': bi('切换引擎', 'Switch engine'),
-                className: 'di-tabs',
-                'data-icode-switcher': '',
-              },
-              ...[['dsh', 'DSH'], ['icode', 'iCode']].map(([id, label]) => h('button', {
-                key: id,
-                type: 'button',
-                'data-backend': id,
-                'aria-pressed': activeEngine === id,
-                disabled: isBusy,
-                title: id === 'dsh'
-                  ? bi('切换至 DeepSeek Harness（保留上下文）', 'Switch to DeepSeek Harness (keeps context)')
-                  : bi('切换至 iCode（自动注入上下文）', 'Switch to iCode (auto-injects context)'),
-                onClick: () => void performSwitch(id),
-              }, label))),
-              children)
-          }
-
-          // [1] Session Header Engine Pill (always visible) + iCode Control Bar (on iCode sessions)
+          // [0 & 1] Official DSH Pill Engine Toggle (Hero options & Session header)
           function EnginePill({ engine, busy, onToggle }) {
             useLocaleTick()
             const isIcode = engine === 'icode'
-            const label = isIcode
-              ? bi('当前引擎：iCode · 点击切换至 DSH（保留上下文）', 'Active engine: iCode · Click to switch to DSH (keeps context)')
-              : bi('当前引擎：DSH · 点击切换至 iCode（自动注入上下文）', 'Active engine: DSH · Click to switch to iCode (auto-injects context)')
-            return h('button', {
-              type: 'button',
+            const label = isIcode ? tr('k1758') : tr('k1759')
+            return h(ui.Pill, {
+              active: isIcode,
               className: 'di-engine-pill',
               'data-engine': engine,
               'data-icode-engine-pill': '',
+              'data-dsh-plugin': 'dsh-icode',
+              'data-dsh-part': 'toolbar',
               disabled: busy,
               'aria-label': label,
               title: label,
@@ -1009,50 +981,241 @@
             },
             h('span', { className: 'di-engine-dot', 'aria-hidden': 'true' }),
             h('span', { className: 'di-engine-label' }, isIcode ? 'iCode' : 'DSH'),
-            h('span', { className: 'di-engine-swap', 'aria-hidden': 'true' }, '⇄'))
+            h('span', { className: 'di-engine-swap', 'aria-hidden': 'true' }, '\u21c4'))
+          }
+
+          function HeroEngineOption({ sessionId }) {
+            const sid = sessionId || activeSessionId()
+            const engine = useSessionEngine(ctx, sid)
+            const isBusy = Boolean(sid && switchingSessions.has(sid))
+            return h(EnginePill, {
+              sessionId: sid,
+              engine,
+              busy: isBusy,
+              onToggle: () => void performSwitch(engine === 'icode' ? 'dsh' : 'icode', sid),
+            })
           }
 
           function HeaderActions({ sessionId, navigation }) {
             const engine = useSessionEngine(ctx, sessionId)
             const isBusy = Boolean(sessionId && switchingSessions.has(sessionId))
-            return h('div', { className: 'di-header-cluster', 'data-engine': engine },
-              h(EnginePill, {
-                sessionId,
-                engine,
-                busy: isBusy,
-                onToggle: () => void performSwitch(engine === 'icode' ? 'dsh' : 'icode', sessionId),
-              }),
-              engine === 'icode' && h(IcodeHeaderBar, { sessionId, navigation }))
+            const clusterRef = useRef(null)
+
+            // Resolve semantic conflict with DSH's static preset badge on hot-swapped sessions:
+            // mark stale sibling "Standard" / "\u6807\u51c6\u6a21\u5f0f" (when engine === 'icode')
+            // or stale "iCode" (when engine === 'dsh') outside .di-header-cluster.
+            useLayoutEffect(() => {
+              const cluster = clusterRef.current
+              if (!cluster || typeof cluster.closest !== 'function') return
+              const header = cluster.closest('header') || cluster.closest('[data-slot="conversation.session.header"]')
+              if (!header || typeof header.querySelectorAll !== 'function') return
+              const marked = new Set()
+              const standardTexts = new Set(['\u6807\u51c6\u6a21\u5f0f', 'standard', 'standard mode'])
+              const isStaleText = raw => {
+                const text = String(raw || '').trim()
+                if (!text) return false
+                if (engine === 'icode') return standardTexts.has(text.toLowerCase())
+                return text === 'iCode'
+              }
+              const clearMarked = () => {
+                for (const el of marked) {
+                  try { el.removeAttribute('data-di-superseded-preset') } catch {}
+                }
+                marked.clear()
+              }
+              const sync = () => {
+                const next = new Set()
+                const nodes = header.querySelectorAll('span, div, button, a, p')
+                for (const el of nodes) {
+                  if (cluster.contains(el) || el.contains(cluster)) continue
+                  if (el.closest?.('[data-dsh-plugin="dsh-icode"]')) continue
+                  if (el.matches?.('h1, h2, h3, h4, input, textarea, [data-session-title]')) continue
+                  const text = (el.textContent || '').trim()
+                  if (!isStaleText(text)) continue
+                  let target = el
+                  while (target.parentElement && target.parentElement !== header) {
+                    const parent = target.parentElement
+                    if (parent.contains(cluster)) break
+                    if (parent.hasAttribute?.('data-slot') || parent.hasAttribute?.('data-session-title')) break
+                    if ((parent.textContent || '').trim() !== text) break
+                    if (parent.children.length > 2) break
+                    const pr = typeof parent.getBoundingClientRect === 'function' ? parent.getBoundingClientRect() : null
+                    if (pr && pr.width > 220) break
+                    target = parent
+                  }
+                  if (!target.matches?.('h1, h2, h3, h4, [data-session-title]')) next.add(target)
+                }
+                for (const el of [...marked]) {
+                  if (!next.has(el)) {
+                    try { el.removeAttribute('data-di-superseded-preset') } catch {}
+                    marked.delete(el)
+                  }
+                }
+                for (const el of next) {
+                  if (el.getAttribute('data-di-superseded-preset') !== 'true') {
+                    el.setAttribute('data-di-superseded-preset', 'true')
+                  }
+                  marked.add(el)
+                }
+              }
+              sync()
+              const mo = typeof MutationObserver === 'function' ? new MutationObserver(sync) : null
+              mo?.observe(header, { childList: true, subtree: true, characterData: true })
+              return () => {
+                mo?.disconnect()
+                clearMarked()
+              }
+            }, [engine, sessionId])
+
+            return h('div', {
+              ref: clusterRef,
+              className: 'di-header-cluster',
+              'data-engine': engine,
+              'data-dsh-plugin': 'dsh-icode',
+              'data-dsh-part': 'header',
+            },
+            h(EnginePill, {
+              sessionId,
+              engine,
+              busy: isBusy,
+              onToggle: () => void performSwitch(engine === 'icode' ? 'dsh' : 'icode', sessionId),
+            }),
+            engine === 'icode' && h(IcodeHeaderBar, { sessionId, navigation, clusterRef }))
           }
 
-          function IcodeHeaderBar({ sessionId, navigation }) {
+          function IcodeHeaderBar({ sessionId, navigation, clusterRef }) {
             useLocaleTick()
             useLayoutEffect(() => api.panel?.connectSession?.(sessionId, navigation), [sessionId, navigation])
             const barRef = useRef(null)
-            const [tight, setTight] = useState(false)
+            const [tier, setTier] = useState(0)
+            const [agentOpen, setAgentOpen] = useState(false)
+            const [modeOpen, setModeOpen] = useState(false)
+            const [overflowOpen, setOverflowOpen] = useState(false)
+            const [overflowView, setOverflowView] = useState('root')
+            const keepOverflowOpenRef = useRef(false)
+            const overflowGuardRef = useRef({ minHeaderW: 0, minTier: 0 })
+
             useLayoutEffect(() => {
-              const el = barRef.current
-              if (!el || typeof ResizeObserver !== 'function') return
-              const pane = el.closest('header')
-                || el.closest('[data-conversation-content]')
-                || el.closest('[data-slot="conversation.session.header"]')
-                || el.closest('main')
-              if (!pane) return
-              const sync = () => {
-                const w = pane.clientWidth
-                if (!w) return
-                if (w < 780) el.dataset.compact = 'true'
-                else delete el.dataset.compact
-                const isTight = w < 620
-                if (isTight) el.dataset.tight = 'true'
-                else delete el.dataset.tight
-                setTight(isTight)
+              const bar = barRef.current
+              const cluster = clusterRef?.current || bar?.closest?.('.di-header-cluster')
+              if (!bar || !cluster || typeof ResizeObserver !== 'function') return
+              const header = cluster.closest('header')
+                || cluster.closest('[data-slot="conversation.session.header"]')
+                || cluster.closest('[data-conversation-content]')
+                || cluster.closest('main')
+              if (!header) return
+              let raf = 0
+              const computeAvail = () => {
+                const headerRect = header.getBoundingClientRect()
+                const clusterRect = cluster.getBoundingClientRect()
+                if (!headerRect.width) return null
+                // Locate the rightmost non-dsh-icode utility container in the same header row
+                // (elements following .di-header-cluster's parent slot container).
+                let rightUtilitiesLeft = null
+                let cur = cluster
+                while (cur && cur !== header) {
+                  let sib = cur.nextElementSibling
+                  while (sib) {
+                    if (!sib.closest?.('[data-dsh-plugin="dsh-icode"]') && !sib.querySelector?.('[data-dsh-plugin="dsh-icode"]')) {
+                      const cs = typeof getComputedStyle === 'function' ? getComputedStyle(sib) : null
+                      if (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')) {
+                        const r = sib.getBoundingClientRect()
+                        const hasInteractive = sib.matches?.('button, a, [role="button"]')
+                          || !!sib.querySelector?.('button, a, [role="button"]')
+                          || Boolean((sib.textContent || '').trim())
+                        if (r.width > 0 && r.height > 0 && hasInteractive && r.left >= clusterRect.left) {
+                          if (rightUtilitiesLeft === null || r.left < rightUtilitiesLeft) {
+                            rightUtilitiesLeft = r.left
+                          }
+                        }
+                      }
+                    }
+                    sib = sib.nextElementSibling
+                  }
+                  cur = cur.parentElement
+                }
+                const clusterOffsetLeft = Math.max(0, clusterRect.left - headerRect.left)
+                let avail = rightUtilitiesLeft !== null
+                  ? (rightUtilitiesLeft - clusterRect.left - 12)
+                  : (header.clientWidth - clusterOffsetLeft - 140)
+                // If a flex-grow sibling immediately before our slot expanded when we collapsed,
+                // include its recoverable spare width so growing the window restores higher tiers.
+                let branch = cluster
+                while (branch.parentElement && branch.parentElement !== header) branch = branch.parentElement
+                const prev = branch.previousElementSibling
+                if (prev && typeof getComputedStyle === 'function') {
+                  const grow = parseFloat(getComputedStyle(prev).flexGrow || '0')
+                  if (grow > 0) {
+                    const pr = prev.getBoundingClientRect()
+                    let needed = 0
+                    for (const child of prev.children) {
+                      const cr = child.getBoundingClientRect()
+                      if (cr.width > 0) needed += Math.min(cr.width, 180) + 6
+                    }
+                    const spare = Math.max(0, pr.width - Math.min(needed || 160, 220))
+                    avail += spare
+                  }
+                }
+                const pillEl = cluster.querySelector('[data-icode-engine-pill]')
+                const pillW = pillEl ? pillEl.getBoundingClientRect().width + 6 : 0
+                const barAvail = avail - pillW
+                const rightLimit = rightUtilitiesLeft !== null ? rightUtilitiesLeft - 4 : headerRect.right - 4
+                const colliding = clusterRect.right > rightLimit
+                return { barAvail, headerW: header.clientWidth, colliding }
               }
-              const ro = new ResizeObserver(sync)
-              ro.observe(pane)
+              const sync = () => {
+                raf = 0
+                const m = computeAvail()
+                if (!m) return
+                let nextTier = m.barAvail >= 460 ? 0 : m.barAvail >= 320 ? 1 : m.barAvail >= 200 ? 2 : 3
+                const guard = overflowGuardRef.current
+                if (m.colliding) {
+                  setTier(prev => {
+                    const bumped = Math.min(3, Math.max(nextTier, prev + 1))
+                    guard.minTier = bumped
+                    guard.minHeaderW = m.headerW + 24
+                    return bumped
+                  })
+                  return
+                }
+                if (guard.minTier > 0 && m.headerW < guard.minHeaderW) {
+                  nextTier = Math.max(nextTier, guard.minTier)
+                } else if (m.headerW >= guard.minHeaderW) {
+                  guard.minTier = 0
+                  guard.minHeaderW = 0
+                }
+                setTier(prev => (prev === nextTier ? prev : nextTier))
+              }
+              const schedule = () => {
+                if (!raf) raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(sync) : (sync(), 0)
+              }
+              const ro = new ResizeObserver(schedule)
+              ro.observe(header)
+              ro.observe(cluster)
               sync()
-              return () => ro.disconnect()
-            }, [])
+              return () => {
+                ro.disconnect()
+                if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
+              }
+            }, [clusterRef])
+
+            useLayoutEffect(() => {
+              const bar = barRef.current
+              if (!bar) return
+              bar.dataset.tier = String(tier)
+              if (tier >= 1) bar.dataset.compact = 'true'
+              else delete bar.dataset.compact
+              if (tier >= 2) bar.dataset.tight = 'true'
+              else delete bar.dataset.tight
+            }, [tier])
+
+            useEffect(() => {
+              setAgentOpen(false)
+              setModeOpen(false)
+              setOverflowOpen(false)
+              setOverflowView('root')
+            }, [sessionId, tier])
+
             const [agents, setAgents] = useState([])
             const [currentAgent, setCurrentAgent] = useState('')
             const [mode, setMode] = useState('manual')
@@ -1175,8 +1338,7 @@
               }
             }, [sessionId])
 
-            const onAgentChange = async ev => {
-              const next = ev.target.value
+            const selectAgent = async next => {
               if (!next || next === currentAgent) return
               const prev = currentAgent
               setCurrentAgent(next)
@@ -1202,8 +1364,8 @@
               }
             }
 
-            const onModeChange = async ev => {
-              const next = normalizeMode(ev.target.value)
+            const selectMode = async rawNext => {
+              const next = normalizeMode(rawNext)
               if (next === mode) return
               const prev = mode
               setMode(next)
@@ -1230,105 +1392,312 @@
               }
             }
 
+            const modeLabels = { manual: tr('k0798'), auto: tr('k0799'), bypass: tr('k0357') }
+            const modeLabel = modeLabels[mode] || tr('k0798')
             const baseShieldTitle = sandbox?.active ? tr('k0095') : sandbox?.warning ? tr('k0096') : tr('k0097')
             const shieldTitle = baseShieldTitle
               + (sandbox?.mechanism ? ' (' + sandbox.mechanism + ')' : '')
               + (sandbox?.warning && sandbox?.reasons?.length ? ' · ' + sandbox.reasons.join('; ') : '')
             const agentList = agents.length ? agents : [{ id: currentAgent || 'Code', label: currentAgent || 'Code' }]
+            const activeAgentId = currentAgent || agentList[0].id
+            const activeAgentLabel = agentList.find(a => a.id === activeAgentId)?.label || activeAgentId
+            const checkSpacer = () => h('span', {
+              className: 'di-menu-check-spacer',
+              style: { display: 'inline-block', width: '14px', height: '14px' },
+              'aria-hidden': 'true',
+            })
+            const agentMenuItems = agentList.map(item => ({
+              id: item.id,
+              label: item.label,
+              icon: item.id === activeAgentId ? h(ui.IconCheckOutlineRegular, { size: 14 }) : checkSpacer(),
+            }))
+            const modeMenuItems = [
+              ['manual', tr('k0798')],
+              ['auto', tr('k0799')],
+              ['bypass', tr('k0357')],
+            ].map(([id, label]) => ({
+              id,
+              label,
+              icon: id === mode ? h(ui.IconCheckOutlineRegular, { size: 14 }) : checkSpacer(),
+            }))
+            const statusTextFull = pendingCount
+              ? tr('k0105') + pendingCount
+              : status || (tools == null ? tr('k0106') : tools + tr('k0107'))
+            const statusTextShort = pendingCount
+              ? tr('k0105') + pendingCount
+              : status || (tools == null ? tr('k0106') : tools + tr('k1762'))
 
-            return h('div', { ref: barRef, className: 'di-header-bar di-state', 'data-icode-header': '' },
-              // iCode Agent selector
-              h('select', {
-                className: 'di-header-select',
+            const buildOverflowItems = () => {
+              if (overflowView === 'agent') {
+                return [
+                  { id: 'submenu:back', label: '\u2190 ' + tr('k0547') },
+                  { type: 'separator', id: 'sep-agent-back' },
+                  ...agentList.map(item => ({
+                    id: 'agent:' + item.id,
+                    label: item.label,
+                    icon: item.id === activeAgentId ? h(ui.IconCheckOutlineRegular, { size: 14 }) : checkSpacer(),
+                  })),
+                ]
+              }
+              if (overflowView === 'mode') {
+                return [
+                  { id: 'submenu:back', label: '\u2190 ' + tr('k0547') },
+                  { type: 'separator', id: 'sep-mode-back' },
+                  ...[['manual', tr('k0798')], ['auto', tr('k0799')], ['bypass', tr('k0357')]].map(([id, label]) => ({
+                    id: 'mode:' + id,
+                    label,
+                    icon: id === mode ? h(ui.IconCheckOutlineRegular, { size: 14 }) : checkSpacer(),
+                  })),
+                ]
+              }
+              const items = []
+              if (tier >= 3) {
+                items.push(
+                  { id: 'submenu:agent', label: 'Agent: ' + activeAgentLabel + ' \u203a', icon: h(ui.IconAgentPresetOutlineRegular, { size: 14 }) },
+                  { id: 'submenu:mode', label: tr('k0631') + ': ' + modeLabel + ' \u203a', icon: h(ui.IconSlidersTwoOutlineRegular, { size: 14 }) },
+                  { type: 'separator', id: 'sep-tier3' },
+                )
+              }
+              if (waiting) {
+                items.push({ id: 'action:workflow', label: tr('k0102'), icon: h(ui.IconHubOutlineRegular, { size: 14 }) })
+              }
+              items.push(
+                { id: 'action:diff', label: tr('k1750'), icon: h(ui.IconFilesDiffOutlineRegular, { size: 14 }) },
+                { id: 'action:btw', label: tr('k0625'), icon: h(ui.IconQuestionOutlineRegular, { size: 14 }) },
+                {
+                  id: 'action:sandbox',
+                  label: tr('k0632') + (sandbox?.warning ? ' · ' + tr('k0098') : ''),
+                  icon: h(ui.IconShieldOutlineRegular, { size: 14 }),
+                },
+                {
+                  id: 'action:status',
+                  label: statusTextFull,
+                  icon: h(ui.IconSettingsOutlineRegular, { size: 14 }),
+                },
+              )
+              if (hooks > 0) {
+                items.push({ id: 'action:hookLog', label: tr('k0100') + hooks, icon: h(ui.IconLinkOutlineRegular, { size: 14 }) })
+              }
+              if (branch) {
+                items.push(
+                  { type: 'separator', id: 'sep-branch' },
+                  { id: 'info:branch', label: 'Git · ' + branch, icon: h(ui.IconGitBranchOutlineRegular, { size: 14 }), disabled: true },
+                )
+              }
+              return items
+            }
+
+            const onOverflowSelect = id => {
+              if (id === 'submenu:agent') {
+                keepOverflowOpenRef.current = true
+                setOverflowView('agent')
+                setOverflowOpen(true)
+                return
+              }
+              if (id === 'submenu:mode') {
+                keepOverflowOpenRef.current = true
+                setOverflowView('mode')
+                setOverflowOpen(true)
+                return
+              }
+              if (id === 'submenu:back') {
+                keepOverflowOpenRef.current = true
+                setOverflowView('root')
+                setOverflowOpen(true)
+                return
+              }
+              setOverflowOpen(false)
+              setOverflowView('root')
+              if (id.startsWith('agent:')) {
+                void selectAgent(id.slice('agent:'.length))
+              } else if (id.startsWith('mode:')) {
+                void selectMode(id.slice('mode:'.length))
+              } else if (id === 'action:workflow' && waiting) {
+                api.panel?.open('workflow', { sessionId, key: waiting.key })
+              } else if (id === 'action:diff') {
+                api.panel?.open('diff', { sessionId })
+              } else if (id === 'action:btw') {
+                api.panel?.open('btw', { sessionId })
+              } else if (id === 'action:sandbox') {
+                api.panel?.open('sandbox', { sessionId })
+              } else if (id === 'action:hookLog') {
+                api.panel?.open('hookLog', { sessionId })
+              } else if (id === 'action:status') {
+                if (pendingCount) api.panel?.open('requests', { sessionId })
+                else api.panel?.open(status ? 'tasks' : 'runtime', { sessionId })
+              }
+            }
+
+            const renderAgentMenu = () => h(ui.Menu, {
+              open: agentOpen,
+              portal: true,
+              side: 'bottom',
+              autoFocus: true,
+              items: agentMenuItems,
+              onClose: () => setAgentOpen(false),
+              onSelect: id => {
+                setAgentOpen(false)
+                void selectAgent(id)
+              },
+              anchor: h(ui.Button, {
+                variant: 'ghost',
+                size: 'sm',
+                className: 'di-header-trigger',
+                'data-icode-agent-trigger': '',
                 'aria-label': tr('k0267'),
-                title: 'iCode Agent',
-                value: currentAgent || agentList[0].id,
+                'aria-haspopup': 'menu',
+                'aria-expanded': agentOpen,
+                title: 'iCode Agent · ' + activeAgentLabel,
                 disabled: switching,
-                onChange: onAgentChange,
-              }, agentList.map(item => h('option', { key: item.id, value: item.id }, item.label))),
+                onClick: () => {
+                  setModeOpen(false)
+                  setOverflowOpen(false)
+                  setAgentOpen(v => !v)
+                },
+              },
+              h('span', { className: 'di-trigger-label' }, activeAgentLabel),
+              h(ui.IconChevronDownOutlineRegular, { size: 12 })),
+            })
 
-              // iCode Approval Mode selector
-              h('select', {
-                className: 'di-header-select',
+            const renderModeMenu = () => h(ui.Menu, {
+              open: modeOpen,
+              portal: true,
+              side: 'bottom',
+              autoFocus: true,
+              items: modeMenuItems,
+              onClose: () => setModeOpen(false),
+              onSelect: id => {
+                setModeOpen(false)
+                void selectMode(id)
+              },
+              anchor: h(ui.Button, {
+                variant: 'ghost',
+                size: 'sm',
+                className: 'di-header-trigger',
                 'data-mode': mode,
-                'aria-label': tr('k0631'),
-                title: tr('k0631'),
-                value: mode,
+                'data-icode-mode-trigger': '',
+                'aria-label': tr('k1777'),
+                'aria-haspopup': 'menu',
+                'aria-expanded': modeOpen,
+                title: tr('k0631') + ' · ' + modeLabel,
                 disabled: switching,
-                onChange: onModeChange,
+                onClick: () => {
+                  setAgentOpen(false)
+                  setOverflowOpen(false)
+                  setModeOpen(v => !v)
+                },
               },
-              h('option', { value: 'manual' }, tr('k0798')),
-              h('option', { value: 'auto' }, tr('k0799')),
-              h('option', { value: 'bypass' }, tr('k0357'))),
+              h('span', { className: 'di-trigger-label' }, modeLabel),
+              h(ui.IconChevronDownOutlineRegular, { size: 12 })),
+            })
 
-              // Git branch badge
-              branch && h('span', { className: 'di-branch', title: 'Git · ' + branch },
-                h(ui.IconGitBranchOutlineRegular, { size: 14 }), branch),
-
-              // Sandbox shield button
-              sandbox && h('button', {
-                type: 'button',
-                className: 'di-shield',
-                title: shieldTitle,
-                'aria-label': shieldTitle,
-                'data-state': sandbox.active ? 'active' : sandbox.warning ? 'warning' : 'off',
-                onClick: () => api.panel?.open('sandbox', { sessionId }),
+            const renderOverflowMenu = () => h(ui.Menu, {
+              open: overflowOpen,
+              portal: true,
+              side: 'bottom',
+              autoFocus: true,
+              items: buildOverflowItems(),
+              onClose: () => {
+                if (keepOverflowOpenRef.current) {
+                  keepOverflowOpenRef.current = false
+                  return
+                }
+                setOverflowOpen(false)
+                setOverflowView('root')
               },
-              h(ui.IconShieldOutlineRegular, { size: 16 }),
-              sandbox.warning && h('span', null, tr('k0098'))),
+              onSelect: onOverflowSelect,
+              anchor: h(ui.Button, {
+                variant: 'ghost',
+                size: 'sm',
+                className: 'di-header-trigger di-header-overflow',
+                'data-icode-overflow-trigger': '',
+                'aria-label': tr('k1776'),
+                'aria-haspopup': 'menu',
+                'aria-expanded': overflowOpen,
+                title: tr('k1776'),
+                onClick: () => {
+                  setAgentOpen(false)
+                  setModeOpen(false)
+                  setOverflowView('root')
+                  setOverflowOpen(v => !v)
+                },
+              }, h(ui.IconEllipsisOutlineMedium, { size: 15 })),
+            })
 
-              // Hooks count badge
-              hooks > 0 && h('button', {
-                type: 'button',
-                className: 'di-hook-live',
-                title: tr('k0099'),
-                onClick: () => api.panel?.open('hookLog', { sessionId }),
-              }, tr('k0100') + hooks),
+            return h('div', {
+              ref: barRef,
+              className: 'di-header-bar di-state',
+              'data-icode-header': '',
+              'data-tier': String(tier),
+            },
+            // Tiers 0, 1, 2: Agent & Approval Mode menus inline
+            tier <= 2 && renderAgentMenu(),
+            tier <= 2 && renderModeMenu(),
 
-              // Workflow alert badge (when a workflow awaits confirmation)
-              waiting && h('button', {
-                type: 'button',
-                className: 'di-header-action di-workflow-alert',
-                title: tr('k0102'),
-                onClick: () => api.panel?.open('workflow', { sessionId, key: waiting.key }),
-              },
-              h(ui.IconHubOutlineRegular, { size: 15 }),
-              h('span', null, tr('k0102'))),
+            // Tier 0 only: Git branch badge
+            tier === 0 && branch && h('span', { className: 'di-branch', title: 'Git · ' + branch },
+              h(ui.IconGitBranchOutlineRegular, { size: 14 }), branch),
 
-              // Quick Action: Diff (/diff)
-              h('button', {
-                type: 'button',
-                className: 'di-header-action',
-                title: bi('改动审阅 (/diff)', 'Diff review (/diff)'),
-                'aria-label': bi('改动审阅', 'Diff review'),
-                onClick: () => api.panel?.open('diff', { sessionId }),
-              },
-              h(ui.IconFilesDiffOutlineRegular, { size: 15 }),
-              h('span', null, bi('改动', 'Diff'))),
+            // Tiers 0 & 1: Sandbox shield, Hooks, Workflow alert, Diff, Btw, Runtime/Tools
+            tier <= 1 && sandbox && h('button', {
+              type: 'button',
+              className: 'di-shield',
+              title: shieldTitle,
+              'aria-label': shieldTitle,
+              'data-state': sandbox.active ? 'active' : sandbox.warning ? 'warning' : 'off',
+              onClick: () => api.panel?.open('sandbox', { sessionId }),
+            },
+            h(ui.IconShieldOutlineRegular, { size: 16 }),
+            sandbox.warning && h('span', null, tr('k0098'))),
 
-              // Quick Action: Btw (/btw)
-              h('button', {
-                type: 'button',
-                className: 'di-header-action',
-                title: tr('k0625') + ' (/btw)',
-                'aria-label': tr('k0625'),
-                onClick: () => api.panel?.open('btw', { sessionId }),
-              },
-              h(ui.IconQuestionOutlineRegular, { size: 15 }),
-              h('span', null, tr('k0625'))),
+            tier <= 1 && hooks > 0 && h('button', {
+              type: 'button',
+              className: 'di-hook-live',
+              title: tr('k0099'),
+              onClick: () => api.panel?.open('hookLog', { sessionId }),
+            }, tr('k0100') + hooks),
 
-              // Quick Action: Runtime / Tools / Pending status (/runtime | /tasks | /requests)
-              h('button', {
-                type: 'button',
-                className: 'di-status',
-                'data-runtime': !pendingCount && !status ? '' : undefined,
-                title: pendingCount ? tr('k0101') : status ? tr('k0103') : tr('k0104'),
-                onClick: () => pendingCount
-                  ? api.panel?.open('requests', { sessionId })
-                  : api.panel?.open(status ? 'tasks' : 'runtime', { sessionId }),
-              }, pendingCount
-                ? tr('k0105') + pendingCount
-                : status || (tools == null ? tr('k0106') : (tight ? tools + bi(' 工具', ' tools') : tools + tr('k0107')))))
+            tier <= 1 && waiting && h('button', {
+              type: 'button',
+              className: 'di-header-action di-workflow-alert',
+              title: tr('k0102'),
+              onClick: () => api.panel?.open('workflow', { sessionId, key: waiting.key }),
+            },
+            h(ui.IconHubOutlineRegular, { size: 15 }),
+            tier === 0 && h('span', null, tr('k0102'))),
+
+            tier <= 1 && h('button', {
+              type: 'button',
+              className: 'di-header-action',
+              title: tr('k1760'),
+              'aria-label': tr('k1750'),
+              onClick: () => api.panel?.open('diff', { sessionId }),
+            },
+            h(ui.IconFilesDiffOutlineRegular, { size: 15 }),
+            tier === 0 && h('span', null, tr('k1761'))),
+
+            tier <= 1 && h('button', {
+              type: 'button',
+              className: 'di-header-action',
+              title: tr('k0625') + ' (/btw)',
+              'aria-label': tr('k0625'),
+              onClick: () => api.panel?.open('btw', { sessionId }),
+            },
+            h(ui.IconQuestionOutlineRegular, { size: 15 }),
+            tier === 0 && h('span', null, tr('k0625'))),
+
+            tier <= 1 && h('button', {
+              type: 'button',
+              className: 'di-status',
+              'data-runtime': !pendingCount && !status ? '' : undefined,
+              title: pendingCount ? tr('k0101') : status ? tr('k0103') : tr('k0104'),
+              onClick: () => pendingCount
+                ? api.panel?.open('requests', { sessionId })
+                : api.panel?.open(status ? 'tasks' : 'runtime', { sessionId }),
+            }, tier === 0 ? statusTextFull : statusTextShort),
+
+            // Tiers 2 & 3: compact overflow menu
+            tier >= 2 && renderOverflowMenu())
           }
 
           // [2] Right Sidebar Docked Tabs (icode-btw & icode-diff)
@@ -1336,7 +1705,12 @@
             const host = useRef(null)
             useLayoutEffect(() => api.panel?.dock(host.current, page, sessionId, () => controller.close(tabId)),
               [sessionId, page, tabId, controller])
-            return h('div', { className: 'di-main-host', ref: host })
+            return h('div', {
+              className: 'di-main-host',
+              'data-dsh-plugin': 'dsh-icode',
+              'data-dsh-part': 'panel',
+              ref: host,
+            })
           }
 
           function SideView({ sessionId, useTabInfo, page, controller }) {
@@ -1345,21 +1719,20 @@
             const isIcode = useIsIcodeSession(ctx, sessionId)
             const isBusy = Boolean(sessionId && switchingSessions.has(sessionId))
             if (!isIcode) {
-              return h('div', { className: 'di-main-host di-empty-hint' },
-                h('div', { className: 'di-empty-card' },
-                  h('strong', null, sideGuide[page]?.title?.() || page),
-                  h('p', null, bi(
-                    '当前会话未运行在 iCode 引擎下。切换至 iCode 后即可使用此面板，并自动继承当前对话上下文。',
-                    'This session is not running on iCode. Switch to iCode to use this panel with your conversation context preserved.'
-                  )),
-                  h('button', {
-                    type: 'button',
-                    className: 'di-switch-cta',
-                    disabled: isBusy,
-                    onClick: () => void performSwitch('icode', sessionId),
-                  }, isBusy
-                    ? bi('正在切换至 iCode…', 'Switching to iCode…')
-                    : bi('切换当前会话至 iCode', 'Switch this session to iCode'))))
+              return h('div', {
+                className: 'di-main-host di-empty-hint',
+                'data-dsh-plugin': 'dsh-icode',
+                'data-dsh-part': 'panel',
+              },
+              h('div', { className: 'di-empty-card' },
+                h('strong', null, sideGuide[page]?.title?.() || page),
+                h('p', null, tr('k1763')),
+                h('button', {
+                  type: 'button',
+                  className: 'di-switch-cta',
+                  disabled: isBusy,
+                  onClick: () => void performSwitch('icode', sessionId),
+                }, isBusy ? tr('k1764') : tr('k1765'))))
             }
             return h(DockedSideView, { sessionId, page, tabId: tab.id, controller })
           }
@@ -1389,7 +1762,12 @@
           function DockedConversationView({ sessionId, page }) {
             const host = useRef(null)
             useLayoutEffect(() => api.panel?.conversation(host.current, page, sessionId), [sessionId, page])
-            return h('div', { className: 'di-conversation-host', ref: host })
+            return h('div', {
+              className: 'di-conversation-host',
+              'data-dsh-plugin': 'dsh-icode',
+              'data-dsh-part': 'panel',
+              ref: host,
+            })
           }
 
           function ConversationView({ sessionId, page }) {
@@ -1397,23 +1775,20 @@
             const isIcode = useIsIcodeSession(ctx, sessionId)
             const isBusy = Boolean(sessionId && switchingSessions.has(sessionId))
             if (!isIcode) {
-              return h('div', { className: 'di-conversation-host di-empty-hint' },
-                h('div', { className: 'di-empty-card' },
-                  h('strong', null, page === 'trajectory'
-                    ? bi('iCode 轨迹', 'iCode Trajectory')
-                    : bi('iCode 任务', 'iCode Tasks')),
-                  h('p', null, bi(
-                    '当前会话未运行在 iCode 引擎下。切换至 iCode 后即可查看执行轨迹与运行任务，并自动继承当前对话上下文。',
-                    'This session is not running on iCode. Switch to iCode to view trajectory and tasks with your conversation context preserved.'
-                  )),
-                  h('button', {
-                    type: 'button',
-                    className: 'di-switch-cta',
-                    disabled: isBusy,
-                    onClick: () => void performSwitch('icode', sessionId),
-                  }, isBusy
-                    ? bi('正在切换至 iCode…', 'Switching to iCode…')
-                    : bi('切换当前会话至 iCode', 'Switch this session to iCode'))))
+              return h('div', {
+                className: 'di-conversation-host di-empty-hint',
+                'data-dsh-plugin': 'dsh-icode',
+                'data-dsh-part': 'panel',
+              },
+              h('div', { className: 'di-empty-card' },
+                h('strong', null, page === 'trajectory' ? tr('k1766') : tr('k1767')),
+                h('p', null, tr('k1768')),
+                h('button', {
+                  type: 'button',
+                  className: 'di-switch-cta',
+                  disabled: isBusy,
+                  onClick: () => void performSwitch('icode', sessionId),
+                }, isBusy ? tr('k1764') : tr('k1765'))))
             }
             return h(DockedConversationView, { sessionId, page })
           }
@@ -1506,15 +1881,20 @@
               },
             }, h(icon, { size: 16 }), label, h('kbd', null, key))
             return h('div', { className: 'di-model-actions' },
-              manage('models', bi('iCode 模型管理', 'iCode Models'), 'F4', ui.IconSlidersTwoOutlineRegular),
-              manage('agents', bi('iCode Agent 管理', 'iCode Agents'), 'F2', ui.IconAgentPresetOutlineRegular))
+              manage('models', tr('k1769'), 'F4', ui.IconSlidersTwoOutlineRegular),
+              manage('agents', tr('k1770'), 'F2', ui.IconAgentPresetOutlineRegular))
           }
 
           // [8a] Main Panel Host for all full iCode management pages
           function MainView() {
             const host = useRef(null)
             useLayoutEffect(() => api.panel?.attach(host.current), [])
-            return h('div', { className: 'di-main-host', ref: host })
+            return h('div', {
+              className: 'di-main-host',
+              'data-dsh-plugin': 'dsh-icode',
+              'data-dsh-part': 'panel',
+              ref: host,
+            })
           }
 
           // [8b] Sidebar Footer Action: compact iCode menu button with live workflow badge
@@ -1554,10 +1934,10 @@
 
             const items = [
               { id: 'workflow', label: workflowLabel, icon: h(ui.IconHubOutlineRegular, { size: 14 }) },
-              { id: 'sessions', label: bi('历史 iCode 会话', 'iCode Sessions'), icon: h(ui.IconClockOutlineRegular, { size: 14 }) },
+              { id: 'sessions', label: tr('k1771'), icon: h(ui.IconClockOutlineRegular, { size: 14 }) },
               { type: 'separator', id: 'sep-profiles' },
-              { id: 'models', label: bi('iCode 模型', 'iCode Models'), icon: h(ui.IconSlidersTwoOutlineRegular, { size: 14 }), shortcut: { keys: ['F4'] } },
-              { id: 'agents', label: bi('iCode Agent', 'iCode Agents'), icon: h(ui.IconAgentPresetOutlineRegular, { size: 14 }), shortcut: { keys: ['F2'] } },
+              { id: 'models', label: tr('k1772'), icon: h(ui.IconSlidersTwoOutlineRegular, { size: 14 }), shortcut: { keys: ['F4'] } },
+              { id: 'agents', label: tr('k1773'), icon: h(ui.IconAgentPresetOutlineRegular, { size: 14 }), shortcut: { keys: ['F2'] } },
               { type: 'separator', id: 'sep-extensions' },
               { id: 'plugins', label: tr('k0111'), icon: h(ui.IconPluginPinwheelOutlineRegular, { size: 14 }) },
               { id: 'mcp', label: 'MCP', icon: h(ui.IconCordisPluginOutlineRegular, { size: 14 }) },
@@ -1575,11 +1955,15 @@
               { type: 'separator', id: 'sep-inspect' },
               { id: 'hookLog', label: tr('k0118'), icon: h(ui.IconLinkOutlineRegular, { size: 14 }) },
               { id: 'debug', label: tr('k0119'), icon: h(ui.IconInspectOutlineRegular, { size: 14 }) },
-              { id: 'diagnostics', label: bi('诊断', 'Diagnostics'), icon: h(ui.IconTerminalOutlineRegular, { size: 14 }), shortcut: { keys: ['F6'] } },
+              { id: 'diagnostics', label: tr('k1774'), icon: h(ui.IconTerminalOutlineRegular, { size: 14 }), shortcut: { keys: ['F6'] } },
               { id: 'guide', label: tr('k0121'), icon: h(ui.IconBrowseOutlineRegular, { size: 14 }), shortcut: { keys: ['F8'] } },
             ]
 
-            return h('div', { className: 'di-footer-menu' + (wide ? '' : ' di-narrow') },
+            return h('div', {
+              className: 'di-footer-menu' + (wide ? '' : ' di-narrow'),
+              'data-dsh-plugin': 'dsh-icode',
+              'data-dsh-part': 'entry',
+            },
               h(ui.Menu, {
                 open,
                 side: 'top',
@@ -1598,7 +1982,7 @@
                   onClick: () => setOpen(v => !v),
                 },
                 h(ui.IconCodeOutlineRegular, { size: 16 }),
-                wide && bi('iCode 面板', 'iCode Hub'),
+                wide && tr('k1775'),
                 wide && flowCount > 0 && h('span', {
                   className: 'di-footer-badge',
                   'data-waiting': flowWaiting ? 'true' : undefined,
@@ -1617,12 +2001,12 @@
           // Slot & Service Registrations (all official DSH 0.4 extension points)
           // =========================================================================
 
-          // [0] Top-left [ DSH | iCode ] Engine Switcher (sidebar.session.action)
-          injectSlot('sidebar.session.action', () => ctx.slots.register({
-            name: 'sidebar.session.action',
-            id: 'dsh-icode-switcher',
-            order: 0,
-          }, EngineSwitcher))
+          // [0] New Session Hero Engine Pill (optional slot, mounts only on blank sessions)
+          injectSlot('conversation.hero.options', () => ctx.slots.register({
+            name: 'conversation.hero.options',
+            id: 'dsh-icode-hero-engine',
+            order: 10,
+          }, HeroEngineOption), { optional: true })
 
           // [9] Plugin Config Page (ToolsConfigPage)
           injectSlot('plugins.row.config', () => ctx.slots.register({
@@ -1689,8 +2073,8 @@
 
           // [3] Conversation Views (icode-trajectory & icode-tasks)
           const conversationViews = [
-            ['trajectory', () => bi('iCode 轨迹', 'iCode Trajectory')],
-            ['tasks', () => bi('iCode 任务', 'iCode Tasks')],
+            ['trajectory', () => tr('k1766')],
+            ['tasks', () => tr('k1767')],
           ]
           for (const [i, [page, label]] of conversationViews.entries()) {
             injectSlot('conversation.view', () => ctx.slots.register({
@@ -1758,7 +2142,7 @@
             }
             registerMenu('session', () => [
               ['access', tr('k0190')],
-              ['diff', bi('改动审阅', 'Diff review')],
+              ['diff', tr('k1750')],
               ['btw', tr('k0625')],
             ])
             registerMenu('sessionHeader', () => [

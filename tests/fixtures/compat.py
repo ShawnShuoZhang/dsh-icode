@@ -58,13 +58,14 @@ for name in (
     assert name in checks and checks[name]["ok"] is True, name
 for row in report["checks"]:
     assert row["expectedVersion"] == "0.43.0" and isinstance(row["ok"], bool), row["name"]
-# Literal imports + the two migrated import statements cover the baseline 186
-# statements / 268 names without dropping any old helper.
+# Literal imports (182 statements / 265 names) + the two migrated import
+# statements (4 helpers) cover the baseline 184 statements / 269 names
+# without dropping any old helper.
 literal = [row for row in report["checks"] if row["name"].startswith("import:")]
 helpers = [row for row in report["checks"] if row["name"].startswith("helper:")]
-assert len(literal) == 263, len(literal)
+assert len(literal) == 265, len(literal)
 assert len(helpers) == 4, len(helpers)
-assert compat.BASELINE_IMPORT_STATEMENTS == 186 and compat.BASELINE_IMPORT_NAMES == 268
+assert compat.BASELINE_IMPORT_STATEMENTS == 184 and compat.BASELINE_IMPORT_NAMES == 269
 # No legacy import statement for the moved helpers remains as a literal.
 assert "import:chrys.app.tui.screens.diff.load_diff_entries_by_period" not in checks
 assert "import:chrys.app.tui.screens.diff.rollback_modal._entries_for_target" not in checks

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 from uuid import uuid4
 
 import i18n
@@ -273,6 +274,34 @@ class Backend:
             return chat
         raise ValueError("找不到 iCode 会话，请刷新页面")
 
+    async def resolve_chat_or_global(self, req):
+        sid = str(req.get("sessionId") or "").strip() if isinstance(req, dict) else ""
+        chats = getattr(self, "chats", None)
+        if sid and isinstance(chats, dict) and sid in chats:
+            return chats[sid]
+        nb = getattr(self, "native_bridge", None)
+        if sid and nb is not None:
+            chat = await nb.resolve_chat(sid)
+            if chat is not None:
+                return chat
+        raw_cwd = req.get("cwd") if isinstance(req, dict) else None
+        cwd = raw_cwd if isinstance(raw_cwd, str) and raw_cwd and Path(raw_cwd).is_dir() else str(Path.cwd())
+        return SimpleNamespace(
+            id=sid or "__global__",
+            native_id=None,
+            cwd=cwd,
+            preset=getattr(self, "default_agent", "Code"),
+            model=getattr(self, "default_model", ""),
+            mode=getattr(self, "new_chat_mode", "manual"),
+            host=None,
+            app=self,
+            hooks=[],
+            pending={},
+            running=False,
+            tokens={},
+            pressure={},
+        )
+
     async def open(self, stream_id, method, args):
         req = args.get("request", args)
         if not self.compat["ok"]:
@@ -538,6 +567,34 @@ class Backend:
             # An in-flight branch poll then has nothing left to display.
             if method in ("session/header", "session/sidebar") and sid and sid not in self.chats:
                 return {"missing": True}
+            if method == "session/tools" and (not sid or sid not in self.chats):
+                key_id = sid or "__global__"
+                if req.get("save"):
+                    require_confirm(req)
+                    names = {t["name"] for t in tools}
+                    allow = names if req.get("all") is True else set(req.get("main", []))
+                    if not allow <= names:
+                        raise ValueError("工具列表已变化，请刷新后再选择。")
+                    if req.get("all") is True:
+                        self.spaces.tool_filters.pop(key_id, None)
+                    else:
+                        self.spaces.tool_filters[key_id] = sorted(allow)
+                    self.spaces.save()
+                enabled = self.spaces.tool_filters.get(key_id)
+                active = {t["name"] for t in tools} if enabled is None else set(enabled)
+                return {
+                    "all": key_id not in self.spaces.tool_filters,
+                    "items": [
+                        {
+                            "key": t["name"],
+                            "name": t["name"],
+                            "description": t.get("description", ""),
+                            "main": t["name"] in active,
+                            "children": False,
+                        }
+                        for t in tools
+                    ],
+                }
             chat = self.chat(sid)
             if ((method in ("session/prompt", "session/retry", "session/fork", "session/connect")
                  or method == "session/side" and req.get("question"))

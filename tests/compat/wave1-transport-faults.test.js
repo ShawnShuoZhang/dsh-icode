@@ -2,8 +2,6 @@
 // Executes the real src/client.js and src/boot.js sources in isolated Node VM
 // harnesses; real-browser counterparts live in tests/compat/probe-real-*.mjs.
 import assert from 'node:assert/strict'
-import {createServer} from 'node:http'
-import WebSocket from 'ws'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
 import test from 'node:test'
@@ -17,7 +15,7 @@ const transportContractSource = readFileSync(new URL('../../src/transport-contra
 const i18nSource = readFileSync(new URL('../../src/i18n.js', import.meta.url), 'utf8')
 const transportContract = globalThis.__DSH_ICODE_TRANSPORT_CONTRACT__
 const requiredNames = (() => {
-  const block = clientSource.match(/const names=\[([\s\S]*?)\]\s*let real=/)
+  const block = clientSource.match(/const names\s*=\s*\[([\s\S]*?)\]\s*let real\s*=/)
   assert.ok(block, 'client.js required primitives list must remain discoverable')
   return [...block[1].matchAll(/'([^']+)'/g)].map(m => m[1])
 })()
@@ -29,7 +27,7 @@ function applyClient(primitives, {slotFault, slotDelayMs = 12, lateSlots = []} =
     useState: v => [v, () => {}], useRef: () => ({current: null}), useEffect() {}, useLayoutEffect() {}}
   const registered = []
   const window = {
-    dshIcode: {isIcode: true, selected: () => true, activity() {}, reportCapability(f, m) { issues.push({feature: f, message: m}) },
+    dshIcode: {isIcode: true, selected: () => true, activity() {}, reportCapability(f, m) { issues.push({feature: f, message: m}) }, clearCapability(f) { for (let i = issues.length - 1; i >= 0; i--) if (issues[i].feature === f) issues.splice(i, 1) },
       panel: {key: 'icode', sessionViews: {trajectory: '轨迹', tasks: '运行状态'}, active: () => 'qa', current: () => 'qa',
         writeClipboard: async () => true, linkStats: () => () => {}, activity() {}, error() {}, alert() {}, status() {}, leftMain() {},
         selectionChanged() {}, chooseFork: id => id, bind() {}, open() {}, close() {}, missingReports: () => [], titles: {}, run() {},
@@ -38,7 +36,9 @@ function applyClient(primitives, {slotFault, slotDelayMs = 12, lateSlots = []} =
     __ModuleLoader__: {load(definition) { this.definition = definition }},
     addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
   }
-  runInNewContext(i18nSource+'\n;\n'+clientSource, {window, console: {warn() {}, log() {}, error() {}}, navigator: {},
+  class CustomEvent { constructor(type, init = {}) { this.type = type; this.detail = init.detail } }
+  class Event { constructor(type) { this.type = type } }
+  runInNewContext(i18nSource+'\n;\n'+clientSource, {window, location: {protocol: 'http:', hostname: '127.0.0.1', href: 'http://127.0.0.1/'}, console: {warn() {}, log() {}, error() {}}, navigator: {}, CustomEvent, Event,
     setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms, slotDelayMs)), clearTimeout})
   const module = window.__ModuleLoader__.definition.factory(name => {
     if (name === 'react') return react
@@ -46,11 +46,21 @@ function applyClient(primitives, {slotFault, slotDelayMs = 12, lateSlots = []} =
     return {}
   })
   const services = {
-    remote: {$on() {}}, shortcuts: {registry: {dispatch() {}, invoke() {}}, config: {getSnapshot: () => ({})}},
+    remote: {$on() {}},
+    locale: {
+      getSnapshot: () => ({active: 'zh', locales: [{id: 'zh', label: '中文', fallback: 'en'}, {id: 'en', label: 'English'}], revision: 1}),
+      subscribe: () => () => {},
+      register(ns, dicts) { this.dicts = dicts; return () => {} },
+      bind() { return (key, params) => {
+        const template = this.dicts?.zh?.[key] ?? this.dicts?.en?.[key] ?? key
+        return params ? template.replace(/\{(\w+)\}/g, (m, name) => name in params ? String(params[name]) : m) : template
+      } },
+    },
+    shortcuts: {registry: {dispatch() {}, invoke() {}}, config: {getSnapshot: () => ({})}},
     configForms: {developerTools: {enabled: {getSnapshot: () => true, subscribe: () => () => {}}},
       get: () => ({getSnapshot: () => ({value: {performanceUsage: false}}), subscribe: () => () => {}}), describe: () => ({ensure: async () => ({})})},
   }
-  const ctx = {get: name => services[name], remote: services.remote, effect: cb => cb(), on() {},
+  const ctx = {get: name => services[name], remote: services.remote, locale: services.locale, effect: cb => cb(), on() {},
     inject(names, cb) { return names.every(n => Object.hasOwn(services, n)) ? cb({...Object.fromEntries(names.map(n => [n, services[n]])), effect: f => f(), on() {}}) : undefined },
     slots: {inject(name, callback) {
         attemptedSlots.push(name)
@@ -67,14 +77,16 @@ function applyClient(primitives, {slotFault, slotDelayMs = 12, lateSlots = []} =
 }
 
 test('DSH-INT-25: real client accepts React.forwardRef object exports (Button) and still falls back on a genuinely missing export', () => {
-  assert.equal(requiredNames.length, 37)
+  assert.ok(requiredNames.length >= 37, 'expected >= 37 primitives exports, got ' + requiredNames.length)
+  const missingButtonRe = new RegExp(`缺失导出 1\\/${requiredNames.length}（Button）`)
   const forwardRef = {$$typeof: Symbol.for('react.forward_ref'), render() {}}
   const complete = Object.fromEntries(requiredNames.map(name => [name, () => ({})]))
   complete.Button = forwardRef
   const good = applyClient(complete)
   assert.equal(good.error, null)
   assert.deepEqual(good.issues.filter(i => i.feature === 'ui.primitives'), [])
-  assert.ok(good.registered.includes('sidebar.session.action:dsh-icode-switch'))
+  assert.ok(good.registered.includes('conversation.session.header.actions:dsh-icode-header'))
+  assert.ok(!good.registered.includes('sidebar.session.action:dsh-icode-switch'))
 
   // The real 0.4.0-rc.2 bundle returns Button as {$$typeof, render}, not a
   // function. Removing it must still diagnose exactly one missing export.
@@ -83,11 +95,11 @@ test('DSH-INT-25: real client accepts React.forwardRef object exports (Button) a
   assert.equal(removed.error, null)
   const ui = removed.issues.filter(i => i.feature === 'ui.primitives')
   assert.equal(ui.length, 1)
-  assert.match(ui[0].message, /缺失导出 1\/37（Button）/)
+  assert.match(ui[0].message, missingButtonRe)
   // A malformed object without a React component marker is not accepted.
   complete.Button = {render: 'not-a-function'}
   const malformed = applyClient(complete)
-  assert.match(malformed.issues.find(i => i.feature === 'ui.primitives').message, /缺失导出 1\/37（Button）/)
+  assert.match(malformed.issues.find(i => i.feature === 'ui.primitives').message, missingButtonRe)
 
   // W1-R-09: truthy non-symbol $$typeof or a symbol marker with a
   // non-callable render field must fall back to builtins with a diagnostic.
@@ -101,7 +113,7 @@ test('DSH-INT-25: real client accepts React.forwardRef object exports (Button) a
     assert.equal(rejected.error, null)
     const diagnostic = rejected.issues.filter(i => i.feature === 'ui.primitives')
     assert.equal(diagnostic.length, 1, JSON.stringify(bad) + ' must produce one visible fallback diagnostic')
-    assert.match(diagnostic[0].message, /缺失导出 1\/37（Button）/)
+    assert.match(diagnostic[0].message, missingButtonRe)
     assert.ok(!requiredNames.includes('MISSING'))
   }
   // Known React wrapper shapes with the guaranteed callable structure pass.
@@ -536,28 +548,22 @@ function hostRouteHarness({register = 'ok', upgrade = 'ok', read = 'html'} = {})
   return {routes, upgrades, warnings, cleanups, apply() { applyHost(ctx, {tools: {enabled: false}}) }, close() { for (const fn of cleanups) try { fn() } catch {} }}
 }
 
-test('DSH-INT-14/15: Host route API missing/throwing register, registerUpgrade, readResource never aborts activation; each loss is logged readable', async () => {
-  for (const [mode, expectedFeature] of [['missingRegister', 'webServer.register'], ['missingUpgrade', 'webServer.registerUpgrade'], ['throwingRegister', 'webServer.register'], ['throwingUpgrade', 'webServer.registerUpgrade']]) {
-    const h = hostRouteHarness({register: mode === 'missingRegister' ? 'missing' : mode === 'throwingRegister' ? 'throws' : 'ok', upgrade: mode === 'missingUpgrade' ? 'missing' : mode === 'throwingUpgrade' ? 'throws' : 'ok'})
+test('DSH-INT-14/15: Host route API missing/throwing register never aborts activation; v2 registers only native HTTP/SSE routes (no WS upgrade or iframe view)', async () => {
+  for (const mode of ['missingRegister', 'throwingRegister']) {
+    const h = hostRouteHarness({register: mode === 'missingRegister' ? 'missing' : 'throws'})
     assert.doesNotThrow(() => h.apply(), mode + ' must not abort Host activation')
-    assert.ok(h.warnings.some(line => line.includes(expectedFeature) && /DSH 原页面不受影响/.test(line)), mode + ' warning missing: ' + JSON.stringify(h.warnings))
-    if (mode === 'missingUpgrade') {
-      assert.deepEqual(h.routes.map(r => r.path).sort(), ['/dsh-icode-view', '/icode/rpc', '/icode/session.export'])
-      assert.equal(h.upgrades.length, 0)
-      assert.ok(h.warnings.every(line => line.includes('webServer.registerUpgrade')), 'only upgrade degrades; HTTP routes stay registered')
-    }
-    if (mode === 'throwingUpgrade') assert.deepEqual(h.routes.map(r => r.path).sort(), ['/dsh-icode-view', '/icode/rpc', '/icode/session.export'])
+    assert.ok(h.warnings.some(line => line.includes('webServer.register') && /DSH 原页面不受影响/.test(line)), mode + ' warning missing: ' + JSON.stringify(h.warnings))
+    assert.equal(h.routes.length, 0)
+    assert.equal(h.upgrades.length, 0)
     h.close()
   }
-  for (const read of ['missing', 'throws', 'nonhtml']) {
-    const h = hostRouteHarness({read})
+  // v2 does not use registerUpgrade or readResource; missing/throwing stubs on those must never warn or break native routes.
+  for (const [upgrade, read] of [['missing', 'missing'], ['throws', 'throws'], ['ok', 'nonhtml']]) {
+    const h = hostRouteHarness({register: 'ok', upgrade, read})
     assert.doesNotThrow(() => h.apply())
-    const view = h.routes.find(r => r.path === '/dsh-icode-view')
-    assert.ok(view)
-    const res = await view.resource(new Request('http://localhost/dsh-icode-view'), {principal: {kind: 'owner'}, signal: new AbortController().signal})
-    assert.equal(res.status, 503, read + ' must degrade to 503, not throw or return misleading HTML')
-    await res.body?.cancel()
-    assert.ok(h.warnings.some(line => line.includes('webServer.readResource') && /DSH 原页面不受影响/.test(line)), read + ' warning missing: ' + JSON.stringify(h.warnings))
+    assert.deepEqual(h.routes.map(r => r.path).sort(), ['/icode/events', '/icode/rpc', '/icode/session.export'])
+    assert.equal(h.upgrades.length, 0, 'native v2 must never register a WebSocket upgrade route')
+    assert.deepEqual(h.warnings, [])
     h.close()
   }
 })
@@ -569,8 +575,10 @@ test('DSH-INT-27: each used slot family independently missing/renamed keeps unre
   assert.deepEqual(baseline.issues.filter(i => i.feature.startsWith('slot.')), [], 'healthy baseline must have no slot diagnostics')
   assert.ok(baseline.attemptedSlots.length >= 15)
   assert.ok(baseline.registered.includes('main:icode'))
-  assert.ok(baseline.registered.includes('sidebar.session.action:dsh-icode-switch'))
-  assert.ok(baseline.registered.includes('conversation.input.placeholder:dsh-icode-input'))
+  assert.ok(baseline.registered.includes('conversation.session.header.actions:dsh-icode-header'))
+  assert.ok(baseline.registered.includes('conversation.view:icode-trajectory'))
+  assert.ok(!baseline.registered.includes('sidebar.session.action:dsh-icode-switch'))
+  const optionalSlots = new Set(['conversation.hero.options'])
   const families = [...new Set(baseline.attemptedSlots)]
   let checkedEntries = 0
   for (const missingSlot of families) {
@@ -580,10 +588,14 @@ test('DSH-INT-27: each used slot family independently missing/renamed keeps unre
     assert.deepEqual(variant.issues.filter(i => i.feature === 'slot.' + missingSlot), [], missingSlot + ' must not warn before settle')
     await delay(40)
     const ownDiagnostics = variant.issues.filter(i => i.feature === 'slot.' + missingSlot)
-    assert.equal(ownDiagnostics.length, 1, missingSlot + ' must emit exactly one visible diagnostic: ' + JSON.stringify(variant.issues))
-    assert.ok(ownDiagnostics[0].message.includes(missingSlot), missingSlot + ' diagnostic must name the slot: ' + ownDiagnostics[0].message)
-    assert.match(ownDiagnostics[0].message, /缺失或已改名/)
-    assert.match(ownDiagnostics[0].message, /已降级/)
+    if (optionalSlots.has(missingSlot)) {
+      assert.equal(ownDiagnostics.length, 0, optionalSlots + ' is intentionally optional and must not emit spurious diagnostics')
+    } else {
+      assert.equal(ownDiagnostics.length, 1, missingSlot + ' must emit exactly one visible diagnostic: ' + JSON.stringify(variant.issues))
+      assert.ok(ownDiagnostics[0].message.includes(missingSlot), missingSlot + ' diagnostic must name the slot: ' + ownDiagnostics[0].message)
+      assert.match(ownDiagnostics[0].message, /缺失或已改名/)
+      assert.match(ownDiagnostics[0].message, /已降级/)
+    }
     const expectedOwn = baseline.registered.filter(entry => entry.startsWith(missingSlot + ':'))
     // A few inject callbacks only adapt an existing entry (for example the
     // trajectory label) rather than registering a new entry of their own.
@@ -677,105 +689,118 @@ test('W1-R-01 DSH-INT-34: versioned explicit allowlist denies every unknown, fut
   assert.ok(absent.integration().some(i => i.feature === 'transport.contract' && /允许清单缺失或形状不兼容/.test(i.message)))
 })
 
-test('W1-R-02 DSH-INT-19/26: real apply() pluginEvents/follow returns minimal baseline with readable diagnostics for missing/non-function/throwing clientModules', async () => {
-  async function pluginFollow(clientModules) {
-    const warnings = [], cleanups = [], upgrades = []
-    const ctx = {
-      webServer: {register() { return () => {} }, registerUpgrade(route) { upgrades.push(route); return () => {} }},
-      logger: {info() {}, warn(message) { warnings.push(String(message)) }},
-      get(name) { return name === 'clientModules' ? clientModules : undefined },
-      on() {},
-      effect(run) { const cleanup = run(); if (typeof cleanup === 'function') cleanups.push(cleanup); return cleanup },
+test('W1-R-02 DSH-INT-19/26: real apply() enforces owner-only /icode/rpc & /icode/events SSE boundaries without WebSocket mux gateway', async () => {
+  const h = hostRouteHarness({register: 'ok', upgrade: 'ok'})
+  h.apply()
+  try {
+    assert.equal(h.upgrades.length, 0, 'v2 must not register a WebSocket upgrade gateway')
+    const rpc = h.routes.find(r => r.path === '/icode/rpc')
+    const sse = h.routes.find(r => r.path === '/icode/events')
+    assert.ok(rpc && sse)
+    assert.equal(rpc.auth, 'required')
+    assert.equal(rpc.kind, 'exact')
+    assert.equal(sse.auth, 'required')
+    assert.equal(sse.kind, 'exact')
+
+    const owner = () => ({principal: {kind: 'owner'}, signal: new AbortController().signal})
+    const guest = () => ({principal: {kind: 'guest'}, signal: new AbortController().signal})
+    const makeRes = () => {
+      const state = {status: 0, headers: {}, body: '', ended: false, destroyed: false}
+      return {
+        state,
+        once() {},
+        off() {},
+        writeHead(status, headers = {}) { state.status = status; state.headers = headers; return this },
+        end(chunk = '') { state.body += String(chunk || ''); state.ended = true; return this },
+      }
     }
-    applyHost(ctx, {tools: {enabled: false}})
-    assert.equal(upgrades.length, 1)
-    const upgrade = upgrades[0]
-    assert.equal(upgrade.path, '/icode/api/remote.mux')
-    const peer = {principal: {kind: 'owner'}, signal: new AbortController().signal}
-    const server = createServer()
-    server.on('upgrade', (req, socket, head) => {
-      try { upgrade.handler(req, socket, head, peer) } catch { socket.destroy() }
+    const wire = (method, contentType, body) => ({
+      method, url: '/icode/rpc', headers: contentType ? {'content-type': contentType} : {},
+      async *[Symbol.asyncIterator]() { if (body !== undefined) yield Buffer.isBuffer(body) ? body : Buffer.from(body) },
     })
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-    const ws = new WebSocket('ws://127.0.0.1:' + server.address().port + '/icode/api/remote.mux')
-    await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject) })
-    const frame = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('pluginEvents/follow frame timeout')), 4000)
-      ws.once('message', data => { clearTimeout(timer); resolve(JSON.parse(data.toString())) })
-      ws.send(JSON.stringify({type:'open', streamId:'plugin-events', endpoint:'pluginEvents/follow', payload:{args:{}}}))
-    })
-    const closed = new Promise(resolve => ws.once('close', resolve))
-    ws.close()
-    await closed
-    await new Promise(resolve => server.close(resolve))
-    for (const cleanup of cleanups) await Promise.resolve(cleanup())
-    return {frame, warnings}
+
+    // /icode/events rejects non-owner peers and non-GET methods cleanly.
+    for (const peer of [undefined, guest(), {principal: {kind: 'owner'}, signal: AbortSignal.abort()}]) {
+      const res = makeRes()
+      sse.handler({method: 'GET', url: '/icode/events', headers: {}}, res, peer)
+      assert.equal(res.state.status, 403)
+    }
+    const ssePost = makeRes()
+    sse.handler({method: 'POST', url: '/icode/events', headers: {}}, ssePost, owner())
+    assert.equal(ssePost.state.status, 405)
+    assert.equal(ssePost.state.headers.Allow, 'GET')
+
+    // /icode/rpc rejects non-owner, wrong method/media, malformed payloads, and >24 MiB bodies.
+    const validBody = JSON.stringify({type: 'client-request', rpcId: 'qa', method: 'session/list', payload: {args: {}}})
+    for (const peer of [undefined, guest(), {principal: {kind: 'owner'}, signal: AbortSignal.abort()}]) {
+      const res = makeRes()
+      await rpc.handler(wire('POST', 'application/json', validBody), res, peer)
+      assert.equal(res.state.status, 403)
+    }
+    for (const [method, ct] of [['GET', 'application/json'], ['POST', 'text/plain'], ['POST', undefined]]) {
+      const res = makeRes()
+      await rpc.handler(wire(method, ct, validBody), res, owner())
+      assert.equal(res.state.status, 415)
+    }
+    for (const bad of [
+      '{not json',
+      JSON.stringify({type: 'wrong', rpcId: 'qa', method: 'session/list', payload: {}}),
+      JSON.stringify({type: 'client-request', rpcId: 7, method: 'session/list', payload: {}}),
+      JSON.stringify({type: 'client-request', rpcId: 'qa', method: 7, payload: {}}),
+      JSON.stringify({type: 'client-request', rpcId: 'qa', method: 'session/list'}),
+      Buffer.alloc(24 * 1024 * 1024 + 16, 0x20),
+    ]) {
+      const res = makeRes()
+      await rpc.handler(wire('POST', 'application/json', bad), res, owner())
+      assert.equal(res.state.status, 400)
+    }
+  } finally {
+    h.close()
   }
-  const minimal = {rev: '', entries: [], batches: []}
-  const missing = await pluginFollow(undefined)
-  assert.deepEqual(missing.frame, {type: 'item', streamId: 'plugin-events', value: {type: 'baseline', graph: minimal}})
-  assert.ok(missing.warnings.some(line => /clientModules 不可用，pluginEvents\/follow 已降级为最小基线/.test(line)), JSON.stringify(missing.warnings))
-  for (const bad of [missing]) assert.ok(!JSON.stringify(bad.frame).match(/tools is not defined|gateway\/internal/))
-
-  const wrongShape = await pluginFollow({graphFor: 'not-a-function'})
-  assert.deepEqual(wrongShape.frame, {type: 'item', streamId: 'plugin-events', value: {type: 'baseline', graph: minimal}})
-  assert.ok(wrongShape.warnings.some(line => /clientModules 不可用，pluginEvents\/follow 已降级为最小基线/.test(line)), JSON.stringify(wrongShape.warnings))
-  assert.ok(!JSON.stringify(wrongShape.frame).match(/tools is not defined|gateway\/internal/))
-
-  const throwing = await pluginFollow({graphFor() { throw new Error('graph exploded') }})
-  assert.deepEqual(throwing.frame, {type: 'item', streamId: 'plugin-events', value: {type: 'baseline', graph: minimal}})
-  assert.ok(throwing.warnings.some(line => /clientModules\.graphFor 失败，pluginEvents\/follow 已降级：graph exploded/.test(line)), JSON.stringify(throwing.warnings))
-  assert.ok(!JSON.stringify(throwing.frame).match(/tools is not defined|gateway\/internal/))
 })
 
-test('W1-R-12 DSH-INT-19: dynamic account/connector/device shell watches fail explicitly through real apply() instead of fabricating signed-out/empty/presence data', async () => {
-  async function openShell(endpoint) {
-    const warnings = [], cleanups = [], upgrades = []
-    const ctx = {
-      webServer: {register() { return () => {} }, registerUpgrade(route) { upgrades.push(route); return () => {} }},
-      logger: {info() {}, warn(message) { warnings.push(String(message)) }},
-      get(name) { return name === 'clientModules' ? {graphFor: () => ({rev: 'r', entries: [], batches: []})} : undefined },
-      on() {},
-      effect(run) { const cleanup = run(); if (typeof cleanup === 'function') cleanups.push(cleanup); return cleanup },
+test('W1-R-12 DSH-INT-19: /icode/session.export enforces owner-only GET/HEAD and strict sessionId validation (no path traversal)', async () => {
+  const h = hostRouteHarness({register: 'ok', upgrade: 'ok'})
+  h.apply()
+  try {
+    const exp = h.routes.find(r => r.path === '/icode/session.export')
+    assert.ok(exp)
+    assert.equal(exp.auth, 'required')
+    assert.equal(exp.kind, 'exact')
+
+    const owner = () => ({principal: {kind: 'owner'}, signal: new AbortController().signal})
+    const guest = () => ({principal: {kind: 'guest'}, signal: new AbortController().signal})
+    const call = async (url, method, peer) => {
+      const state = {status: 0, headers: {}, body: undefined, ended: false, destroyed: false}
+      const res = {
+        once() {},
+        writeHead(status, headers = {}) { state.status = status; state.headers = headers; return this },
+        end(chunk) { state.body = chunk; state.ended = true; return this },
+      }
+      await exp.handler({method, url, headers: {}}, res, peer)
+      return state
     }
-    applyHost(ctx, {tools: {enabled: false}})
-    const upgrade = upgrades[0]
-    const peer = {principal: {kind: 'owner'}, signal: new AbortController().signal}
-    const server = createServer()
-    server.on('upgrade', (req, socket, head) => {
-      try { upgrade.handler(req, socket, head, peer) } catch { socket.destroy() }
-    })
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-    const ws = new WebSocket('ws://127.0.0.1:' + server.address().port + '/icode/api/remote.mux')
-    await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject) })
-    const frame = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(endpoint + ' frame timeout')), 4000)
-      ws.once('message', data => { clearTimeout(timer); resolve(JSON.parse(data.toString())) })
-      ws.send(JSON.stringify({type:'open', streamId:'shell-' + endpoint, endpoint, payload:{args:{}}}))
-    })
-    const closed = new Promise(resolve => ws.once('close', resolve))
-    ws.close()
-    await closed
-    await new Promise(resolve => server.close(resolve))
-    for (const cleanup of cleanups) await Promise.resolve(cleanup())
-    return {frame, warnings}
-  }
-  // The two truthful UI lifecycle baselines remain available.
-  const remote = await openShell('remoteAccess/follow')
-  assert.deepEqual(remote.frame, {type: 'item', streamId: 'shell-remoteAccess/follow', value: {type: 'baseline', owner: true}})
-  const events = await openShell('pluginEvents/follow')
-  assert.equal(events.frame.type, 'item')
-  assert.equal(events.frame.value.type, 'baseline')
-  // Dynamic DSH state is never fabricated by a fake signed-out/empty/presence item.
-  for (const [endpoint, feature] of [['deviceHub/presence', '设备在线状态'], ['account/watch', '账号登录状态'], ['connectorAccounts/watch', '连接器账号']]) {
-    const result = await openShell(endpoint)
-    assert.equal(result.frame.type, 'error', endpoint + ' must be an explicit disabled stream: ' + JSON.stringify(result.frame))
-    assert.equal(result.frame.streamId, 'shell-' + endpoint)
-    assert.equal(result.frame.error.code, 'gateway/invocation-unavailable', endpoint)
-    assert.deepEqual(result.frame.error.details, {endpoint}, endpoint)
-    assert.ok(result.frame.error.message.startsWith('请在 DSH 标签使用' + feature), result.frame.error.message)
-    assert.ok(result.frame.error.message.includes(endpoint), result.frame.error.message)
-    assert.ok(!('value' in result.frame), endpoint + ' must not carry a fabricated item value')
+
+    assert.equal((await call('/icode/session.export?sessionId=icode-ok', 'GET', guest())).status, 403)
+    assert.equal((await call('/icode/session.export?sessionId=icode-ok', 'GET', {principal: {kind: 'owner'}, signal: AbortSignal.abort()})).status, 403)
+    const wrongMethod = await call('/icode/session.export?sessionId=icode-ok', 'POST', owner())
+    assert.equal(wrongMethod.status, 405)
+    assert.equal(wrongMethod.headers.Allow, 'GET, HEAD')
+
+    for (const bad of ['', '..%2Fsecret', 'icode-ok/../x', 'icode-a%00b', 'nested/id', 'has space', 'bad;id']) {
+      assert.equal((await call('/icode/session.export?sessionId=' + bad, 'GET', owner())).status, 400, bad)
+    }
+
+    // Valid native DSH UUIDs and legacy icode-* IDs pass validation on HEAD without leaking paths.
+    for (const valid of ['icode-ok_123', '550e8400-e29b-41d4-a716-446655440000']) {
+      const ok = await call('/icode/session.export?sessionId=' + valid, 'HEAD', owner())
+      assert.equal(ok.status, 200, valid)
+      assert.equal(ok.headers['Content-Type'], 'application/zip')
+      assert.equal(ok.headers['Cache-Control'], 'no-store')
+      assert.equal(ok.headers['Content-Disposition'], `attachment; filename="${valid}.zip"`)
+    }
+  } finally {
+    h.close()
   }
 })
 

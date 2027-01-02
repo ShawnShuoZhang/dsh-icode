@@ -390,7 +390,7 @@ export function prepareSlimDist({root = ROOT, outDir} = {}) {
       'cordis.patch.yml',
       'README.md',
     ],
-    dependencies: pkg.dependencies,
+    ...(pkg.dependencies && Object.keys(pkg.dependencies).length ? {dependencies: pkg.dependencies} : {}),
   }
   const pkgBytes = Buffer.from(JSON.stringify(slimPkg, null, 2) + '\n', 'utf8')
   writeFileSync(join(target, 'package.json'), pkgBytes)
@@ -774,6 +774,9 @@ export function formatReleaseNotes({
   const shortSha = sha ? String(sha).trim().slice(0, 12) : ''
   const repoBase = normalizeRepoBaseUrl(pkg.repository?.url || 'https://github.com/ShawnShuoZhang/dsh-icode')
   const npmUrl = `https://www.npmjs.com/package/${pkg.name}/v/${pkg.version}`
+  const depSummary = pkg.dependencies && Object.keys(pkg.dependencies).length
+    ? 'bundled ' + Object.entries(pkg.dependencies).map(([k, v]) => `\`${k}@${v}\``).join(', ')
+    : 'zero runtime npm dependencies'
   const lines = [
     `## dsh-icode ${info.tag}`,
     '',
@@ -781,7 +784,7 @@ export function formatReleaseNotes({
     '',
     '| Item | Baseline |',
     '| --- | --- |',
-    `| Plugin | \`${pkg.name}@${pkg.version}\` (bundled \`ws@${pkg.dependencies?.ws || 'unknown'}\`) |`,
+    `| Plugin | \`${pkg.name}@${pkg.version}\` (${depSummary}) |`,
     `| Platform | Windows x64 (macOS / Linux are not supported) |`,
     `| DSH | \`engines.dsh = ${pkg.engines?.dsh || 'unspecified'}\` (Desktop / Web) |`,
     `| Node | \`${pkg.engines?.node || 'unspecified'}\` |`,

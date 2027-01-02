@@ -120,11 +120,13 @@ def split_line(line):
 
 def arguments(chat, req):
     area, op = req["area"], req["op"]
+    native_id = getattr(chat, "native_id", None)
+    spaces = getattr(chat.app, "spaces", None)
     match area, op:
         case "sandbox", ("status" | "grants" | "probe"):
             args = [op, "--json"]
-            if op == "status" and chat.native_id:
-                args += ["--session", chat.native_id]
+            if op == "status" and native_id:
+                args += ["--session", native_id]
             if op == "probe":
                 require_confirm(req)
             if op == "grants" and req.get("revoke"):
@@ -138,13 +140,13 @@ def arguments(chat, req):
             if op == "revoke":
                 args += [pos(req["id"])]
             if req.get("scope") == "session":
-                if not chat.native_id:
+                if not native_id:
                     raise ValueError("当前会话尚未保存。")
-                args += ["--session", chat.native_id]
+                args += ["--session", native_id]
             elif req.get("scope") == "workdir":
                 args += ["--workdir", chat.cwd]
             elif req.get("scope") == "workspace":
-                wid = chat.app.spaces.mapping.get(chat.id) or chat.app.spaces.find(chat.cwd)
+                wid = (spaces.mapping.get(chat.id) or spaces.find(chat.cwd)) if spaces else None
                 if not wid:
                     raise ValueError("当前目录未关联工作区。")
                 args += ["--workspace", wid]
@@ -162,11 +164,11 @@ def arguments(chat, req):
                 else:
                     args += ["--model="+req.get("model", chat.model), "--anchors="+req.get("anchors", "both")]
                 if req.get("scope") == "session" or op == "learn":
-                    if not chat.native_id:
+                    if not native_id:
                         raise ValueError("当前会话尚未保存。")
-                    args += ["--session", chat.native_id]
+                    args += ["--session", native_id]
                 elif op == "activate" and req.get("scope") == "workspace":
-                    wid = chat.app.spaces.mapping.get(chat.id) or chat.app.spaces.find(chat.cwd)
+                    wid = (spaces.mapping.get(chat.id) or spaces.find(chat.cwd)) if spaces else None
                     if not wid:
                         raise ValueError("当前目录未关联工作区。")
                     args += ["--workspace", wid]
@@ -190,7 +192,8 @@ def arguments(chat, req):
             if op in ("eval", "optimize") and (req.get("agent") or req.get("profile")):
                 if req.get("live") is not True:
                     raise ValueError("请确认允许不经人工审批的真实 Agent 评测。")
-                if req.get("agent") and req["agent"] not in chat.app.agents:
+                agents = getattr(chat.app, "agents", None) or {}
+                if req.get("agent") and req["agent"] not in agents:
                     raise ValueError("请选择 iCode 原生 Agent。")
             for key in options.get(op, ()):
                 if req.get(key) not in (None, ""):
@@ -214,11 +217,12 @@ def pos(value):
 
 
 def plugin_preview(chat, argv):
-    profile = chat.app.agents.get(chat.preset)
+    agents = getattr(chat.app, "agents", None) or {}
+    profile = agents.get(getattr(chat, "preset", ""))
     options = {}
     if argv[0] in ("list", "show") and profile:
         context = ToolContext(load_settings(workdir=Path(chat.cwd)).settings, registry("model"))
-        if chat.host:
+        if getattr(chat, "host", None):
             details = chat.host.engine.runtime_details
             context = replace(context, extensions=details.extensions, active_agent=profile,
                               mcp_tools=details.mcp_tools, mcp_catalog_keys=details.mcp_catalog_keys)
@@ -290,21 +294,31 @@ class Management:
                 "cwd": chat.cwd, "plan": safe(preview.payload)}
 
     async def _resolve_chat(self, req):
+        if callable(getattr(self.app, "resolve_chat_or_global", None)):
+            return await self.app.resolve_chat_or_global(req)
         sid = str(req.get("sessionId") or "").strip() if isinstance(req, dict) else ""
-        if sid and sid in self.app.chats:
-            return self.app.chats[sid]
-        if sid and getattr(self.app, "native_bridge", None) is not None:
-            chat = await self.app.native_bridge.resolve_chat(sid)
+        chats = getattr(self.app, "chats", None)
+        if sid and isinstance(chats, dict) and sid in chats:
+            return chats[sid]
+        nb = getattr(self.app, "native_bridge", None)
+        if sid and nb is not None:
+            chat = await nb.resolve_chat(sid)
             if chat is not None:
                 return chat
+        if not isinstance(chats, dict) and sid and callable(getattr(self.app, "chat", None)):
+            try:
+                return self.app.chat(sid)
+            except (KeyError, ValueError):
+                pass
         raw_cwd = req.get("cwd") if isinstance(req, dict) else None
         cwd = raw_cwd if isinstance(raw_cwd, str) and raw_cwd and Path(raw_cwd).is_dir() else str(Path.cwd())
         return SimpleNamespace(
             id=sid or "__global__",
             native_id=None,
             cwd=cwd,
-            preset=self.app.default_agent,
-            model=self.app.default_model,
+            preset=getattr(self.app, "default_agent", "Code"),
+            model=getattr(self.app, "default_model", ""),
+            mode=getattr(self.app, "new_chat_mode", "manual"),
             host=None,
             app=self.app,
         )

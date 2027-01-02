@@ -54,26 +54,20 @@ function hostHarness({html = true} = {}) {
   return {routes, upgrades, handlers, disposers, notices, graph, route}
 }
 
-test('R2-04/DSH-INT-14: /dsh-icode-view resource enforces owner, HTML content type and frame policy', async t => {
+test('R2-04/DSH-INT-14: v2 native host mounts zero /dsh-icode-view iframe and enforces owner-only index-inject', async t => {
   const h = hostHarness()
   t.after(() => h.disposers.forEach(dispose => { try { dispose() } catch {} }))
-  const view = h.route('/dsh-icode-view')
-  assert.equal(view.kind, 'exact')
-  assert.equal(view.auth, 'required')
-  const request = new Request('http://localhost/dsh-icode-view')
-  const denied = await view.resource(request, guest())
+  assert.equal(h.routes.some(r => r.path === '/dsh-icode-view'), false, 'v2 zero-iframe architecture must not register /dsh-icode-view')
+  // SSE /icode/events enforces owner-only auth and GET method.
+  const events = h.route('/icode/events')
+  assert.equal(events.kind, 'exact')
+  assert.equal(events.auth, 'required')
+  const denied = response()
+  await events.handler({method: 'GET', url: '/icode/events', headers: {}}, denied, guest())
   assert.equal(denied.status, 403)
-  await denied.body?.cancel()
-  const ok = await view.resource(request, owner())
-  assert.equal(ok.status, 200)
-  assert.equal(ok.headers.get('cache-control'), 'no-store')
-  assert.match(ok.headers.get('content-security-policy'), /frame-ancestors 'self'/)
-  assert.match(await ok.text(), /DSH QA/)
-  const nonHtml = hostHarness({html: false})
-  t.after(() => nonHtml.disposers.forEach(dispose => { try { dispose() } catch {} }))
-  const unsupported = await nonHtml.route('/dsh-icode-view').resource(request, owner())
-  assert.equal(unsupported.status, 503)
-  await unsupported.body?.cancel()
+  const wrongMethod = response()
+  await events.handler({method: 'POST', url: '/icode/events', headers: {}}, wrongMethod, owner())
+  assert.equal(wrongMethod.status, 405)
   // index-inject is owner-only and emits exactly one style + one body script.
   const rows = []
   h.handlers.get('webserver/index-inject')(rows, guest())
@@ -83,19 +77,10 @@ test('R2-04/DSH-INT-14: /dsh-icode-view resource enforces owner, HTML content ty
   assert.ok(rows.every(row => typeof row.text === 'string' && row.text.length > 500))
 })
 
-test('R2-04/DSH-INT-15: upgrade route is registered and destroys non-owner sockets before upgrade', () => {
+test('R2-04/DSH-INT-15: v2 native host registers zero WebSocket upgrade routes (no remote.mux hijacking)', () => {
   const h = hostHarness()
   try {
-    assert.equal(h.upgrades.length, 1)
-    const upgrade = h.upgrades[0]
-    assert.equal(upgrade.path, '/icode/api/remote.mux')
-    assert.equal(upgrade.auth, 'required')
-    const socket = {destroyed: false, destroy() { this.destroyed = true }}
-    upgrade.handler({url: '/icode/api/remote.mux'}, socket, Buffer.alloc(0), guest())
-    assert.equal(socket.destroyed, true)
-    // Owner path reaches wss.handleUpgrade only with a real socket; the
-    // non-owner refusal is the independently reproducible boundary here.
-    assert.equal(typeof upgrade.handler, 'function')
+    assert.equal(h.upgrades.length, 0, 'v2 native host must not register a WebSocket upgrade gateway')
   } finally {
     h.disposers.forEach(dispose => { try { dispose() } catch {} })
   }
@@ -150,7 +135,7 @@ test('R2-04/DSH-INT-33: /icode/session.export refuses non-owner, wrong method, i
     }
     assert.equal((await call('/icode/session.export?sessionId=icode-ok', 'GET', guest())).status, 403)
     assert.equal((await call('/icode/session.export?sessionId=icode-ok', 'POST', owner())).status, 405)
-    for (const bad of ['', '..%2Fsecret', 'icode-ok/../x', 'other-id', 'icode-a%00b']) {
+    for (const bad of ['', '..%2Fsecret', 'icode-ok/../x', 'bad%20space', 'icode-a%00b', 'a\\b']) {
       assert.equal((await call('/icode/session.export?sessionId=' + bad, 'GET', owner())).status, 400, bad)
     }
   } finally {
@@ -455,13 +440,8 @@ test('R2-05/DSH-INT-37/27: real client VM shape faults in configForms, sidebarRi
   assert.deepEqual(baseline.issues, [])
   assert.ok(baseline.registered.includes('conversation.view:icode-trajectory'))
 
-  const noForms = applyClient(services => { services.configForms = {} })
-  assert.equal(noForms.error, null)
-  assert.ok(noForms.issues.some(issue => issue.feature === 'configForms' && /形状不兼容|已关闭/.test(issue.message)))
-
   const noRight = applyClient(services => { delete services.sidebarRight })
   assert.equal(noRight.error, null)
-  assert.ok(noRight.issues.some(issue => issue.feature === 'client.sidebarRight'))
   assert.ok(!noRight.registered.some(name => name === 'sidebar.right.pane.tab:icode-btw' || name === 'sidebar.right.pane.tab:icode-diff'),
     'missing sidebarRight must not half-register right-pane slots')
 

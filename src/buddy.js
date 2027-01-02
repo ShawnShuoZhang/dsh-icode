@@ -143,11 +143,31 @@
     let panel,drag,moved=false,tapped=false,raf=0
     const events=new AbortController()
     const on=(el,name,fn,opts={})=>el.addEventListener(name,fn,{...opts,signal:events.signal})
+    function getChatBounds(){
+      const area=viewport.getBoundingClientRect()
+      const contentArea=content?content.getBoundingClientRect():area
+      const vpRight=area.left+(viewport.clientWidth||area.width)
+      const vpBottom=area.top+(viewport.clientHeight||area.height)
+      const contentRight=content?Math.min(contentArea.right,contentArea.left+(content.clientWidth||contentArea.width)):vpRight
+      const contentBottom=content?Math.min(contentArea.bottom,contentArea.top+(content.clientHeight||contentArea.height)):vpBottom
+      const winW=typeof window!=='undefined'&&window.innerWidth?window.innerWidth:Infinity
+      const winH=typeof window!=='undefined'&&window.innerHeight?window.innerHeight:Infinity
+      return {
+        left:Math.max(area.left,contentArea.left,0),
+        top:Math.max(area.top,contentArea.top,0),
+        right:Math.min(area.right,vpRight,contentArea.right,contentRight,winW),
+        bottom:Math.min(area.bottom,vpBottom,contentArea.bottom,contentBottom,winH),
+      }
+    }
     function place(){
       raf=0
       const area=viewport.getBoundingClientRect(),box=card.getBoundingClientRect()
       const w=node.offsetWidth,h=node.offsetHeight
-      if(!w||!area.width||!box.width){node.style.visibility='hidden';return}
+      if(!w||!h||!area.width||!box.width){node.style.visibility='hidden';return}
+      const chatBounds=getChatBounds()
+      const minX=chatBounds.left+4,maxX=chatBounds.right-w-4
+      const minY=chatBounds.top+4,maxY=chatBounds.bottom-h-4
+      if(maxX<minX||maxY<minY){node.style.visibility='hidden';return}
       const visiblePanel=content?.querySelector('[data-session-panel]')
       if(panel!==visiblePanel){
         if(panel)observer.unobserve(panel)
@@ -155,16 +175,24 @@
         if(panel)observer.observe(panel)
       }
       const block=panel?.getBoundingClientRect()
+      const isHidden=el=>{
+        if(!el||el.hidden)return true
+        if(typeof getComputedStyle==='function'){
+          const cs=getComputedStyle(el)
+          if(cs.display==='none'||cs.visibility==='hidden'||parseFloat(cs.opacity)===0)return true
+        }
+        return false
+      }
       const dockBlocks=[]
       const seen=new Set()
-      const collect=parent=>{
+      const collect=(parent,maxH=area.height*0.45)=>{
         if(!parent||!parent.children)return
         for(const el of parent.children){
           if(seen.has(el)||el===card||el===node||el.contains(anchor)||el.contains(card)||card.contains(el))continue
           seen.add(el)
-          if(typeof getComputedStyle==='function'&&getComputedStyle(el).visibility==='hidden')continue
+          if(isHidden(el))continue
           const r=el.getBoundingClientRect()
-          if(r.width>0&&r.height>0&&r.height<area.height*0.45&&r.bottom>=box.top-120&&r.top<=box.bottom+12){
+          if(r.width>0&&r.height>0&&r.height<=maxH&&r.bottom>=box.top-120&&r.top<=box.bottom+12){
             dockBlocks.push(r)
           }
         }
@@ -176,72 +204,77 @@
           cur=cur.parentElement
         }
         collect(seat)
-        if(seat.parentElement)collect(seat.parentElement)
+        if(seat.parentElement&&seat.parentElement!==content)collect(seat.parentElement,96)
       }
-      if(content&&content!==seat&&content!==seat?.parentElement)collect(content)
+      // Also guard against GenUI / artifact / session cards directly in the chat viewport.
+      const cardObstacles=[]
+      for(const el of viewport.querySelectorAll('[data-session-panel],[data-genui],[data-artifact]')){
+        if(el===card||el===node||el.contains(card)||isHidden(el))continue
+        const r=el.getBoundingClientRect()
+        if(r.width>0&&r.height>0&&r.right>chatBounds.left&&r.left<chatBounds.right&&r.bottom>chatBounds.top&&r.top<chatBounds.bottom){
+          cardObstacles.push(r)
+        }
+      }
+      // Collect every visible interactive control in the viewport so Buddy never overlaps
+      // buttons, tabs, selects, export/close actions, or composer controls.
+      const controls=[]
+      for(const el of viewport.querySelectorAll('button,[role="button"],[role="tab"],select,.di-select-trigger')){
+        if(el===node||node.contains(el)||isHidden(el))continue
+        const r=el.getBoundingClientRect()
+        if(r.width<=0||r.height<=0||r.width>360||r.height>120)continue
+        if(r.right<=chatBounds.left||r.left>=chatBounds.right||r.bottom<=chatBounds.top||r.top>=chatBounds.bottom)continue
+        controls.push(r)
+      }
       const aboveDockBlocks=dockBlocks.filter(r=>r.top<box.top&&r.bottom<=box.bottom+12)
       const topAnchor=Math.min(box.top,...aboveDockBlocks.map(r=>r.top))
-      const minX=area.left+4,maxX=Math.max(minX,area.left+viewport.clientWidth-w-4)
-      const minY=area.top+4,maxY=Math.max(minY,area.top+viewport.clientHeight-h-4)
       const left=box.left-w-8,right=box.right+8
-      const middle=box.top+Math.max(0,Math.min(116,box.height)-h)/2
+      const middle=clamp(box.top+Math.max(0,Math.min(116,box.height)-h)/2,minY,maxY)
       const top=topAnchor-h-4
-      const overlaps=(x,y,r)=>r&&r.width>0&&x<r.right+2&&x+w>r.left-2&&y<r.bottom+2&&y+h>r.top-2
-      const overlapsDock=(x,y)=>dockBlocks.some(r=>overlaps(x,y,r))
-      const beside=(x,y)=>x>=minX&&x<=maxX&&!overlaps(x,y,block)&&!overlapsDock(x,y)
-      let x,y,scale=1
+      const overlaps=(x,y,r)=>!!r&&r.width>0&&r.height>0&&x<r.right+2&&x+w>r.left-2&&y<r.bottom+2&&y+h>r.top-2
+      const insideBounds=(x,y)=>x>=minX&&x<=maxX&&y>=minY&&y<=maxY
+      const isFree=(x,y)=>insideBounds(x,y)
+        &&!overlaps(x,y,box)
+        &&!overlaps(x,y,block)
+        &&!dockBlocks.some(r=>overlaps(x,y,r))
+        &&!cardObstacles.some(r=>overlaps(x,y,r))
+        &&!controls.some(r=>overlaps(x,y,r))
+      const candidates=[
+        [left,middle],
+        [right,middle],
+        [box.right-w-6,top],
+        [box.left+6,top],
+      ]
+      let x,y
       if(drag?.moving){
-        x=drag.x
-        y=drag.y
+        x=clamp(drag.x,minX,maxX)
+        y=clamp(drag.y,minY,maxY)
       }else if(position){
-        x=minX+(maxX-minX)*position.across
-        y=box.top+position.dy
-      }else{
-        y=middle
-        if(beside(left,y))x=left
-        else if(beside(right,y))x=right
+        const px=clamp(minX+(maxX-minX)*position.across,minX,maxX)
+        const py=clamp(box.top+position.dy,minY,maxY)
+        if(isFree(px,py)){x=px;y=py}
         else{
-          // Leave the workspace/agent selectors on the hero's left free.
-          x=box.right-w-6
-          y=top
+          const spot=candidates.find(([cx,cy])=>isFree(cx,cy))
+          if(!spot){node.style.visibility='hidden';return}
+          ;[x,y]=spot
         }
+      }else{
+        const spot=candidates.find(([cx,cy])=>isFree(cx,cy))
+        if(!spot){node.style.visibility='hidden';return}
+        ;[x,y]=spot
       }
       x=clamp(x,minX,maxX)
       y=clamp(y,minY,maxY)
-      if(!drag?.moving){
-        if(overlaps(x,y,box)){
-          if(x+w/2<box.left+box.width/2&&beside(left,y))x=left
-          else if(beside(right,y))x=right
-          else y=Math.max(minY,top)
-        }
-        if(overlaps(x,y,block))x=clamp(block.left-w-8,minX,maxX)
-        if(overlaps(x,y,box)||overlapsDock(x,y))y=Math.max(minY,top)
-        const hero=content?.dataset.contentPhase==='hero'
-        const selectors=hero&&seat?[...seat.querySelectorAll('button')].filter(el=>!card.contains(el))
-          .map(el=>el.getBoundingClientRect()).filter(r=>r.width):[]
-        const coversPicker=()=>selectors.some(r=>overlaps(x,y,r))
-        if(coversPicker())x=maxX
-        if(coversPicker()&&topAnchor-155-h>=minY)y=topAnchor-155-h
-        if(coversPicker()||overlaps(x,y,box)||overlapsDock(x,y)){
-          // A long draft can consume the whole scroll area on a phone.
-          // Use the empty end of the header until there is room again.
-          const size=Math.min(w,hero?38:36)
-          scale=size/w
-          x=area.left+area.width-size-(hero?52:14)
-          y=Math.max(0,area.top-size)
-        }
-      }
-      node.style.transform='translate('+Math.round(x)+'px,'+Math.round(y)+'px) scale('+scale+')'
+      node.style.transform='translate('+Math.round(x)+'px,'+Math.round(y)+'px)'
       node.style.visibility='visible'
     }
     const schedule=()=>{if(!raf)raf=requestAnimationFrame(place)}
     const observer=new ResizeObserver(schedule)
-    for(const el of [viewport,card,seat,node])if(el)observer.observe(el)
+    for(const el of [viewport,content,card,seat,node])if(el)observer.observe(el)
     const seatMutation=typeof MutationObserver==='function'?new MutationObserver(schedule):null
     if(seatMutation){
-      if(seat)seatMutation.observe(seat,{childList:true})
-      if(seat?.parentElement)seatMutation.observe(seat.parentElement,{childList:true})
-      if(content&&content!==seat&&content!==seat?.parentElement)seatMutation.observe(content,{childList:true})
+      const root=content||viewport
+      seatMutation.observe(root,{childList:true,subtree:true})
+      if(seat&&!root.contains(seat))seatMutation.observe(seat,{childList:true,subtree:true})
     }
     on(window,'resize',schedule)
     on(window,'icode:show',schedule)
@@ -269,8 +302,9 @@
       if(drag?.id!==ev.pointerId)return
       tapped=ev.pointerType==='touch'&&!drag.moving&&ev.type==='pointerup'
       if(drag.moving&&ev.type==='pointerup'){
-        const area=viewport.getBoundingClientRect()
-        const across=(ev.clientX-drag.dx-area.left-4)/Math.max(1,viewport.clientWidth-node.offsetWidth-8)
+        const bounds=getChatBounds()
+        const span=Math.max(1,(bounds.right-bounds.left)-node.offsetWidth-8)
+        const across=(ev.clientX-drag.dx-(bounds.left+4))/span
         save({across:clamp(across,0,1),dy:ev.clientY-drag.dy-card.getBoundingClientRect().top})
       }
       drag=null

@@ -79,7 +79,8 @@ def skill_rows(chat):
     profile = chat.app.agents.get(chat.preset)
     if not profile:
         return [], []
-    ws = chat.app.spaces.native.get(chat.app.spaces.mapping[chat.id])
+    spaces = getattr(chat.app, "spaces", None)
+    ws = spaces.native.get(spaces.mapping.get(chat.id)) if spaces else None
     roots = ws.roots[1:] if ws else ()
     settings = load_settings(workdir=Path(chat.cwd)).settings
     runtime = SimpleNamespace(cwd=chat.cwd, workspace_folders=roots)
@@ -189,7 +190,7 @@ async def listing(chat, kind):
     result = {"roots": {k: str(p) for k,p in roots.items()}, "agent": chat.preset,
               "entries": [], "issues": []}
     if kind == "hooks":
-        return {**result, **await asyncio.to_thread(hook_report, chat), "executions": chat.hooks}
+        return {**result, **await asyncio.to_thread(hook_report, chat), "executions": getattr(chat, "hooks", [])}
     if kind == "skills":
         rows, result["issues"] = await skills(chat)
         result["enabled"] = load_settings(workdir=Path(chat.cwd)).settings.workdir_skills_enabled
@@ -212,7 +213,10 @@ async def listing(chat, kind):
 
 
 async def resource_rpc(app, action, req):
-    chat = app.chat(req["sessionId"])
+    if callable(getattr(app, "resolve_chat_or_global", None)):
+        chat = await app.resolve_chat_or_global(req)
+    else:
+        chat = app.chat(req["sessionId"])
     if action == "list":
         return await listing(chat, req["kind"])
     async with app.config.lock:

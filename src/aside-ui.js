@@ -35,7 +35,8 @@
   }
   api.panel.clearAsideDraft=id=>writeDraft(id,undefined)
   const pending=r=>r.state==='running'||r.state==='queued'
-  const states={running:tr('k0001'),queued:tr('k0002'),cancelled:tr('k0003'),failed:tr('k0004')}
+  const stateKeys={running:()=>tr('k0001'),queued:()=>tr('k0002'),cancelled:()=>tr('k0003'),failed:()=>tr('k0004')}
+  const states=new Proxy(stateKeys,{get:(o,k)=>Object.hasOwn(o,k)?o[k]():undefined})
 
   api.panel.installAside=({createElement:h,useState,useRef,useLayoutEffect,useEffect},{createRoot},ui)=>{
     function Action({label,tip=label,icon,send=false,...props}){

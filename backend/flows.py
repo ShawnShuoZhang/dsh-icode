@@ -407,10 +407,11 @@ class Flows:
         self.previews.clear()
 
     def scope(self, chat):
-        spaces = self.app.spaces
-        workspace = spaces.native.get(spaces.mapping.get(chat.id))
+        spaces = getattr(self.app, "spaces", None)
+        workspace = spaces.native.get(spaces.mapping.get(chat.id)) if spaces else None
+        tool_filter = spaces.tool_filters.get(chat.id) if spaces else None
         return (self.generation, chat.id, chat.mode, chat.cwd, chat.preset, chat.model,
-                spaces.tool_filters.get(chat.id),
+                tool_filter,
                 asdict(workspace) if workspace else None)
 
     @asynccontextmanager
@@ -419,7 +420,8 @@ class Flows:
         settings = load_settings(workdir=Path(cwd))
         if model := self.app.models.get(chat.model):
             settings = loaded_with_active_model_profile(settings, model, Source.CLI)
-        native = self.app.spaces.native.get(self.app.spaces.mapping.get(chat.id))
+        spaces = getattr(self.app, "spaces", None)
+        native = spaces.native.get(spaces.mapping.get(chat.id)) if spaces else None
         workspace = native if native and native.primary_cwd == cwd else Workspace.from_cwd(cwd)
         host = ChrysSessionHost(profile_name=chat.preset or self.app.default_agent,
                                 loaded_settings=settings, state_store=self.app.store,
@@ -494,7 +496,11 @@ class Flows:
             flow = Live(self.app, host, prepared)
             self.live[flow.key] = flow
             flow.context = ctx
-            allowed = chat.selected_tools(tools) if req.get("dshTools") is True else []
+            if req.get("dshTools") is True:
+                selector = getattr(chat, "selected_tools", None)
+                allowed = selector(tools) if callable(selector) else list(tools)
+            else:
+                allowed = []
             flow.task = asyncio.create_task(flow.execute(prepared, req.get("input", ""), duration, allowed,
                                                          req.get("dshChildren") is True))
             return flow.brief()
@@ -519,7 +525,10 @@ class Flows:
                 else:
                     await flow.retry(req)
             return flow.brief() if req.get("revision") == flow.revision else flow.snapshot()
-        chat = self.app.chat(req["sessionId"])
+        if callable(getattr(self.app, "resolve_chat_or_global", None)):
+            chat = await self.app.resolve_chat_or_global(req)
+        else:
+            chat = self.app.chat(req["sessionId"])
         if action == "start":
             return await self.start(chat, req, tools)
         sid = req.get("id", "")

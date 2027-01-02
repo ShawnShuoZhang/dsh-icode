@@ -4,11 +4,12 @@
   if(!api?.isIcode)return
   const {pages,e,row,stack,card,title,small,code,name,p,pre,more,field,input,area,select,check,button,
     primary,danger,jump,choice,empty,warn,when,form,notify,action,backTo,copyButton,download,table,filler,pick,recentDirectories}=api.panel
-  const states={awaiting_retry:tr('k1604'),running:tr('k0094'),failed:tr('k0841'),completed:tr('k1605'),cancelled:tr('k1009'),
-    pending:tr('k1606'),skipped:tr('k1607'),waiting:tr('k0002'),awaiting_user:tr('k1608'),interrupted:tr('k1609')}
+  const lazyMap=map=>new Proxy(map,{get:(o,k)=>Object.hasOwn(o,k)?o[k]():undefined})
+  const states=lazyMap({awaiting_retry:()=>tr('k1604'),running:()=>tr('k0094'),failed:()=>tr('k0841'),completed:()=>tr('k1605'),cancelled:()=>tr('k1009'),
+    pending:()=>tr('k1606'),skipped:()=>tr('k1607'),waiting:()=>tr('k0002'),awaiting_user:()=>tr('k1608'),interrupted:()=>tr('k1609')})
   const state=value=>states[value]||value||'—'
   const print=x=>JSON.stringify(x,null,2)
-  const origin={workdir:tr('k0983'),global:tr('k1610'),builtin:tr('k0442'),plugin:tr('k0401')}
+  const origin=lazyMap({workdir:()=>tr('k0983'),global:()=>tr('k1610'),builtin:()=>tr('k0442'),plugin:()=>tr('k0401')})
   function diagram(spec,order,initial){
     const lane=new Map(),vertices=new Map(),points=new Map(),edges=[]
     const labels={python:'Python',agent:'Agent',loop:tr('k1611'),branch:tr('k1612'),join:tr('k1613')}

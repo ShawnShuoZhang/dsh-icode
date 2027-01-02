@@ -6,6 +6,7 @@
 // `icode-native-tools.js`, executes DSH plugin tools via DSH's own pipeline, and
 // relays approval / user-question prompts through DSH's native services.
 
+import './i18n.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
 import {
@@ -16,6 +17,8 @@ import {
   registerNativeToolsOn,
 } from './icode-native-tools.js'
 import { workingDirectory } from './worker.js'
+
+const tr = (key, params) => globalThis.__DSH_ICODE_I18N__?.t?.(key, params) ?? key
 
 const COALESCE_WINDOW_MS = 15
 const MAX_TOOL_ATTACHMENT_BYTES = 16 * 1024 * 1024
@@ -911,7 +914,7 @@ export class IcodeTurnBridge {
       ? safeCall(() => agents?.turnBoundaryOf?.(agent.session)?.openTurnStartSeq !== null) === true
       : false
     if (this.activeTurns.has(sessionId) || agent?.state === 'running' || agent?.status === 'running' || openTurn) {
-      throw new Error('请等待当前回复完成后再切换引擎。')
+      throw new Error(tr('k1747'))
     }
 
     const previousEngine = this.getEffectiveEngine(agent, sessionId)
