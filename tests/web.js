@@ -9,7 +9,7 @@ import {createRequire} from 'node:module'
 import {setTimeout as delay} from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import {findCli, root} from '../scripts/dsh.js'
-import {fixture} from './fixture.js'
+import {fixture,isolatedEnv} from './fixture.js'
 import {chooseMore} from './web-more.js'
 import {until} from './runtime.js'
 
@@ -26,12 +26,7 @@ if(process.argv.includes('--support'))execFileSync('git',['init','-b','demo/bran
   windowsHide:true,env:fx.env,stdio:'pipe',
 })
 const launcher = join(process.env.DSH_ICODE_TEST_ROOT || root, 'scripts/start.js')
-const webEnv={...fx.env, DSH_CLI:findCli(), DSH_ICODE_WORKDIR:fx.cwd}
-// A browser run may itself be launched from inside a DSH host shell. Never leak
-// the host's profile/session variables into the isolated test Web server.
-for(const name of Object.keys(webEnv)){
-  if(/^DSH_(?:PROFILE|PROFILE_DIR|SHELL|SESSION_ID|WEB_URL|NODE_EXECUTABLE|INSTALL_DIR)$/.test(name))delete webEnv[name]
-}
+const webEnv=isolatedEnv(fx,{DSH_CLI:findCli(), DSH_ICODE_WORKDIR:fx.cwd})
 const opts = {env:webEnv, windowsHide:true, cwd:fx.cwd}
 const missing = process.argv.includes('--missing-icode')
 if (missing) opts.env.DSH_ICODE_PYTHON = join(fx.dir,'uninstalled-python')

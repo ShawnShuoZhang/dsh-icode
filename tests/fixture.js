@@ -6,6 +6,26 @@ import {root} from '../scripts/dsh.js'
 import {pythonPath} from '../src/worker.js'
 import {fixtureModel} from './fixture-model.js'
 
+// Ambient host variables must never override the isolated fixture tree. Keep
+// credentials, launch anchors and Electron's node-mode switch out of test envs;
+// callers add only the explicit CLI/Desktop/Policy fields they actually need.
+const AMBIENT_TEST_KEYS=/^(DEEPSEEK|OPENAI|ANTHROPIC|AZURE_|GEMINI|DSH_(?:PROFILE|PROFILE_DIR|SHELL|SESSION_ID|WEB_URL|NODE_EXECUTABLE|INSTALL_DIR|CLI|TOKEN|API)|ELECTRON_RUN_AS_NODE)/i
+
+/**
+ * Build a spawn env from an isolated fixture without ever re-reading ambient
+ * process.env. Rejects profile overrides or writable roots outside fx.dir.
+ */
+export function isolatedEnv(fx, extra={}){
+  const env={...fx.env,...extra}
+  if(env.DSH_PROFILE) throw new Error('isolatedEnv must not carry ambient DSH_PROFILE')
+  const base=fx.dir.toLowerCase().replaceAll('/','\\')
+  for(const key of ['DSH_HOME','APPDATA','HOME','USERPROFILE','DSH_ICODE_RECEIPTS']){
+    const value=String(env[key]??'').toLowerCase().replaceAll('/','\\')
+    if(!value.startsWith(base)) throw new Error(`isolatedEnv ${key} escapes fixture root: ${env[key]}`)
+  }
+  return env
+}
+
 export async function fixture({models=['ic-test','ic-alt']}={}) {
   const python = pythonPath()
   // iCode checks for .git in every ancestor when deciding on file approval.
@@ -34,10 +54,9 @@ export async function fixture({models=['ic-test','ic-alt']}={}) {
     DSH_TEST_MODEL_KEY:'local-fixture',
     DSH_ICODE_RECEIPTS:join(dir, 'receipts.txt'),
   }
-  // The test runner may itself be hosted inside DSH Desktop (ambient
-  // DSH_PROFILE=desktop); isolated launcher fixtures always start from their
-  // own profile choice.
-  delete env.DSH_PROFILE
+  // Never let a test runner hosted inside DSH inherit the host's profile
+  // anchors, credentials or Electron mode into the isolated fixture.
+  for(const key of Object.keys(env)) if(AMBIENT_TEST_KEYS.test(key)) delete env[key]
   const patch = join(dir, 'test.yml')
   if(!models.length)delete env.CHRYS_MODEL_PROFILE
   const testPlugin = pathToFileURL(join(root,'tests/fixtures/echo/index.js')).href

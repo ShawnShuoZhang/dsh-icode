@@ -9,7 +9,7 @@ import {mkdirSync,writeFileSync} from 'node:fs'
 import {createRequire} from 'node:module'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
-import {fixture} from '../fixture.js'
+import {fixture,isolatedEnv} from '../fixture.js'
 import {findCli,root} from '../../scripts/dsh.js'
 import {isSupportedNode} from '../../scripts/runtime.js'
 import {until} from '../runtime.js'
@@ -27,10 +27,9 @@ const CJK_PUNCT=/[\u3000-\u303f\uff01-\uff60\uffe0-\uffef]/
 const pageErrors=[],consoleErrors=[]
 function start(port){
   child=spawn(process.execPath,[root+'/scripts/start.js','--patch',fx.patch,'--no-open','--port',String(port)],{
-    // fx.env already contains sanitized process.env plus isolated APPDATA/HOME/
-    // DSH_HOME; never spread process.env afterwards or DSH_HOME would point at
-    // the live user's profile.
-    env:{...fx.env,DSH_CLI:findCli(),DSH_ICODE_WORKDIR:fx.cwd},
+    // Shared guard: ambient profile/credential anchors can never override the
+    // fixture root (regression protection for the t49 isolation incident).
+    env:isolatedEnv(fx,{DSH_CLI:findCli(),DSH_ICODE_WORKDIR:fx.cwd}),
     cwd:fx.cwd,windowsHide:true,stdio:['ignore','pipe','pipe'],
   })
   return new Promise((resolve,reject)=>{

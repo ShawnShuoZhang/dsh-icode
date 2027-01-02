@@ -11,7 +11,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {findCliInfo,root} from '../../scripts/dsh.js'
 import {findDesktop} from '../../scripts/desktop.js'
 import {isSupportedNode} from '../../scripts/runtime.js'
-import {fixture} from '../fixture.js'
+import {fixture,isolatedEnv} from '../fixture.js'
 import {until} from '../runtime.js'
 
 const require=createRequire(import.meta.url)
@@ -25,18 +25,14 @@ export const runtime=()=>{
 }
 
 export function guiEnv(fx,{exe,info}={}){
-  const env={...fx.env,
+  const env=isolatedEnv(fx,{
     LOCALAPPDATA:join(fx.dir,'local'),
     DSH_DESKTOP_OPEN_DEVTOOLS:'0',
     DSH_DESKTOP_DIAGNOSTIC_FILE:join(fx.dir,'startup.log'),
     DSH_ICODE_WORKDIR:fx.cwd,
-  }
+  })
   if(exe)env.DSH_DESKTOP_EXE=exe
   if(info)env.DSH_CLI=info.path
-  delete env.DSH_PROFILE
-  for(const name of Object.keys(env)){
-    if(/^(DEEPSEEK|OPENAI|ANTHROPIC|AZURE_|GEMINI|DSH_TOKEN|DSH_API|DSH_PROFILE_DIR|DSH_SHELL|DSH_SESSION_ID|DSH_WEB_URL|DSH_INSTALL_DIR|ELECTRON_RUN_AS_NODE)/i.test(name))delete env[name]
-  }
   return env
 }
 
