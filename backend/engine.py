@@ -374,7 +374,7 @@ class Chat(SessionActions, Activity, Journal):
             raise
 
     async def switch_host_model(self, host, model_id):
-        if model_id in self.app.models and is_synthetic_model_id(model_id):
+        if model_id in self.app.models:
             host_reg = getattr(host, "_model_registry", None)
             if host_reg is not None and isinstance(getattr(host_reg, "_profiles", None), dict):
                 if host_reg.get(model_id) != self.app.models[model_id]:
@@ -387,7 +387,13 @@ class Chat(SessionActions, Activity, Journal):
         if self.running or model not in self.app.models:
             raise ValueError("请在会话空闲时选择可用的 iCode 模型")
         await self.history()
-        if self.host and model != self.model:
+        active_profile = getattr(getattr(self.host, "engine", None), "active_model_profile", None) if self.host else None
+        target_profile = self.app.models.get(model)
+        if self.host and (
+            model != self.model
+            or (active_profile is not None and getattr(active_profile, "id", None) != model)
+            or (active_profile is not None and target_profile is not None and active_profile != target_profile)
+        ):
             await self.switch_host_model(self.host, model)
         self.sync_choices(model=model)
         return {"selected": self.selection}

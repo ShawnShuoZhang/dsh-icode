@@ -1163,10 +1163,11 @@ test('Audit #7: config-ui and reports-ui resolve labels lazily on locale switch 
 })
 
 // ============================================================================
-// Audit #11 (src/views.js & src/config-ui.js): bridge/setMode, bridge/setAgent,
-// bridge/setModel instead of legacy session/approval, session/agent, session/selectModel.
+// Audit #11 (src/views.js & src/config-ui.js): bridge/setMode & bridge/setAgent
+// instead of legacy session/approval & session/agent; pages.models is pure model
+// config management without a session-switch button.
 // ============================================================================
-test('Audit #11: approval, agent, and model selectors call bridge/setMode, bridge/setAgent, bridge/setModel', async t => {
+test('Audit #11: approval and agent selectors call bridge/setMode and bridge/setAgent; pages.models is pure config management', async t => {
   const env = createFakeDomEnv({ confirm: () => true })
   t.after(env.cleanup)
 
@@ -1186,7 +1187,7 @@ test('Audit #11: approval, agent, and model selectors call bridge/setMode, bridg
     return {
       root,
       ctx: {
-        sessionId: 'sess-11',
+        sessionId: overrides.sessionId !== undefined ? overrides.sessionId : 'sess-11',
         args: '',
         live: () => true,
         refresh: async () => {},
@@ -1245,26 +1246,59 @@ test('Audit #11: approval, agent, and model selectors call bridge/setMode, bridg
     assert.equal(calls.some(c => c.method === 'session/agent'), false, 'must not call legacy session/agent')
   }
 
-  // 3. Model selector -> bridge/setModel
+  // 3. Model config page -> pure profile management (no session-switch "Use" / "Save and use" buttons, shows DSH model picker hint)
   calls.length = 0
   {
+    const profilePayload = {
+      model: 'm1',
+      defaultModel: 'm1',
+      models: [
+        { key: 'm1', name: 'Model 1', model: 'm1' },
+        { key: 'm2', name: 'Model 2', model: 'm2' },
+      ],
+      agents: [],
+      providers: ['openai'],
+      styles: ['openai'],
+      thinking: ['none'],
+    }
     const { root, ctx } = makeCtx({
-      onCall: method => (method === 'config/profiles' ? {
-        model: 'm1',
-        defaultModel: 'm1',
-        models: [
-          { key: 'm1', name: 'Model 1', model: 'm1' },
-          { key: 'm2', name: 'Model 2', model: 'm2' },
-        ],
-        agents: [],
-      } : {}),
+      sessionId: '',
+      onCall: method => {
+        if (method === 'config/profiles') return profilePayload
+        if (method === 'config/editor') {
+          return {
+            key: 'm2',
+            revision: 1,
+            marker: '__KEEP__',
+            builtin: false,
+            data: {
+              id: 'm2', name: 'Model 2', provider: 'openai', api_style: 'openai',
+              base_url: 'https://example.com', api_key: '__KEEP__', model_id: 'm2',
+              max_context_tokens: 128000, max_output_tokens: 8192,
+              stream: true, vision: false, stream_requires_finish_reason: false,
+              auto_interleaved_thinking: false, thinking_block_binding: 'none',
+              http_connect_timeout: 10, http_read_timeout: 60, http_max_retries: 2,
+              verify_ssl: true, bypass_proxy: false, http_headers: '__KEEP__', chat_options: '{}',
+            },
+          }
+        }
+        return {}
+      },
     })
     await pages.models(ctx)
+    assert.ok(root.textContent.includes(i18n.t('k1801')), 'models list must show DSH model picker guidance hint')
     const useBtn = root.querySelectorAll('button').find(b => b.textContent.trim() === i18n.t('k0446'))
-    assert.ok(useBtn, 'expected select model button')
-    useBtn.click()
-    await flushMicrotasks(8)
-    assert.ok(calls.some(c => c.method === 'bridge/setModel' && c.args.model === 'm2' && c.args.sessionId === 'sess-11'))
+    assert.equal(useBtn, undefined, 'models list must not render a per-card session-switch "Use" button')
+    const editBtn = root.querySelectorAll('button').find(b => b.textContent.trim() === i18n.t('k0447') || b.getAttribute('aria-label') === i18n.t('k0447'))
+    assert.ok(editBtn, 'models list must keep Edit action')
+
+    // Model editor must also omit "Save and use" (k0438) while keeping "Save" (k0437)
+    await pages.models({ ...ctx, edit: 'm2' })
+    const saveAndUseBtn = root.querySelectorAll('button').find(b => b.textContent.trim() === i18n.t('k0438'))
+    assert.equal(saveAndUseBtn, undefined, 'model editor must not render "Save and use" button')
+    const saveBtn = root.querySelectorAll('button').find(b => b.textContent.trim() === i18n.t('k0437'))
+    assert.ok(saveBtn, 'model editor must keep Save button')
+    assert.equal(calls.some(c => c.method === 'bridge/setModel'), false, 'models page must not call bridge/setModel')
     assert.equal(calls.some(c => c.method === 'session/selectModel'), false, 'must not call legacy session/selectModel')
   }
 })
@@ -1860,4 +1894,241 @@ test('Audit #19: buddy.js safely handles null event.detail; style.css defines to
   assert.equal(report.summary.hardcodedAccentCount, 0)
   assert.equal(report.summary.nativeSelectAutoCount, 0)
   assert.ok(report.summary.dswTokenRefs >= 300, `expected tokenized CSS (>=300 --dsw-* refs), got ${report.summary.dswTokenRefs}`)
+})
+
+// ============================================================================
+// P0-4 (BUG-5): pages.rollback passes fallbackLatest: true with messageId,
+// and UndoTurn opens rollback with { sessionId, messageId, fallbackLatest: true }.
+// ============================================================================
+test('P0-4: pages.rollback passes fallbackLatest: true when messageId is provided', async t => {
+  const env = createFakeDomEnv({ confirm: () => true })
+  t.after(env.cleanup)
+
+  env.load('i18n.js')
+  env.load('icode-bridge-client.js')
+  env.load('panel.js')
+  env.load('views.js')
+
+  const sessionCalls = []
+  const root = env.document.createElement('div')
+  env.document.body.append(root)
+
+  const pages = env.window.dshIcode.panel.pages
+  await pages.rollback({
+    args: '',
+    sessionId: 'sess-rb',
+    messageId: 'dsh-msg-42',
+    show: (...nodes) => root.replaceChildren(...nodes.flat(Infinity).filter(n => n != null && n !== false)),
+    go: async () => {},
+    session: async (action, payload = {}) => {
+      sessionCalls.push({ action, payload })
+      return {
+        targets: [{ value: 1, prompt: 'Second turn' }, { value: 0, prompt: 'First turn' }],
+        current: 2,
+        target: 1,
+        paths: [],
+        files: [],
+        copies: [],
+        recovery: [],
+        blocked: false,
+        excluded: [],
+        warnings: [],
+        token: 'tok-rb-1',
+      }
+    },
+  })
+
+  assert.equal(sessionCalls.length, 1)
+  assert.equal(sessionCalls[0].action, 'rollbackPlan')
+  assert.deepEqual({ ...sessionCalls[0].payload }, { messageId: 'dsh-msg-42', fallbackLatest: true })
+})
+
+// ============================================================================
+// P2-1: Header approval menu confirms before switching to bypass, cancels
+// cleanly on false, and UndoTurn forwards fallbackLatest: true.
+// ============================================================================
+test('P2-1 & P0-4 client: header approval menu confirms before bypass (cancels cleanly on false) and UndoTurn passes fallbackLatest', async t => {
+  const confirmCalls = []
+  let confirmResult = false
+  const env = createFakeDomEnv({
+    manualTimers: true,
+    confirm: msg => {
+      confirmCalls.push(msg)
+      return confirmResult
+    },
+  })
+  t.after(env.cleanup)
+
+  env.load('i18n.js')
+  const i18n = env.sandbox.__DSH_ICODE_I18N__
+
+  const rpcLog = []
+  const openedPanels = []
+  const api = {
+    isIcode: true,
+    running: new Set(),
+    flows: new Map(),
+    pending: new Map(),
+    current: 'sess-bypass',
+    panel: {
+      notify() {},
+      error() {},
+      status() {},
+      open: (page, opts) => openedPanels.push({ page, opts }),
+    },
+    reportCapability() {},
+    clearCapability() {},
+    connectEvents: () => () => {},
+    setSessionPresetResolver(fn) { api.isIcodeSession = fn },
+    async request(method, args = {}) {
+      rpcLog.push({ method, args })
+      if (method === 'bridge/state') {
+        return { sessionId: args.sessionId, agent: 'Code', mode: 'manual', agents: [{ id: 'Code', name: 'Code' }] }
+      }
+      if (method === 'bridge/setMode') return { sessionId: args.sessionId, mode: args.mode }
+      if (method === 'icode/picker') return { current: 'Code', items: [{ id: 'Code', name: 'Code' }] }
+      return {}
+    },
+  }
+
+  let loadedMod = null
+  env.window.dshIcode = api
+  env.window.__ModuleLoader__ = { load: def => { loadedMod = def } }
+  env.load('client.js')
+
+  const mini = createMiniReact()
+  const primitives = new Proxy({}, {
+    get: (_, name) => name === 'then' ? undefined : (props => ({ type: 'primitive:' + String(name), props: props || {} })),
+  })
+  const mod = loadedMod.factory(name => {
+    if (name === 'react') return mini.react
+    if (name === '@deepseek-ai/dsh-client-ui-primitives/client') return primitives
+    throw new Error('unexpected require ' + name)
+  })
+
+  const snapshot = { byId: { 'sess-bypass': { agentPreset: 'icode' } } }
+  const sessionsSvc = { list: { getSnapshot: () => snapshot, subscribe: () => () => {} } }
+  const uiWorkspaceSvc = { selection: { getSnapshot: () => ({ sessionId: 'sess-bypass' }), subscribe: () => () => {} } }
+  const layoutSvc = { panelInfo: { getSnapshot: () => ({ activePanelId: null }), subscribe: () => () => {} } }
+  const registeredSlots = new Map()
+  const ctx = {
+    slots: {
+      inject(_name, cb) { cb(); return () => {} },
+      register(opts, comp) { registeredSlots.set(opts.name + ':' + (opts.id || opts.key || ''), comp); return () => {} },
+      entriesOfSlot: () => [],
+    },
+    remote: { $on: () => () => {} },
+    locale: { register: () => () => {}, bind: () => k => i18n.t(k), getSnapshot: () => ({ active: 'zh' }), subscribe: () => () => {} },
+    get: name => ({ sessions: sessionsSvc, uiWorkspace: uiWorkspaceSvc, layout: layoutSvc })[name],
+    inject(deps, cb) {
+      if (deps.includes('sessions')) cb({ sessions: sessionsSvc, uiWorkspace: uiWorkspaceSvc, layout: layoutSvc, effect: fn => { fn() }, get: k => ctx.get(k) })
+    },
+    effect(fn) { fn() },
+    on: () => () => {},
+  }
+  mod.apply(ctx)
+  await flushMicrotasks(10)
+
+  const findNode = (node, pred) => {
+    if (!node || typeof node !== 'object') return null
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        const hit = findNode(item, pred)
+        if (hit) return hit
+      }
+      return null
+    }
+    if (pred(node)) return node
+    return findNode(node.children, pred)
+  }
+
+  // Verify UndoTurn passes fallbackLatest: true
+  const UndoTurn = registeredSlots.get('conversation.chat.user-actions:dsh-icode-rollback')
+  const undoMount = mini.mount(UndoTurn, { sessionId: 'sess-bypass', messageId: 'msg-99' })
+  const undoBtn = findNode(undoMount.tree, n => n.type === 'button' && n.props?.className === 'di-revert')
+  assert.ok(undoBtn, 'UndoTurn should render .di-revert button on iCode session')
+  undoBtn.props.onClick()
+  assert.equal(openedPanels.length, 1)
+  assert.equal(openedPanels[0].page, 'rollback')
+  assert.deepEqual({ ...openedPanels[0].opts }, { sessionId: 'sess-bypass', messageId: 'msg-99', fallbackLatest: true })
+  undoMount.unmount()
+
+  // Verify header approval menu confirms before bypass
+  const HeaderActions = registeredSlots.get('conversation.session.header.actions:dsh-icode-header')
+  const mountedChildren = new Map()
+  const headerMount = mini.mount(HeaderActions, { sessionId: 'sess-bypass' })
+  mini.expandTree(headerMount.tree, mountedChildren)
+  await flushMicrotasks(10)
+
+  const getModeMenu = () => findNode(
+    mini.expandTree(headerMount.tree, mountedChildren),
+    n => n.type === 'primitive:Menu' && n.props?.anchor?.props && 'data-icode-mode-trigger' in n.props.anchor.props,
+  )
+
+  const setModeCalls = () => rpcLog.filter(c => c.method === 'bridge/setMode').map(c => ({ method: c.method, args: { ...c.args } }))
+
+  // 1. Selecting 'bypass' when confirm returns false cancels cleanly (no bridge/setMode RPC)
+  confirmResult = false
+  rpcLog.length = 0
+  confirmCalls.length = 0
+  const menu1 = getModeMenu()
+  assert.ok(menu1, 'header approval mode menu should be rendered')
+  assert.equal(menu1.props.anchor.props['data-mode'], 'manual')
+  menu1.props.onSelect('bypass')
+  await flushMicrotasks(10)
+  assert.deepEqual(confirmCalls, [i18n.ZH.k1802], 'must prompt with k1802 before switching to bypass')
+  assert.equal(setModeCalls().length, 0, 'cancelled bypass must not call bridge/setMode')
+  assert.equal(getModeMenu().props.anchor.props['data-mode'], 'manual', 'mode must stay manual when cancelled')
+
+  // 2. Selecting 'auto' does NOT prompt confirm
+  confirmCalls.length = 0
+  getModeMenu().props.onSelect('auto')
+  await flushMicrotasks(10)
+  assert.equal(confirmCalls.length, 0, 'switching to auto must not prompt confirm')
+  assert.deepEqual(setModeCalls(), [{ method: 'bridge/setMode', args: { sessionId: 'sess-bypass', mode: 'auto' } }])
+  assert.equal(getModeMenu().props.anchor.props['data-mode'], 'auto')
+
+  // 3. Selecting 'bypass' when confirm returns true proceeds and calls bridge/setMode
+  confirmResult = true
+  rpcLog.length = 0
+  confirmCalls.length = 0
+  getModeMenu().props.onSelect('bypass')
+  await flushMicrotasks(10)
+  assert.deepEqual(confirmCalls, [i18n.ZH.k1802])
+  assert.deepEqual(setModeCalls(), [{ method: 'bridge/setMode', args: { sessionId: 'sess-bypass', mode: 'bypass' } }])
+  assert.equal(getModeMenu().props.anchor.props['data-mode'], 'bypass')
+
+  // 4. Selecting 'bypass' again while already in bypass does NOT re-prompt or call RPC
+  rpcLog.length = 0
+  confirmCalls.length = 0
+  getModeMenu().props.onSelect('bypass')
+  await flushMicrotasks(10)
+  assert.equal(confirmCalls.length, 0, 'selecting bypass while already in bypass must not re-prompt')
+  assert.equal(setModeCalls().length, 0)
+
+  for (const child of mountedChildren.values()) child.unmount()
+  headerMount.unmount()
+})
+
+// ============================================================================
+// P2-2: Usage wording consistency (Token terminology in k0816/k0823/k0832/k0854)
+// and symmetrical k1802 confirmation copy.
+// ============================================================================
+test('P2-2: i18n usage keys k0816/k0823/k0832/k0854 use consistent Token wording and k1802 is symmetrical', t => {
+  const env = createFakeDomEnv()
+  t.after(env.cleanup)
+  env.load('i18n.js')
+  const i18n = env.sandbox.__DSH_ICODE_I18N__
+
+  for (const key of ['k0816', 'k0823', 'k0832', 'k0854']) {
+    assert.ok(i18n.ZH[key].includes('Token'), `${key} ZH copy must use Token terminology, got: ${i18n.ZH[key]}`)
+    assert.equal(i18n.ZH[key].includes('新增令牌'), false, `${key} ZH copy must not use legacy 新增令牌 wording`)
+  }
+  assert.equal(i18n.ZH.k0816, '新增 Token 趋势')
+  assert.equal(i18n.ZH.k0823, ' 新增 Token')
+  assert.equal(i18n.ZH.k0832, '按所选日期区间的本地时间统计，单位为新增 Token。')
+  assert.equal(i18n.ZH.k0854, '新增 Token')
+
+  assert.ok(i18n.ZH.k1802 && i18n.ZH.k1802.includes('跳过审批'))
+  assert.ok(i18n.EN.k1802 && i18n.EN.k1802.includes('Skip Approvals'))
 })

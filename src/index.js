@@ -335,7 +335,26 @@ function prepareWorkerForwardArgs(ctx, turnBridge, method, args) {
   return Object.keys(extras).length > 0 ? { ...args, ...extras } : args
 }
 
+function syncModelFromWorkerResult(turnBridge, method, args, result) {
+  if (method !== 'bridge/setModel' && method !== 'session/selectModel') return
+  if (args?.dshProxy || args?.dsh_proxy) return
+  const provider = typeof args?.provider === 'string' && args.provider.trim() ? args.provider.trim() : 'icode'
+  if (provider !== 'icode') return
+  const sessionId =
+    (typeof args?.sessionId === 'string' && args.sessionId.trim())
+    || (typeof result?.sessionId === 'string' && result.sessionId.trim())
+    || ''
+  const model =
+    (typeof args?.model === 'string' && args.model.trim())
+    || (typeof result?.model === 'string' && result.model.trim())
+    || (typeof result?.selected?.model === 'string' && result.selected.model.trim())
+    || ''
+  if (!sessionId || !model) return
+  turnBridge?.sessionSync?.syncModelToDsh?.(sessionId, model, 'icode')
+}
+
 function postWorkerForwardSync(turnBridge, method, forwardArgs, value) {
+  syncModelFromWorkerResult(turnBridge, method, forwardArgs, value)
   const targetSid = typeof forwardArgs.sessionId === 'string' ? forwardArgs.sessionId : ''
   if (!targetSid) return
   if (method === 'bridge/setMode') {
@@ -986,6 +1005,10 @@ export function apply(ctx, rawConfig = {}) {
     }
   }
 
+  const offWorkerCallSuccess = worker.onCallSuccess((method, args, result) => {
+    syncModelFromWorkerResult(turnBridge, method, args, result)
+  })
+  ctx.effect?.(() => () => offWorkerCallSuccess(), 'dsh-icode: worker call sync')
   ctx.effect?.(() => () => dshLlmProxy.dispose(), 'dsh-icode: llm proxy')
   ctx.effect?.(() => async () => { cancelRefresh(); await worker.close() }, 'dsh-icode: worker')
 

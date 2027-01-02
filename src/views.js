@@ -383,7 +383,7 @@
   pages.rollback=async({args,session,show,go,sessionId,messageId})=>{
     const target=args.match(/^to\s+(\d+)$/i), count=args.match(/^\d+$/)
     if(args&&!target&&!count)throw new Error(tr('k1507'))
-    const plan=await session('rollbackPlan',messageId?{messageId}:target?{target:Number(target[1])}:count?{count:Number(args)}:{})
+    const plan=await session('rollbackPlan',messageId?{messageId,fallbackLatest:true}:target?{target:Number(target[1])}:count?{count:Number(args)}:{})
     if(!plan.targets.length)return show(empty(tr('k1508')))
     const options=plan.targets.map(t=>[t.value,tr('k1509')+t.value+tr('k1510')+(t.prompt||tr('k0777')+(t.value+1)+tr('k1328')).slice(0,66)+tr('k1511')])
     const picker=select(options,plan.target,()=>go('rollback',{args:'to '+picker.value}))

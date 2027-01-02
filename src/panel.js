@@ -544,9 +544,15 @@
     errorBar.textContent=message
     errorBar.hidden=false
   }
-  function notify(message){
+  function notify(message,opts){
     if(!message)return
-    const box=api.notice(message,true)
+    const box=api.notice(message,true,opts)
+    if(box?.dataset&&opts&&typeof opts==='object'){
+      const page=opts.page||opts.actionPage||''
+      if(page&&!box.dataset.diNoticePage)box.dataset.diNoticePage=String(page)
+      const noticeKey=opts.key??opts.flow??''
+      if(noticeKey!==''&&!box.dataset.diNoticeKey)box.dataset.diNoticeKey=String(noticeKey)
+    }
     const stack=box?.parentElement
     if(stack?.isConnected&&stack.classList?.contains('di-notice-stack')&&typeof HTMLElement!=='undefined'&&typeof HTMLElement.prototype?.showPopover==='function'){
       try{
@@ -555,7 +561,29 @@
         stack.showPopover()
       }catch{}
     }
-    setTimeout(()=>box.remove(),2800)
+    setTimeout(()=>box?.remove?.(),2800)
+    return box
+  }
+  function dismissNotices(filter){
+    if(typeof api.dismissNotices==='function')return api.dismissNotices(filter)
+    const stack=document.querySelector('.di-notice-stack[data-dsh-plugin="dsh-icode"]')||document.querySelector('.di-notice-stack')
+    if(!stack)return 0
+    let removed=0
+    for(const el of [...stack.querySelectorAll('.di-notice')]){
+      if(el.classList?.contains('di-buddy-notice'))continue
+      if(typeof filter==='function'){if(!filter(el))continue}
+      else if(typeof filter==='string'){if(el.dataset?.diNoticePage!==filter)continue}
+      else if(filter&&typeof filter==='object'){
+        const page=filter.page??filter.actionPage
+        if(page!==undefined&&page!==null&&page!==''&&el.dataset?.diNoticePage!==String(page))continue
+        if(filter.key!==undefined&&filter.key!==null&&filter.key!==''&&el.dataset?.diNoticeKey!==String(filter.key)&&el.dataset?.diNoticeFlow!==String(filter.key))continue
+        if(filter.flow!==undefined&&filter.flow!==null&&filter.flow!==''&&el.dataset?.diNoticeFlow!==String(filter.flow))continue
+        if(filter.sessionId!==undefined&&filter.sessionId!==null&&filter.sessionId!==''&&el.dataset?.diNoticeSession!==String(filter.sessionId))continue
+        if(filter.type!==undefined&&filter.type!==null&&filter.type!==''&&el.dataset?.diNoticeType!==String(filter.type))continue
+      }
+      try{el.remove();removed++}catch{}
+    }
+    return removed
   }
   const button=(label,run,cls='',help='')=>e('button',{type:'button',class:cls,title:help,
     async onclick(ev){
@@ -1130,10 +1158,23 @@
     }
     if(sessionView)reloadView(sessionView)
   }
+  if(typeof api.dismissNotices!=='function')api.dismissNotices=dismissNotices
   api.panel={pages,titles,key,attach,dock,sessionViews,connectSession,observeDetails,linkStats,missingReports,conversation,leftMain,selectionChanged,clearBound,ensureBound,refresh,active:()=>topView()?.name,
     bind:value=>{services=value},service:key=>services.service?.(key),
-    current,open,close,choose,chooseFork,handle,run,request,copy,draft,download,notify,error,status,activity,applyLanguage,print,lazyMap,
+    current,open,close,choose,chooseFork,handle,run,request,copy,draft,download,notify,dismissNotices,error,status,activity,applyLanguage,print,lazyMap,
     setMarkdownPortalSink,markdown,
     e,p,small,row,stack,card,title,pre,more,field,input,area,select,modelOptions,button,primary,danger,check,jump,
     icon,action,copyButton,pauseButton,backTo}
+  let alertHandler=null
+  Object.defineProperty(api.panel,'alert',{
+    configurable:true,
+    enumerable:true,
+    get:()=>alertHandler,
+    set:fn=>{
+      if(typeof fn!=='function'){alertHandler=fn;return}
+      alertHandler=info=>typeof api._runWithNoticeMeta==='function'
+        ?api._runWithNoticeMeta(info,()=>fn(info))
+        :fn(info)
+    },
+  })
 })()

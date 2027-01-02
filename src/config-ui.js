@@ -290,8 +290,8 @@
       const list=info[page]
       const open=(opts={})=>go(page,opts)
       const selectProfile=async key=>{
-        if(agent)await call('bridge/setAgent',{sessionId,agent:key})
-        else await call('bridge/setModel',{sessionId,model:key})
+        if(!agent)return
+        await call('bridge/setAgent',{sessionId,agent:key})
         await open()
         const profile=list.find(r=>r.key===key)
         notify(tr('k0423')+(profile?.name||profile?.model||key))
@@ -308,7 +308,7 @@
           const addPromptCache=!agent&&(await call('config/promptCache',{...base,data})).offer&&
             confirm(tr('k0426'))
           const result=await call('config/saveProfile',{...base,data,addPromptCache})
-          if(use&&!data.sub_agent_only)await selectProfile(result.key)
+          if(agent&&use&&!data.sub_agent_only)await selectProfile(result.key)
           else await open()
           notify(tr('k0427')+result.key+tr('k0428'))
         }
@@ -320,7 +320,7 @@
         const heading=!agent&&rec.key?(rec.data.name||rec.data.model_id||rec.key):rec.key
         show(row(backTo(label+tr('k0433'),()=>open()),name(heading||tr('k0434')+label),heading!==rec.key?code(rec.key):null,filler(),
           primary(tr('k0140'),()=>save(false))),small(tr('k0435')+rec.marker+tr('k0436')),
-          form.fields,row(primary(tr('k0437'),()=>save(false)),button(tr('k0438'),()=>save(true)),
+          form.fields,row(primary(tr('k0437'),()=>save(false)),agent?button(tr('k0438'),()=>save(true)):null,
             rec.key?danger(rec.builtin?tr('k0439'):tr('k0440'),remove):null))
         return
       }
@@ -332,14 +332,14 @@
         rows.replaceChildren(...filtered.map(r=>card(row(name(r.name||r.model||r.key),code(r.key),filler(),r.builtin?small(tr('k0442')):null,
           r.subOnly?small(tr('k0362')):null,r.key===preferred?small(tr('k0443')):null,r.key===info[type]?code(tr('k0270')):null),
           agent?small(r.description||r.tools.join(' · ')):small([r.provider,r.style,r.model,r.vision?tr('k0444'):'',r.context+tr('k0445')].filter(Boolean).join(' · ')),
-          row(!r.subOnly&&r.key!==info[type]&&r.selectable!==false?primary(tr('k0446'),()=>selectProfile(r.key)):null,
+          row(agent&&!r.subOnly&&r.key!==info[type]&&r.selectable!==false?primary(tr('k0446'),()=>selectProfile(r.key)):null,
             action('edit',tr('k0447'),()=>open({edit:r.key})),action('copy',tr('k0448'),()=>open({edit:r.key,duplicate:true}),{showLabel:true,help:tr('k0449')}),
             agent?button('MCP · '+r.mcp.length,()=>open({edit:r.key,section:'mcp'})):null))))
         if(!filtered.length)rows.append(empty(tr('k0450')+label+tr('k0451')))
       }
       query.oninput=draw
       draw()
-      show(row(query,primary(tr('k0434')+label,()=>open({edit:''}))),row(action('settings',tr('k0452'),()=>go('settings',{args:'models'}),{showLabel:true}),
+      show(!agent?small(tr('k1801')):null,row(query,primary(tr('k0434')+label,()=>open({edit:''}))),row(action('settings',tr('k0452'),()=>go('settings',{args:'models'}),{showLabel:true}),
         action('refresh',tr('k0453'),async()=>{await run('/reload');await open()},{showLabel:true})),rows)
     }
   }

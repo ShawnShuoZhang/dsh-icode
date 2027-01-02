@@ -279,7 +279,7 @@ async def _cmd_steer(_app, chat, args, _action):
 
 @_BUILTIN_COMMANDS.handle("models")
 async def _cmd_models(app, _chat, args, action):
-    if args in app.models:
+    if args in app.models and not args.startswith(("__dsh__:", "__effort__:")):
         await action("selectModel", model=args, provider="icode")
         return {"notice": i18n.translate("模型 · ") + args}
     return {"panel": "models", "args": args}

@@ -1042,6 +1042,7 @@
           const raw = typeof value === 'string' ? value : value?.target?.value
           const next = normalizeMode(raw)
           if (next === mode) return
+          if (next === 'bypass' && typeof window.confirm === 'function' && !window.confirm(tr('k1802'))) return
           const sid = sessionId
           const prev = mode
           setMode(next)
@@ -2138,7 +2139,7 @@
               type: 'button',
               className: 'di-revert',
               'aria-label': tr('k0127'),
-              onClick: () => api.panel?.open('rollback', { sessionId, messageId }),
+              onClick: () => api.panel?.open('rollback', { sessionId, messageId, fallbackLatest: true }),
             }, h(Icon, { path: 'M4 10h10a6 6 0 0 1 0 12h-4M9 5l-5 5 5 5' })))
         }
 

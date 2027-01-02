@@ -268,6 +268,9 @@ export class IcodeLlmAdapter {
       entry = this._entries.get(model)
     }
     signal?.throwIfAborted()
+    if (!entry && this._loaded && this._order.length > 0) {
+      throw new Error(`iCode model "${model}" is not configured or has been removed. Please select another model.`)
+    }
     return {
       provider,
       id: model,

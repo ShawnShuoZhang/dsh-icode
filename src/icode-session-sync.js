@@ -44,6 +44,8 @@ export class DshSessionSync {
     this.explicitIcodeMode = new Map()
     this._syncingPreset = new Set()
     this._syncingTitle = new Set()
+    this._syncingModel = new Set()
+    this._lastSyncedModel = new Map()
 
     this._eventHandlers = new Map([
       ['permission/preset', sid => this._onPermissionEvent(sid)],
@@ -409,7 +411,48 @@ export class DshSessionSync {
     })
   }
 
+  syncModelToDsh(sessionId, model, provider = 'icode') {
+    const cleanSessionId = typeof sessionId === 'string' ? sessionId.trim() : ''
+    const cleanModel = typeof model === 'string' ? model.trim() : ''
+    const cleanProvider = typeof provider === 'string' && provider.trim() ? provider.trim() : 'icode'
+    if (!cleanSessionId || !cleanModel) return false
+    if (cleanModel.startsWith('__dsh__:') || cleanModel.startsWith('__effort__:')) return false
+    const agent = this._agentOf(cleanSessionId)
+    if (typeof agent?.model?.select !== 'function') return false
+    const cur = typeof agent.model.current === 'function'
+      ? safeCall(() => agent.model.current())
+      : agent.model.current
+    if (cur?.provider === cleanProvider && cur?.model === cleanModel) return false
+    const selection = { provider: cleanProvider, model: cleanModel }
+    const syncKey = `${cleanProvider}:${cleanModel}:`
+    const prevSyncedKey = this._lastSyncedModel.get(cleanSessionId)
+    this._syncingModel.add(cleanSessionId)
+    this._lastSyncedModel.set(cleanSessionId, syncKey)
+    try {
+      const maybePromise = agent.model.select(selection)
+      if (maybePromise && typeof maybePromise.catch === 'function') {
+        maybePromise.catch(error => {
+          if (this._lastSyncedModel.get(cleanSessionId) === syncKey) {
+            if (prevSyncedKey === undefined) this._lastSyncedModel.delete(cleanSessionId)
+            else this._lastSyncedModel.set(cleanSessionId, prevSyncedKey)
+          }
+          this.logger?.debug?.('[dsh-icode] syncModelToDsh skipped: ' + (error?.message || String(error)))
+        })
+      }
+      this.switcher?.rememberModel?.(cleanSessionId, selection)
+      return true
+    } catch (error) {
+      if (prevSyncedKey === undefined) this._lastSyncedModel.delete(cleanSessionId)
+      else this._lastSyncedModel.set(cleanSessionId, prevSyncedKey)
+      this.logger?.debug?.('[dsh-icode] syncModelToDsh skipped: ' + (error?.message || String(error)))
+      return false
+    } finally {
+      this._syncingModel.delete(cleanSessionId)
+    }
+  }
+
   _onModelSelectionEvent(sessionId, event) {
+    if (this._syncingModel.has(sessionId)) return
     if (!event?.data) return
     const provider = typeof event.data.provider === 'string' ? event.data.provider.trim() : ''
     const model = typeof event.data.model === 'string' ? event.data.model.trim() : ''
@@ -422,18 +465,27 @@ export class DshSessionSync {
     if (!model || this.isTurnActive(sessionId)) return
     const agent = this._agentOf(sessionId)
     if (!this._isTrackedSession(sessionId, agent)) return
+    const syncKey = `${provider}:${model}:${reasoningEffort || ''}`
+    if (this._lastSyncedModel.get(sessionId) === syncKey) return
     const cwd = this.resolveCwd(agent)
     if (provider === 'icode') {
-      this._callWorkerAsync(
-        'bridge/setModel',
-        {
+      if (typeof this.worker?.call !== 'function') return
+      const prevSyncedKey = this._lastSyncedModel.get(sessionId)
+      this._lastSyncedModel.set(sessionId, syncKey)
+      Promise.resolve()
+        .then(() => this.worker.call('bridge/setModel', {
           sessionId,
           model,
           ...(reasoningEffort ? { reasoningEffort } : {}),
           ...(cwd ? { cwd } : {}),
-        },
-        'bridge/setModel sync',
-      )
+        }))
+        .catch(error => {
+          if (this._lastSyncedModel.get(sessionId) === syncKey) {
+            if (prevSyncedKey === undefined) this._lastSyncedModel.delete(sessionId)
+            else this._lastSyncedModel.set(sessionId, prevSyncedKey)
+          }
+          this.logger?.debug?.('[dsh-icode] bridge/setModel sync skipped: ' + (error?.message || String(error)))
+        })
       return
     }
     const engine = typeof this.switcher?.getEngine === 'function'
@@ -442,24 +494,38 @@ export class DshSessionSync {
         ? this.switcher.getEffectiveEngine(agent, sessionId)
         : undefined)
     if (provider && engine === 'icode' && this.dshLlmProxy) {
+      if (typeof this.worker?.call !== 'function') return
+      const prevSyncedKey = this._lastSyncedModel.get(sessionId)
+      this._lastSyncedModel.set(sessionId, syncKey)
+      const rollbackSyncKey = () => {
+        if (this._lastSyncedModel.get(sessionId) === syncKey) {
+          if (prevSyncedKey === undefined) this._lastSyncedModel.delete(sessionId)
+          else this._lastSyncedModel.set(sessionId, prevSyncedKey)
+        }
+      }
       Promise.resolve()
         .then(async () => {
-          if (!this.isInstalled() || this.isTurnActive(sessionId)) return
+          if (!this.isInstalled() || this.isTurnActive(sessionId)) {
+            rollbackSyncKey()
+            return
+          }
           const dshProxy = await this.dshLlmProxy.prepareRoute(sessionId, {
             provider,
             model,
             ...(reasoningEffort ? { reasoningEffort } : {}),
           })
-          if (!this.isInstalled() || this.isTurnActive(sessionId)) return
-          if (typeof this.worker?.call === 'function') {
-            await this.worker.call('bridge/setModel', {
-              sessionId,
-              dshProxy,
-              ...(cwd ? { cwd } : {}),
-            })
+          if (!this.isInstalled() || this.isTurnActive(sessionId)) {
+            rollbackSyncKey()
+            return
           }
+          await this.worker.call('bridge/setModel', {
+            sessionId,
+            dshProxy,
+            ...(cwd ? { cwd } : {}),
+          })
         })
         .catch(error => {
+          rollbackSyncKey()
           this.logger?.debug?.('[dsh-icode] bridge/setModel dshProxy sync skipped: ' + (error?.message || String(error)))
         })
     }
@@ -482,6 +548,8 @@ export class DshSessionSync {
     this._syncingPermission.delete(sessionId)
     this._syncingPreset.delete(sessionId)
     this._syncingTitle.delete(sessionId)
+    this._syncingModel.delete(sessionId)
+    this._lastSyncedModel.delete(sessionId)
     if (unbind) {
       this._callWorkerAsync('bridge/unbind', { sessionId }, 'bridge/unbind')
     }
@@ -494,5 +562,7 @@ export class DshSessionSync {
     this.explicitIcodeMode.clear()
     this._syncingPreset.clear()
     this._syncingTitle.clear()
+    this._syncingModel.clear()
+    this._lastSyncedModel.clear()
   }
 }

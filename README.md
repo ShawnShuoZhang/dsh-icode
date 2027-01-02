@@ -131,7 +131,7 @@ npm run remove:web
 | 类别 | 命令 | 说明 |
 | --- | --- | --- |
 | 切换与上下文 | `/icode-switch [icode\|dsh]`、`/icode-context` | 随时在 DSH 与 iCode 间热切引擎；查看当前会话绑定与上下文同步状态 |
-| 沙箱与策略 | `/icode-sandbox`、`/icode-approval`、`/icode-agent`、`/icode-models` | 查看/启停 `process` 或 `jiuwenbox` 沙箱与授权、切换审批模式、Agent 与模型 |
+| 沙箱与策略 | `/icode-sandbox`、`/icode-approval`、`/icode-agent`、`/icode-models` | 查看/启停 `process` 或 `jiuwenbox` 沙箱与授权、切换审批模式与 Agent、管理 iCode 模型档案（会话模型与推理等级切换请直接使用 DSH 原生模型选择器） |
 | 变更与问答 | `/icode-diff`、`/icode-rollback`、`/icode-btw` | 查看文件变更、按轮次回退与文件恢复、顺便问（不污染主对话） |
 | 工作流与运行态 | `/icode-workflow`、`/icode-usage`、`/icode-buddy`、`/icode-access`、`/icode-runtime` | 管理工作流、用量统计、iCode 伙伴、文件访问权限与后端运行态/热重启 |
 

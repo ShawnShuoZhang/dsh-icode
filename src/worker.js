@@ -83,6 +83,15 @@ export class Worker {
     this.pending = new Map()
     this.streams = new Map()
     this.calls = new Map()
+    this._callListeners = new Set()
+  }
+
+  onCallSuccess(fn) {
+    if (typeof fn !== 'function') return () => {}
+    this._callListeners.add(fn)
+    return () => {
+      this._callListeners.delete(fn)
+    }
   }
 
   ensure() {
@@ -251,6 +260,13 @@ export class Worker {
     return pending.promise.finally(() => signal?.removeEventListener('abort', abort)).then(reply => {
       const problem = backendCompatibilityProblem(method, reply)
       if (problem) throw new Error(problem)
+      for (const fn of [...this._callListeners]) {
+        try {
+          fn(method, args, reply)
+        } catch {
+          /* ignore call listener errors */
+        }
+      }
       return reply
     })
   }

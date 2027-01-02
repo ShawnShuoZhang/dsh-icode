@@ -708,6 +708,14 @@ class BindingStore:
             merged["customTitle"] = custom_title
         else:
             merged.pop("customTitle", None)
+        raw_msg_turns = getattr(chat, "dsh_message_turns", None)
+        if isinstance(raw_msg_turns, dict) and raw_msg_turns:
+            clean_turns = {
+                k: v for k, v in list(raw_msg_turns.items())[-200:]
+                if isinstance(k, str) and k and isinstance(v, int) and not isinstance(v, bool) and v >= 0
+            }
+            if clean_turns:
+                merged["dshMessageTurns"] = clean_turns
         changed = False
         if existing != merged:
             self.entries[chat.id] = merged
@@ -965,6 +973,7 @@ async def _bridge_set_engine(bridge: NativeBridge, req: dict[str, Any]):
         raise ValueError("不支持的审批模式")
     chat = bridge.app.chats.get(session_id)
     if chat is not None:
+        await bridge._await_stopping_turn(session_id, chat)
         async with chat.lock:
             if chat.running:
                 raise ValueError("请等待当前任务完成后再切换引擎。")
@@ -1027,6 +1036,7 @@ async def _bridge_set_mode(bridge: NativeBridge, req: dict[str, Any]):
     if not mode:
         raise ValueError("不支持的审批模式")
     chat = await bridge.ensure_chat(session_id, cwd=req.get("cwd"))
+    await bridge._await_stopping_turn(session_id, chat)
     async with chat.lock:
         await chat.set_mode(mode)
         bridge.store.persist(chat)
@@ -1071,6 +1081,7 @@ async def _bridge_set_cwd(bridge: NativeBridge, req: dict[str, Any]):
     cwd_str = str(folder)
     chat = await bridge.resolve_chat(session_id)
     if chat is not None:
+        await bridge._await_stopping_turn(session_id, chat)
         async with chat.lock:
             if chat.running:
                 raise ValueError("请等待当前任务完成或停止任务后再操作。")
@@ -1119,6 +1130,8 @@ async def _bridge_unbind(bridge: NativeBridge, req: dict[str, Any]):
                 await chat.shutdown()
             except Exception as exc:
                 bridge.app.debug("bridge/unbind shutdown failed:", type(exc).__name__, safe_err_message(exc)[:160])
+        bridge._unwind_locks.pop(session_id, None)
+        bridge._unwind_counts.pop(session_id, None)
         bridge.store.unbind(session_id)
     return {"ok": True, "removed": True, "sessionId": session_id}
 
@@ -1130,6 +1143,7 @@ async def _bridge_set_agent(bridge: NativeBridge, req: dict[str, Any]):
     if not isinstance(agent, str) or agent not in bridge.app.agents:
         raise ValueError("请选择可用的本地 iCode Agent")
     chat = await bridge.ensure_chat(session_id, cwd=req.get("cwd"))
+    await bridge._await_stopping_turn(session_id, chat)
     async with chat.lock:
         await chat.switch_agent(agent)
         bridge.store.persist(chat)
@@ -1147,6 +1161,7 @@ async def _bridge_set_model(bridge: NativeBridge, req: dict[str, Any]):
     if not model:
         raise ValueError("请在会话空闲时选择可用的 iCode 模型")
     chat = await bridge.ensure_chat(session_id, cwd=req.get("cwd"))
+    await bridge._await_stopping_turn(session_id, chat)
     async with chat.lock:
         await bridge.apply_model_selection(chat, model)
         bridge.store.persist(chat)
@@ -1155,9 +1170,16 @@ async def _bridge_set_model(bridge: NativeBridge, req: dict[str, Any]):
 
 @_BRIDGE_ACTIONS.handle("cancel")
 async def _bridge_cancel(bridge: NativeBridge, req: dict[str, Any]):
-    chat = await bridge.resolve_chat(req.get("sessionId"))
+    raw_sid = req.get("sessionId")
+    if isinstance(raw_sid, str) and raw_sid.strip():
+        existing = bridge.app.chats.get(raw_sid.strip())
+        if existing is not None and existing.running:
+            existing.stopping = True
+    chat = await bridge.resolve_chat(raw_sid)
     if chat is None:
         return {"accepted": True}
+    if chat.running:
+        chat.stopping = True
     return await chat.cancel()
 
 
@@ -1181,6 +1203,8 @@ class NativeBridge:
         self._turn_tasks: dict[str, asyncio.Task[Any]] = {}
         self._turn_states: dict[str, _TurnState] = {}
         self._llm_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._unwind_locks: dict[str, asyncio.Lock] = {}
+        self._unwind_counts: dict[str, int] = {}
 
     @property
     def bindings(self) -> dict[str, Any]:
@@ -1283,17 +1307,16 @@ class NativeBridge:
         )
         active_host_model = getattr(active_profile, "id", None) if active_profile is not None else None
         target_profile = self.app.models.get(target_model)
-        synthetic_profile_updated = (
+        profile_updated = (
             has_engine
             and active_profile is not None
             and target_profile is not None
-            and is_synthetic_model_id(target_model)
             and active_profile != target_profile
         )
         needs_switch = (
             target_model != chat.model
             or (has_engine and active_host_model != target_model)
-            or synthetic_profile_updated
+            or profile_updated
         )
         if not needs_switch:
             return
@@ -1306,6 +1329,8 @@ class NativeBridge:
                     post_id = getattr(post_profile, "id", None) if post_profile is not None else None
                     if post_id != target_model:
                         raise ValueError(f"Host active model stayed on {post_id!r}, expected {target_model!r}")
+                    if target_profile is not None and post_profile != target_profile:
+                        raise ValueError(f"Host active model profile did not refresh for {target_model!r}")
                 chat.sync_choices(model=target_model)
             except Exception as exc:
                 self.app.debug(
@@ -1493,6 +1518,12 @@ class NativeBridge:
         elif req_title and not chat.title:
             chat.title = req_title
         chat.mode = resolved_mode
+        raw_turns = binding.get("dshMessageTurns")
+        if isinstance(raw_turns, dict):
+            chat.dsh_message_turns = {
+                k: v for k, v in raw_turns.items()
+                if isinstance(k, str) and k and isinstance(v, int) and not isinstance(v, bool) and v >= 0
+            }
         self.store.ensure_workspace(session_id, chat.cwd)
         self.app.chats[session_id] = chat
         self.store.persist(chat)
@@ -1655,25 +1686,150 @@ class NativeBridge:
         del tools
         return await _BRIDGE_ACTIONS.dispatch(action, self, req)
 
+    def _is_turn_stopping(self, session_id: str, chat: Chat | None) -> bool:
+        if chat is None or not getattr(chat, "running", False):
+            return False
+        if getattr(chat, "stopping", False):
+            return True
+        state = self._turn_states.get(session_id)
+        streams = getattr(self.app, "streams", None)
+        return state is not None and isinstance(streams, dict) and state.stream_id not in streams
+
+    async def _force_reset_wedged_chat(self, session_id: str, chat: Chat, *, timeout: float = 3.0) -> None:
+        self.app.debug("Forcing shutdown of wedged stopping chat:", session_id)
+        try:
+            await asyncio.wait_for(chat.shutdown(), timeout=timeout)
+        except (TimeoutError, Exception) as exc:
+            self.app.debug(
+                "Forced shutdown of stopping chat failed:",
+                type(exc).__name__,
+                safe_err_message(exc)[:160],
+            )
+            chat.host = None
+        chat.running = False
+        chat.stopping = False
+        if hasattr(self.app, "tools") and hasattr(self.app.tools, "cancel_for_session"):
+            self.app.tools.cancel_for_session(chat.id, reason="Stopping turn force-reset")
+        if hasattr(chat, "clear_questions"):
+            try:
+                chat.clear_questions(turn_only=False)
+            except Exception:
+                pass
+        self._clear_chat_pending_replies(chat)
+        chat.interaction_delegate = None
+        self._emit_session_status(chat, False)
+
+    async def _await_stopping_turn(
+        self,
+        session_id: str,
+        chat: Chat,
+        *,
+        soft_timeout: float = 1.5,
+        hard_timeout: float = 3.0,
+    ) -> None:
+        """Wait for a stopping turn to unwind cleanly before mutating session state or starting a new turn.
+
+        Never touches a genuinely active, non-stopping turn.
+        """
+        if not self._is_turn_stopping(session_id, chat):
+            return
+        lock = self._unwind_locks.setdefault(session_id, asyncio.Lock())
+        self._unwind_counts[session_id] = self._unwind_counts.get(session_id, 0) + 1
+        try:
+            async with lock:
+                if not self._is_turn_stopping(session_id, chat):
+                    return
+                chat.stopping = True
+                current_task = asyncio.current_task()
+                task = self._turn_tasks.get(session_id)
+
+                if task is not None and task is not current_task and not task.done():
+                    timed_out = False
+                    try:
+                        await asyncio.wait_for(asyncio.shield(task), timeout=soft_timeout)
+                    except TimeoutError:
+                        timed_out = True
+                    except (asyncio.CancelledError, Exception):
+                        pass
+
+                    if timed_out and not task.done():
+                        self.app.debug("Stopping turn exceeded soft timeout; cancelling task:", session_id)
+                        task.cancel()
+                        try:
+                            await asyncio.wait_for(asyncio.shield(task), timeout=hard_timeout)
+                        except (asyncio.CancelledError, TimeoutError, Exception):
+                            pass
+
+                    if task.done():
+                        if self._turn_tasks.get(session_id) is task:
+                            self._turn_tasks.pop(session_id, None)
+                    elif self._turn_tasks.get(session_id) is task:
+                        self._turn_tasks.pop(session_id, None)
+                        self._turn_states.pop(session_id, None)
+
+                    host = getattr(chat, "host", None)
+                    host_run_lock = getattr(host, "_run_lock", None) if host is not None else None
+                    host_wedged = bool(host_run_lock is not None and host_run_lock.locked())
+                    if chat.running or host_wedged or not task.done():
+                        await self._force_reset_wedged_chat(session_id, chat, timeout=hard_timeout)
+                    else:
+                        chat.stopping = False
+                    return
+
+                deadline = asyncio.get_running_loop().time() + max(0.0, float(soft_timeout))
+                while chat.running and chat.stopping:
+                    if asyncio.get_running_loop().time() >= deadline:
+                        break
+                    await asyncio.sleep(0.02)
+                if chat.running and chat.stopping:
+                    await self._force_reset_wedged_chat(session_id, chat, timeout=hard_timeout)
+                elif not chat.running:
+                    chat.stopping = False
+        finally:
+            remaining = self._unwind_counts.get(session_id, 1) - 1
+            if remaining <= 0:
+                self._unwind_counts.pop(session_id, None)
+                if self._unwind_locks.get(session_id) is lock and not lock.locked():
+                    self._unwind_locks.pop(session_id, None)
+            else:
+                self._unwind_counts[session_id] = remaining
+
     def on_stream_closed(self, stream_id: str | None) -> None:
         chat = self._stream_chats.get(stream_id) if stream_id is not None else None
+        if chat is None and stream_id is not None:
+            for sid, state in list(self._turn_states.items()):
+                if state.stream_id == stream_id:
+                    chat = state.chat or self.app.chats.get(sid)
+                    break
         if chat is not None:
             if hasattr(self.app, "tools") and hasattr(self.app.tools, "cancel_for_session"):
                 self.app.tools.cancel_for_session(chat.id, reason="Bridge stream closed")
             if chat.running:
                 chat.stopping = True
-                task = asyncio.create_task(self._cancel_safely(chat))
-                self.app.ops.add(task)
-                task.add_done_callback(self.app.ops.discard)
+                task = asyncio.create_task(self._cancel_safely(chat, stream_id=stream_id))
+                ops = getattr(self.app, "ops", None)
+                if ops is not None:
+                    ops.add(task)
+                    task.add_done_callback(ops.discard)
         llm_task = self._llm_tasks.get(stream_id) if stream_id is not None else None
         if llm_task is not None and not llm_task.done():
             llm_task.cancel()
 
-    async def _cancel_safely(self, chat: Chat) -> None:
+    async def _cancel_safely(self, chat: Chat, *, stream_id: str | None = None) -> None:
         try:
-            await chat.cancel()
-        except Exception as exc:
+            await asyncio.wait_for(chat.cancel(), timeout=1.5)
+        except (TimeoutError, Exception) as exc:
             self.app.debug("Native cancel on stream close failed:", type(exc).__name__, safe_err_message(exc)[:160])
+        state = self._turn_states.get(chat.id)
+        if (
+            chat.running
+            and chat.stopping
+            and (stream_id is None or state is None or state.stream_id == stream_id)
+        ):
+            try:
+                await self._await_stopping_turn(chat.id, chat)
+            except (asyncio.CancelledError, Exception) as exc:
+                self.app.debug("Native cancel cleanup failed:", type(exc).__name__, safe_err_message(exc)[:160])
 
     def _clear_chat_pending_replies(self, chat: Chat) -> None:
         """Drop every pending reply belonging to ``chat`` when its native stream ends."""
@@ -1821,6 +1977,9 @@ class NativeBridge:
             self.app.publish("$events", {"type": "emit", "event": "api-session/status", "args": [chat.id, running]})
 
     async def _setup_turn(self, state: _TurnState, session_id: str, req: dict[str, Any]) -> tuple[str, list[Any] | None]:
+        existing_chat = self.app.chats.get(session_id)
+        if existing_chat is not None:
+            await self._await_stopping_turn(session_id, existing_chat)
         chat = await self.ensure_chat(
             session_id,
             cwd=req.get("cwd"),
@@ -1835,6 +1994,7 @@ class NativeBridge:
         if state.stream_id not in self.app.streams:
             raise asyncio.CancelledError()
         state.chat = chat
+        await self._await_stopping_turn(session_id, chat)
 
         # Hold chat.lock only during short setup, never across the streaming turn loop,
         # so session/diff, session/side, bridge/setMode, and icode/runtime remain responsive.
@@ -1899,6 +2059,20 @@ class NativeBridge:
             )
             provider.install(chat.host)
             state.dsh_exposed = set(provider.exposed_names)
+            raw_dsh_msg_ids = req.get("dshMessageIds")
+            if isinstance(raw_dsh_msg_ids, list) and raw_dsh_msg_ids:
+                turn_before = getattr(getattr(chat.host, "engine", None), "current_turn_number", None)
+                if isinstance(turn_before, int) and not isinstance(turn_before, bool) and turn_before >= 0:
+                    turns_map = getattr(chat, "dsh_message_turns", None)
+                    if not isinstance(turns_map, dict):
+                        turns_map = {}
+                        chat.dsh_message_turns = turns_map
+                    for mid in raw_dsh_msg_ids:
+                        if isinstance(mid, str) and mid:
+                            turns_map[mid] = turn_before
+                    while len(turns_map) > 200:
+                        turns_map.pop(next(iter(turns_map)), None)
+                    self.store.persist(chat)
             incoming_sync = _merge_synced_ids(req.get("syncedDshMsgIds"), req.get("syncedMsgIds"))
             state.pending_sync_ids = incoming_sync or None
             return body, prepared_contents
@@ -2071,8 +2245,16 @@ class NativeBridge:
 
     async def _stream_turn_events(self, state: _TurnState, events: Any) -> None:
         ev = _ev()
-        async for event in events:
-            await self._handle_turn_event(state, ev, event)
+        try:
+            async for event in events:
+                await self._handle_turn_event(state, ev, event)
+        finally:
+            aclose = getattr(events, "aclose", None)
+            if callable(aclose):
+                try:
+                    await aclose()
+                except Exception:
+                    pass
 
     async def _record_buddy_turn(self) -> None:
         try:
@@ -2136,6 +2318,7 @@ class NativeBridge:
             chat.injections.clear()
             chat.wait_id = ""
             chat.running = False
+            chat.stopping = False
             chat.updated = now()
             if chat.native_id:
                 chat.loaded = False
@@ -2154,6 +2337,26 @@ class NativeBridge:
         self.app.streams[stream_id] = ("bridge/turn", session_id)
         emit = self._stream_emitter(stream_id)
         existing_task = self._turn_tasks.get(session_id)
+        if existing_task is not None and not existing_task.done():
+            existing_chat = self.app.chats.get(session_id)
+            existing_state = self._turn_states.get(session_id)
+            stream_closed = existing_state is not None and existing_state.stream_id not in self.app.streams
+            if self._is_turn_stopping(session_id, existing_chat):
+                await self._await_stopping_turn(session_id, existing_chat)
+            elif stream_closed:
+                try:
+                    await asyncio.wait_for(asyncio.shield(existing_task), timeout=1.5)
+                except TimeoutError:
+                    existing_task.cancel()
+                    try:
+                        await asyncio.wait_for(asyncio.shield(existing_task), timeout=3.0)
+                    except (asyncio.CancelledError, TimeoutError, Exception):
+                        pass
+                except (asyncio.CancelledError, Exception):
+                    pass
+            if stream_id not in self.app.streams:
+                return
+            existing_task = self._turn_tasks.get(session_id)
         if existing_task is not None and not existing_task.done():
             emit({
                 "type": "turn-end",
@@ -2320,3 +2523,5 @@ class NativeBridge:
         self._llm_tasks.clear()
         self.pending_replies.clear()
         self._stream_chats.clear()
+        self._unwind_locks.clear()
+        self._unwind_counts.clear()

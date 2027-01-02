@@ -206,6 +206,7 @@
       keys=next
       list.replaceChildren(...requests.map(item=>answers(item,async reply=>{
         const result=await session('respond',{key:item.key,...reply})
+        api.panel.dismissNotices?.({page:'requests'})
         if(!result.remaining&&live())api.panel.close()
         else await reload()
       },()=>session('preview',{key:item.key}))))
@@ -262,6 +263,7 @@
             requests=ids
             pending.replaceChildren(...s.requests.map(i=>answers(i,async reply=>{
               await rpc('answer',{key,requestId:i.key,...reply})
+              api.panel.dismissNotices?.({page:'workflow'})
               await refresh(true)
             },()=>rpc('filePreview',{key,requestId:i.key}))))
           }

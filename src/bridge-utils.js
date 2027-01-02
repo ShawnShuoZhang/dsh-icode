@@ -338,9 +338,39 @@ export function extractDshInstructions(options) {
 }
 
 /**
- * Collect trailing runtime-context user injections (e.g. dsh-time-context,
- * dsh-tool-goal, dsh-agent-teams live state) after the latest assistant turn
- * in DSH's message list, falling back to the most recent runtime-context block.
+ * Classify a DSH `role === 'user'` message into:
+ * - `'human'`: genuine user input (or slash command prompt)
+ * - `'context'`: synthetic DSH plugin/runtime/skill reminder context
+ * - `'ignore'`: internal control notices (model-change, approval, retry) or non-user roles
+ */
+export function classifyUserMessage(msg) {
+  if (!msg || typeof msg !== 'object' || msg.role !== 'user') return 'ignore'
+  const text = extractMessageText(msg)
+  const kind = typeof msg.source?.kind === 'string' ? msg.source.kind : ''
+  if (
+    kind === 'user-approval'
+    || kind === 'model-selection'
+    || kind === 'model-change'
+    || kind === 'retry'
+    || text.startsWith('[model changed:')
+  ) {
+    return 'ignore'
+  }
+  if (
+    kind === 'runtime-context'
+    || text.startsWith('<system-reminder>')
+    || (kind !== '' && kind !== 'user' && kind !== 'command')
+  ) {
+    return 'context'
+  }
+  return 'human'
+}
+
+/**
+ * Collect trailing synthetic context user injections (e.g. runtime-context,
+ * skill-catalog, agent-instructions, and `<system-reminder>` blocks) after the
+ * latest assistant turn in DSH's message list, falling back to the most recent
+ * context block.
  */
 export function extractLatestRuntimeContext(messages) {
   if (!Array.isArray(messages) || messages.length === 0) return ''
@@ -355,14 +385,14 @@ export function extractLatestRuntimeContext(messages) {
   const seen = new Set()
   for (let i = lastAssistantIdx + 1; i < messages.length; i++) {
     const msg = messages[i]
-    if (msg?.role === 'user' && msg.source?.kind === 'runtime-context') {
+    if (classifyUserMessage(msg) === 'context') {
       pushUniqueTexts(out, seen, msg)
     }
   }
   if (out.length > 0) return out.join('\n\n')
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]
-    if (msg?.role === 'user' && msg.source?.kind === 'runtime-context') {
+    if (classifyUserMessage(msg) === 'context') {
       const text = extractMessageText(msg)
       if (text) return text
     }
@@ -372,8 +402,9 @@ export function extractLatestRuntimeContext(messages) {
 
 /**
  * Extract newly appended step-level context updates (developer, system, or
- * runtime-context messages, excluding internal tool-registry notices) starting
- * from `startIndex` so mid-turn DSH plugin updates can be steered into iCode.
+ * synthetic user-role context messages, excluding internal tool-registry
+ * notices) starting from `startIndex` so mid-turn DSH plugin updates can be
+ * steered into iCode.
  */
 export function extractStepContextUpdates(messages, startIndex = 0) {
   if (!Array.isArray(messages) || startIndex >= messages.length) return ''
@@ -384,7 +415,7 @@ export function extractStepContextUpdates(messages, startIndex = 0) {
     if (!msg || typeof msg !== 'object') continue
     const isDeveloper = msg.role === 'developer' && msg.source?.kind !== 'tool-registry'
     const isSystem = msg.role === 'system'
-    const isRuntime = msg.role === 'user' && msg.source?.kind === 'runtime-context'
+    const isRuntime = classifyUserMessage(msg) === 'context'
     if (isDeveloper || isSystem || isRuntime) {
       pushUniqueTexts(out, seen, msg)
     }

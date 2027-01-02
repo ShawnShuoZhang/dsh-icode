@@ -13,6 +13,7 @@ import {
   AsyncEventQueue,
   BridgeRegistry,
   abortedFinish,
+  classifyUserMessage,
   errorFinish,
   extractDshInstructions,
   extractLatestRuntimeContext,
@@ -24,13 +25,14 @@ import {
   sanitizeJson,
   sessionCwdOf,
 } from './bridge-utils.js'
+import { messageKey } from './icode-context-handoff.js'
 import { IcodeEngineSwitcher } from './icode-engine-switcher.js'
 import { FALLBACK_NATIVE_TOOL, NATIVE_TOOL_NAMES, mapNativeToolCall } from './icode-native-tools.js'
 import { DshSessionSync } from './icode-session-sync.js'
 import { isProxySignal } from './dsh-llm-proxy.js'
 import { workingDirectory } from './worker.js'
 
-export { extractDshInstructions, extractLatestRuntimeContext, extractStepContextUpdates }
+export { classifyUserMessage, extractDshInstructions, extractLatestRuntimeContext, extractStepContextUpdates }
 
 const COALESCE_WINDOW_MS = 15
 const MAX_TOOL_ATTACHMENT_BYTES = 16 * 1024 * 1024
@@ -57,6 +59,7 @@ export class IcodeTurnBridge {
     this._onDispose = typeof options.onDispose === 'function' ? options.onDispose : null
     this.activeTurns = new Map()
     this.sessionMeta = new Map()
+    this.dispatchedUserMsgKeys = new Map()
     this._getBroadcastSse = typeof options.getBroadcastSse === 'function'
       ? options.getBroadcastSse
       : () => (typeof options.broadcastSse === 'function' ? options.broadcastSse : null)
@@ -158,6 +161,7 @@ export class IcodeTurnBridge {
       this.switcher.dispose()
       this.sessionSync.dispose()
       this.sessionMeta.clear()
+      this.dispatchedUserMsgKeys.clear()
       while (disposers.length > 0) {
         try { disposers.pop()?.() } catch {}
       }
@@ -179,6 +183,7 @@ export class IcodeTurnBridge {
 
   dispose() {
     this._dispose?.()
+    this.dispatchedUserMsgKeys.clear()
   }
 
   resetHydration() {
@@ -239,6 +244,7 @@ export class IcodeTurnBridge {
     this.cleanupTurn(sid, 'DSH session removed', { sendCancel: true })
     this.switcher.removeSession(sid)
     this.sessionMeta.delete(sid)
+    this.dispatchedUserMsgKeys.delete(sid)
     this.sessionSync.forgetSession(sid, { unbind: true })
   }
 
@@ -250,6 +256,7 @@ export class IcodeTurnBridge {
     this.switcher.forgetSession(sessionId)
     this.sessionSync.forgetSession(sessionId, { unbind: false, preserveExplicitMode: true })
     this.sessionMeta.delete(sessionId)
+    this.dispatchedUserMsgKeys.delete(sessionId)
   }
 
   _rememberSessionMeta(sessionId, meta) {
@@ -570,7 +577,16 @@ export class IcodeTurnBridge {
     return visible
   }
 
-  _extractNewUserMessages(messages, seenMessageIds) {
+  _ensureDispatchedUserMsgKeys(sessionId) {
+    let set = this.dispatchedUserMsgKeys.get(sessionId)
+    if (!set) {
+      set = new Set()
+      this.dispatchedUserMsgKeys.set(sessionId, set)
+    }
+    return set
+  }
+
+  _extractNewUserMessages(sessionId, messages, seenMessageIds, { allowRetryFallback = false } = {}) {
     if (!Array.isArray(messages) || messages.length === 0) return []
     let lastAssistantIndex = -1
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -579,14 +595,23 @@ export class IcodeTurnBridge {
         break
       }
     }
+    const dispatched = sessionId ? this._ensureDispatchedUserMsgKeys(sessionId) : null
     const fresh = []
+    let lastHuman = null
     for (let i = lastAssistantIndex + 1; i < messages.length; i++) {
       const msg = messages[i]
-      if (!msg || msg.role !== 'user') continue
-      if (msg.source?.kind === 'runtime-context' || msg.source?.kind === 'user-approval') continue
-      if (msg.id && seenMessageIds.has(msg.id)) continue
-      if (msg.id) seenMessageIds.add(msg.id)
+      if (classifyUserMessage(msg) !== 'human') continue
+      const key = (typeof msg.id === 'string' && msg.id) ? msg.id : messageKey(msg, i)
+      lastHuman = { msg, key }
+      if (seenMessageIds?.has(key) || dispatched?.has(key)) continue
+      seenMessageIds?.add(key)
+      dispatched?.add(key)
       fresh.push(msg)
+    }
+    if (fresh.length === 0 && allowRetryFallback && lastHuman) {
+      seenMessageIds?.add(lastHuman.key)
+      dispatched?.add(lastHuman.key)
+      return [lastHuman.msg]
     }
     return fresh
   }
@@ -597,6 +622,10 @@ export class IcodeTurnBridge {
     const images = []
     const files = []
     for (const msg of userMessages) {
+      if (typeof msg.content === 'string') {
+        if (msg.content.length > 0) textParts.push(msg.content)
+        continue
+      }
       for (const block of Array.isArray(msg.content) ? msg.content : []) {
         if (!block || typeof block !== 'object') continue
         if (block.type === 'text') {
@@ -819,7 +848,10 @@ export class IcodeTurnBridge {
       pendingSyncCommit: null,
       done: false,
     }
-    const newUserMessages = this._extractNewUserMessages(messages, turn.seenMessageIds)
+    const newUserMessages = this._extractNewUserMessages(sessionId, messages, turn.seenMessageIds, { allowRetryFallback: true })
+    const dshMessageIds = newUserMessages
+      .map(m => m?.id)
+      .filter(id => typeof id === 'string' && id.length > 0)
     const payload = await this._extractPromptPayload(newUserMessages, signal)
     signal?.throwIfAborted()
 
@@ -872,6 +904,7 @@ export class IcodeTurnBridge {
         ...(effectiveMode ? { mode: effectiveMode } : {}),
         ...(dshTitle?.title ? { title: dshTitle.title, titleCustom: dshTitle.custom } : {}),
         prompt: payload.prompt,
+        ...(dshMessageIds.length > 0 ? { dshMessageIds } : {}),
         ...(handoff.text ? { contextHandoff: handoff.text } : {}),
         ...(syncedDshMsgIds.length > 0 ? { syncedDshMsgIds } : {}),
         images: payload.images,
@@ -923,9 +956,12 @@ export class IcodeTurnBridge {
     const messages = Array.isArray(options?.messages) ? options.messages : []
     this.switcher.recordStepMessages(turn.sessionId, messages)
 
-    const steered = this._extractNewUserMessages(messages, turn.seenMessageIds)
+    const steered = this._extractNewUserMessages(turn.sessionId, messages, turn.seenMessageIds)
     const userSteerText = steered
-      .flatMap(msg => Array.isArray(msg.content) ? msg.content : [])
+      .flatMap(msg => {
+        if (typeof msg.content === 'string') return msg.content ? [{ type: 'text', text: msg.content }] : []
+        return Array.isArray(msg.content) ? msg.content : []
+      })
       .filter(block => block?.type === 'text' && typeof block.text === 'string' && block.text.length > 0)
       .map(block => block.text)
       .join('\n\n')

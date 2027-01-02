@@ -1309,3 +1309,111 @@ test('workflow-ui live diagram polling preserves user-opened <details>, previewF
   assert.ok(previewCard.textContent.includes('BETA_SOURCE'), 'latest previewFile result must remain rendered')
   assert.ok(!previewCard.textContent.includes('STALE_ALPHA_SOURCE'), 'stale out-of-order previewFile response must be ignored')
 })
+
+// ============================================================================
+// 9. P0-1 & P1-2: workflow answer immediately dismisses pending-question toast
+//    via dismissNotices({ page: 'workflow' }); pages.models hides "Use" button
+// ============================================================================
+test('workflow answer immediately dismisses pending workflow toast via dismissNotices({ page: "workflow" }) and pages.models hides session-switch button', async t => {
+  const rpcCalls = []
+  let answered = false
+
+  const env = createEnv()
+  t.after(env.cleanup)
+
+  // Provide minimal document properties used by icode-bridge-client.js & support-ui.js
+  env.document.baseURI = 'http://127.0.0.1/'
+  env.document.hasFocus = () => true
+
+  env.load('i18n.js')
+  env.load('icode-bridge-client.js')
+  env.window.dshIcode.isIcodeSession = () => true
+  env.window.dshIcode.selected = () => true
+  env.window.dshIcode.request = async (method, args = {}) => {
+    rpcCalls.push({ method, args })
+    if (method === 'workflow/status') {
+      return {
+        revision: answered ? 2 : 1,
+        active: !answered,
+        workflow: 'guided-tour',
+        outcome: answered ? 'completed' : 'awaiting_user',
+        manifest: { start: 'n1', outputs: ['n1'], nodes: [{ id: 'n1', kind: 'agent' }], edges: [] },
+        nodes: [{ node_id: 'n1', attempt: 1, state: answered ? 'completed' : 'awaiting_user' }],
+        requests: answered ? [] : [{
+          key: 'q-1',
+          node: 'n1',
+          questions: [{ question: 'Pick an option', multi_select: false, options: [{ label: 'Proceed', description: 'Continue' }] }],
+        }],
+        events: [],
+      }
+    }
+    if (method === 'workflow/answer') {
+      answered = true
+      return { ok: true }
+    }
+    if (method === 'config/profiles') {
+      return {
+        model: 'm1',
+        defaultModel: 'm1',
+        models: [
+          { key: 'm1', name: 'Model 1', model: 'm1', provider: 'openai', style: 'openai', context: 128000 },
+          { key: 'm2', name: 'Model 2', model: 'm2', provider: 'openai', style: 'openai', context: 128000 },
+        ],
+        agents: [],
+      }
+    }
+    return {}
+  }
+
+  env.load('markdown.js')
+  env.load('panel.js')
+  env.load('views.js')
+  env.load('config-ui.js')
+  env.load('workflow-ui.js')
+  env.load('support-ui.js')
+
+  const { panel, notice, dismissNotices } = env.window.dshIcode
+  const i18n = env.sandbox.__DSH_ICODE_I18N__
+  assert.equal(typeof dismissNotices, 'function', 'api.dismissNotices must be exposed')
+  assert.equal(typeof panel.dismissNotices, 'function', 'api.panel.dismissNotices must be exposed')
+
+  const host = env.document.createElement('div')
+  env.document.body.append(host)
+  panel.attach(host)
+  panel.bind({
+    layout: { selectPanel() {}, panelInfo: { getSnapshot: () => ({ activePanelId: panel.key }) } },
+    active: () => 'sess-1',
+    service: () => null,
+  })
+
+  // Unrelated non-positive notice tagged with a different page must survive workflow dismissal
+  const otherNotice = notice('Other notice', false, { page: 'sandbox' })
+  assert.equal(otherNotice.dataset.diNoticePage, 'sandbox')
+
+  // Simulate workflow pending-question notification from support-ui.js alert()
+  panel.alert({ flow: 'live-q', popup: true, type: 'ask_user' })
+  const stack = env.document.querySelector('.di-notice-stack')
+  assert.ok(stack, 'expected .di-notice-stack')
+  const wfToast = stack.querySelectorAll('.di-notice').find(el => el.dataset.diNoticePage === 'workflow')
+  assert.ok(wfToast, 'workflow ask_user alert must tag .di-notice with data-di-notice-page="workflow"')
+  assert.equal(wfToast.isConnected, true)
+
+  // Open workflow page and submit the pending answer -> workflow toast must disappear immediately
+  await panel.open('workflow', { sessionId: 'sess-1', key: 'live-q' })
+  await flush(8)
+  const submitBtn = host.querySelectorAll('button').find(b => b.textContent.trim() === i18n.t('k1659'))
+  assert.ok(submitBtn, 'expected workflow answer submit button')
+  submitBtn.click()
+  await flush(10)
+
+  assert.ok(rpcCalls.some(c => c.method === 'workflow/answer' && c.args.requestId === 'q-1'))
+  assert.equal(wfToast.isConnected, false, 'pending workflow notice must be dismissed immediately after answer submit')
+  assert.equal(otherNotice.isConnected, true, 'unrelated sandbox notice must remain untouched')
+
+  // Verify pages.models hides the "Use" session-switch button and displays the DSH model picker hint
+  await panel.open('models', { sessionId: '' })
+  await flush(8)
+  assert.ok(host.textContent.includes(i18n.t('k1801')), 'models page must show DSH model picker hint (k1801)')
+  const modelUseBtn = host.querySelectorAll('button').find(b => b.textContent.trim() === i18n.t('k0446'))
+  assert.equal(modelUseBtn, undefined, 'pages.models must not render a "Use" session-switch button')
+})

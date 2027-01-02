@@ -535,11 +535,21 @@ def _register_session_control_routes(router: RpcRouter) -> None:
         return await ctx.chat.submit(ctx.req, ctx.tools)
 
     @router.command("session/selectModel")
-    @session_route(lock=True)
+    @session_route()
     async def session_select_model(ctx: RpcContext):
         if ctx.req.get("provider") != "icode":
             raise ValueError("不支持的模型提供方")
-        return await ctx.chat.select(ctx.req["model"])
+        bridge = getattr(ctx.app, "native_bridge", None)
+        if bridge is not None:
+            await bridge._await_stopping_turn(ctx.chat.id, ctx.chat)
+        async with ctx.chat.lock:
+            result = await ctx.chat.select(ctx.req["model"])
+            bound = bridge is not None and bridge.has_chat_binding(ctx.chat.id)
+            if bound:
+                bridge.persist_binding(ctx.chat)
+        if bound:
+            await bridge.broadcast_state(ctx.chat)
+        return result
 
     @router.command("session/updateQueue")
     @session_route()

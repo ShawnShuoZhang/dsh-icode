@@ -685,6 +685,62 @@ class Configuration:
             except (AttributeError, RuntimeError):
                 continue
 
+    async def _refresh_updated_model_chats(self, updated_key=None):
+        effort_prefix = f"__effort__:{updated_key}:" if isinstance(updated_key, str) and updated_key else ""
+        for chat in list(self.app.chats.values()):
+            if getattr(chat, "running", False) or getattr(chat, "host", None) is None:
+                continue
+            chat_model = getattr(chat, "model", None)
+            is_effort_variant = bool(
+                effort_prefix and isinstance(chat_model, str) and chat_model.startswith(effort_prefix),
+            )
+            if updated_key and chat_model != updated_key and not is_effort_variant:
+                continue
+            host = getattr(chat, "host", None)
+            engine = getattr(host, "engine", None) if host is not None else None
+            active_profile = getattr(engine, "active_model_profile", None) if engine is not None else None
+            target_profile = self.app.models.get(chat_model)
+            if not is_effort_variant and (target_profile is None or active_profile == target_profile):
+                continue
+            chat_lock = getattr(chat, "lock", None)
+            try:
+                if chat_lock is not None:
+                    if chat_lock.locked():
+                        continue
+                    async with chat_lock:
+                        if getattr(chat, "running", False) or getattr(chat, "host", None) is None:
+                            continue
+                        cur_model = getattr(chat, "model", None)
+                        cur_effort = bool(
+                            effort_prefix and isinstance(cur_model, str) and cur_model.startswith(effort_prefix),
+                        )
+                        cur_engine = getattr(chat.host, "engine", None)
+                        cur_active = getattr(cur_engine, "active_model_profile", None) if cur_engine is not None else None
+                        cur_target = self.app.models.get(cur_model)
+                        if not cur_effort and (cur_target is None or cur_active == cur_target):
+                            continue
+                        if cur_effort and updated_key in self.app.models:
+                            from engine import resolve_effort_profile
+                            effort = cur_model[len(effort_prefix):]
+                            if effort:
+                                resolve_effort_profile(self.app, updated_key, effort)
+                        await chat.shutdown()
+                else:
+                    if is_effort_variant and updated_key in self.app.models:
+                        from engine import resolve_effort_profile
+                        effort = chat_model[len(effort_prefix):]
+                        if effort:
+                            resolve_effort_profile(self.app, updated_key, effort)
+                    await chat.shutdown()
+            except Exception as exc:
+                debug = getattr(self.app, "debug", None)
+                if callable(debug):
+                    debug(
+                        "Failed to refresh idle chat host after model profile save:",
+                        type(exc).__name__,
+                        str(exc)[:160],
+                    )
+
     async def command(self, action, req):
         if _UNLOCKED_CONFIG_ACTIONS.has(action):
             return await _UNLOCKED_CONFIG_ACTIONS.dispatch(action, self, req)
@@ -696,6 +752,10 @@ class Configuration:
                 if action == "saveSettings" and isinstance(result, dict) and "cleanup" in result:
                     return result
                 await self.app.reload_catalogs()
+                if action == "saveProfile" and req.get("type") == "model":
+                    await self._refresh_updated_model_chats(
+                        result.get("key") if isinstance(result, dict) else None,
+                    )
                 for c in self.app.chats.values():
                     c.refresh_choices()
                 return result

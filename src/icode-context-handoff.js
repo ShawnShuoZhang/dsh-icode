@@ -6,6 +6,7 @@
 
 import { createHash } from 'node:crypto'
 import {
+  classifyUserMessage,
   extractDshInstructions,
   extractLatestRuntimeContext,
   extractStepContextUpdates,
@@ -38,11 +39,8 @@ export function truncateText(text, max) {
 
 export function isConversationalMessage(msg) {
   if (!msg || typeof msg !== 'object') return false
-  if (msg.role !== 'user' && msg.role !== 'assistant' && msg.role !== 'tool') return false
-  const sourceKind = msg.source?.kind
-  if (sourceKind === 'runtime-context') return false
-  if (msg.role === 'user' && sourceKind && sourceKind !== 'user' && sourceKind !== 'command') return false
-  return true
+  if (msg.role === 'user') return classifyUserMessage(msg) === 'human'
+  return msg.role === 'assistant' || msg.role === 'tool'
 }
 
 export function messageKey(msg, index) {
@@ -297,8 +295,18 @@ export function buildDshContextHandoff({
     }
   }
 
+  let lastCompletedEnd = 0
+  for (let i = cutoff - 1; i >= 0; i--) {
+    const role = messages[i]?.role
+    if (role === 'assistant' || role === 'tool') {
+      lastCompletedEnd = i + 1
+      break
+    }
+  }
+  const effectiveCutoff = pureIcodeContinuation ? cutoff : lastCompletedEnd
+
   const prior = []
-  for (let i = 0; i < cutoff; i++) {
+  for (let i = 0; i < effectiveCutoff; i++) {
     const msg = messages[i]
     if (!isConversationalMessage(msg)) continue
     prior.push({ key: messageKey(msg, i), msg })

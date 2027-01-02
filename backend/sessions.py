@@ -509,16 +509,32 @@ class SessionActions:
             if "messageId" in req:
                 # DSH can page or virtualize messages. Resolve the actual
                 # durable user row in this projection, never a DOM index.
-                match = None
-                for record in self.records:
-                    event = record["event"]
-                    if event["type"] == "turn/start":
-                        match = event["data"]["turn"] - 1
-                    if event["type"] == "user/message" and event["data"].get("id") == req["messageId"]:
-                        break
-                else:
-                    raise ValueError("这条消息已过期，请重新选择要撤回的提问。")
-                target = match
+                msg_id = req["messageId"]
+                dsh_turns = getattr(self, "dsh_message_turns", None)
+                matched = False
+                if isinstance(dsh_turns, dict) and msg_id in dsh_turns:
+                    mapped = dsh_turns[msg_id]
+                    if isinstance(mapped, int) and not isinstance(mapped, bool) and mapped in turns and mapped < current:
+                        target = mapped
+                        matched = True
+                if not matched:
+                    match = None
+                    for record in self.records:
+                        event = record["event"]
+                        if event["type"] == "turn/start":
+                            match = event["data"]["turn"] - 1
+                        if event["type"] == "user/message" and event["data"].get("id") == msg_id:
+                            target = match
+                            matched = True
+                            break
+                if not matched:
+                    bridge = getattr(self.app, "native_bridge", None) or getattr(self.app, "bridge", None)
+                    if req.get("fallbackLatest") is True or (
+                        bridge is not None and hasattr(bridge, "has_chat_binding") and bridge.has_chat_binding(self.id)
+                    ):
+                        target = turns[-1]
+                    else:
+                        raise ValueError("这条消息已过期，请重新选择要撤回的提问。")
             if target not in turns or target >= current:
                 raise ValueError("所选轮次没有可用的回滚快照")
             tracker = engine.mutation_tracker

@@ -129,7 +129,47 @@
     return stack
   }
 
-  function notice(message, positive = false) {
+  let activeNoticeMeta = null
+
+  function inferAlertMeta(info) {
+    if (!info || typeof info !== 'object') return null
+    const isActionPrompt = info.type === 'approval_required' || info.type === 'ask_user'
+    const page = info.flow
+      ? 'workflow'
+      : (info.page && !isActionPrompt)
+        ? String(info.page)
+        : (isActionPrompt ? 'requests' : (info.page ? String(info.page) : ''))
+    return {
+      page,
+      key: info.flow || info.key || '',
+      flow: info.flow || '',
+      sessionId: info.sessionId || '',
+      type: info.type || '',
+    }
+  }
+
+  function runWithNoticeMeta(info, fn) {
+    const prev = activeNoticeMeta
+    activeNoticeMeta = inferAlertMeta(info)
+    try {
+      return fn()
+    } finally {
+      activeNoticeMeta = prev
+    }
+  }
+
+  function tagNoticeElement(box, meta) {
+    if (!box?.dataset || !meta || typeof meta !== 'object') return
+    const page = meta.page || meta.actionPage || ''
+    if (page) box.dataset.diNoticePage = String(page)
+    const key = meta.key ?? meta.flow ?? ''
+    if (key !== '') box.dataset.diNoticeKey = String(key)
+    if (meta.flow != null && meta.flow !== '') box.dataset.diNoticeFlow = String(meta.flow)
+    if (meta.sessionId != null && meta.sessionId !== '') box.dataset.diNoticeSession = String(meta.sessionId)
+    if (meta.type != null && meta.type !== '') box.dataset.diNoticeType = String(meta.type)
+  }
+
+  function notice(message, positive = false, opts = null) {
     const stack = ensureNoticeStack()
     if (positive && typeof stack?.querySelectorAll === 'function') {
       for (const prev of stack.querySelectorAll('.di-notice-positive:not(.di-buddy-notice)')) {
@@ -139,6 +179,10 @@
     const box = document.createElement('div')
     box.className = 'di-notice' + (positive ? ' di-notice-positive' : '')
     box.setAttribute('role', positive ? 'status' : 'alert')
+    const meta = opts && typeof opts === 'object'
+      ? { ...(activeNoticeMeta || {}), ...opts }
+      : activeNoticeMeta
+    if (meta) tagNoticeElement(box, meta)
     if (message) box.textContent = String(message)
     if (!positive) {
       const close = document.createElement('button')
@@ -150,6 +194,47 @@
     stack.append(box)
     promoteNoticeStack(stack)
     return box
+  }
+
+  function matchesNoticeFilter(el, filter) {
+    if (!el || el.classList?.contains('di-buddy-notice')) return false
+    if (filter == null) return true
+    if (typeof filter === 'function') return Boolean(filter(el))
+    if (typeof filter === 'string') return el.dataset?.diNoticePage === filter
+    if (typeof filter !== 'object') return false
+    const page = filter.page ?? filter.actionPage
+    if (page !== undefined && page !== null && page !== '') {
+      if (el.dataset?.diNoticePage !== String(page)) return false
+    }
+    if (filter.key !== undefined && filter.key !== null && filter.key !== '') {
+      const want = String(filter.key)
+      if (el.dataset?.diNoticeKey !== want && el.dataset?.diNoticeFlow !== want) return false
+    }
+    if (filter.flow !== undefined && filter.flow !== null && filter.flow !== '') {
+      if (el.dataset?.diNoticeFlow !== String(filter.flow)) return false
+    }
+    if (filter.sessionId !== undefined && filter.sessionId !== null && filter.sessionId !== '') {
+      if (el.dataset?.diNoticeSession !== String(filter.sessionId)) return false
+    }
+    if (filter.type !== undefined && filter.type !== null && filter.type !== '') {
+      if (el.dataset?.diNoticeType !== String(filter.type)) return false
+    }
+    return true
+  }
+
+  function dismissNotices(filter) {
+    const stack = noticeStack?.isConnected
+      ? noticeStack
+      : (typeof document?.querySelector === 'function'
+        ? document.querySelector('.di-notice-stack[data-dsh-plugin="dsh-icode"]') || document.querySelector('.di-notice-stack')
+        : null)
+    if (!stack || typeof stack.querySelectorAll !== 'function') return 0
+    let removed = 0
+    for (const el of [...stack.querySelectorAll('.di-notice')]) {
+      if (!matchesNoticeFilter(el, filter)) continue
+      try { el.remove(); removed++ } catch {}
+    }
+    return removed
   }
 
   // Declarative server-event dispatcher.
@@ -201,7 +286,7 @@
     },
     'icode:notification': (args, api) => {
       const info = args[0]
-      if (info) api?.panel?.alert?.(info)
+      if (info) runWithNoticeMeta(info, () => api?.panel?.alert?.(info))
       emitCustom('icode:notification', info)
     },
     'icode:pending': args => {
@@ -592,6 +677,8 @@
     connectEvents,
     downloadUrl,
     notice,
+    dismissNotices,
+    _runWithNoticeMeta: runWithNoticeMeta,
     activity: () => {},
     activate: () => {},
     reportCapability,
