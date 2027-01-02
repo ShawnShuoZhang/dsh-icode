@@ -118,6 +118,25 @@ test('DSH presentationMeta crosses the bridge for rendered GenUI tools', async (
   assert.equal(await tools.execute('demo',{},new AbortController().signal),'plain')
 })
 
+test('a live DSH HostRuntime exposes the agent-scoped tool set by default', async () => {
+  const reg=registry()
+  const runtime={
+    available:context=>!!context?.sessionId,
+    catalog:async()=>[...reg.map.values()],
+    definition:async name=>reg.get(name),
+  }
+  const tools=new DshTools(reg,{},null,null,runtime)
+  const names=(await tools.catalog({sessionId:'icode-session'})).map(t=>t.name)
+  assert.ok(names.includes('bash'))
+  assert.ok(names.includes('read'))
+  assert.ok(names.includes('timeline_read'))
+  assert.ok(names.includes('team_task_create'))
+  assert.ok(names.includes('render_ui'))
+  assert.ok(tools.allowed(reg.get('bash'),{sessionId:'icode-session'}))
+  // Without a session-backed runtime the legacy conservative fallback stays.
+  assert.ok(!tools.allowed(reg.get('bash'),{}))
+})
+
 test('explicit allow/deny/disabled/unload/abort enforced; allow narrows default-open to a whitelist', async () => {
   const reg=registry()
   const sig=new AbortController().signal

@@ -145,15 +145,16 @@ export class DshTools {
     try { appendFileSync(safe, JSON.stringify(output) + '\n', {mode: 0o600}) } catch { /* evidence logging must not change behavior */ }
   }
 
-  allowed(definition) {
+  allowed(definition, context = {}) {
     if (!definition || !this.enabled || this.deny.has(definition.name)) return false
     if (this.allow) return this.allow.has(definition.name)
-    // DSH host:'bound' tools require a live Agent scope (for example fs read/
-    // edit), and some tools advertise host:'independent' yet still require an
-    // Agent or DSH host UI (timeline_*, goal, team, web). Hide those known
-    // cases but do NOT hide other plugin families by prefix: remote_ssh_*,
-    // regular mcp__* calls, skill, and mover read-only/doctor tools work from
-    // the standalone registry. Explicit allow can still opt hidden names in.
+    // With a real DSH Host Agent, the Agent's own preset/restriction-scoped
+    // registry is the authority on which tools exist. Expose that visible set
+    // instead of applying iCode name-family guesses; a tool the host exposes
+    // still runs through the host's real guards/policy.
+    if (this.hostRuntime?.available?.(context)) return true
+    // Legacy fallback (no shadow Agent yet): only the standalone-safe subset,
+    // because agent-bound/session/UI tools cannot execute without exec.agent.
     if (definition.host === 'bound') return false
     return !sharedStateTool(definition.name)
   }
@@ -172,8 +173,8 @@ export class DshTools {
     }
   }
 
-  projectCatalog(all) {
-    return (all || []).filter(definition => this.allowed(definition))
+  projectCatalog(all, context = {}) {
+    return (all || []).filter(definition => this.allowed(definition, context))
       .map(({name, description, parameters}) => ({name, description, parameters}))
   }
 
@@ -191,7 +192,7 @@ export class DshTools {
     if (this.hostRuntime?.available?.(context)) {
       return this.hostRuntime.catalog(context).then(all => {
         this.problem = ''
-        return this.projectCatalog(all)
+        return this.projectCatalog(all, context)
       }).catch(e => {
         this.note((e?.message || String(e)).slice(0, 300))
         return []
@@ -202,7 +203,7 @@ export class DshTools {
       this.note((e?.message || String(e)).slice(0, 300))
       return []
     }
-    return this.projectCatalog(all)
+    return this.projectCatalog(all, context)
   }
 
   async execute(name, args, signal, context = {}) {
@@ -215,7 +216,7 @@ export class DshTools {
     } catch (e) {
       throw new Error(tr('k1279') + (e?.message || String(e)).slice(0, 300))
     }
-    if (!this.allowed(definition)) throw new Error(tr('k1280'))
+    if (!this.allowed(definition, context)) throw new Error(tr('k1280'))
     this.trace({phase:'execute-start', name, args})
     const calls = [{ type:'tool-call', id:context.callId || randomUUID(), name, arguments: JSON.stringify(args) }]
     let outcome
