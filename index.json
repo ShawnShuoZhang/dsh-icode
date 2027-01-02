@@ -5,8 +5,8 @@
     "zh": "dsh-icode 插件索引"
   },
   "description": {
-    "en": "Official GitHub release index for dsh-icode (supports native DSH Discover installation and one-click Git-commit upgrades).",
-    "zh": "dsh-icode 官方 GitHub 发布索引（支持通过 DSH「发现」安装与新版本原生一键更新）。"
+    "en": "Official GitHub release index for dsh-icode (slim ~370 KB runtime packages with native DSH Discover installation and one-click upgrades).",
+    "zh": "dsh-icode 官方 GitHub 发布索引（约 370 KB 精简运行包，支持 DSH「发现」快速安装与新版本原生一键更新）。"
   },
   "plugins": [
     {
@@ -35,8 +35,20 @@
       },
       "versions": [
         {
+          "version": "0.3.3",
+          "publishTimestamp": 1798878503,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/ShawnShuoZhang/dsh-icode.git",
+            "commit": "91141fe0e0ea0a3b1f386129876d36f85f1e8948"
+          },
+          "engines": {
+            "dsh": "0.4.0-rc.2"
+          }
+        },
+        {
           "version": "0.3.2",
-          "publishTimestamp": 1798876925,
+          "publishTimestamp": 362,
           "source": {
             "type": "git",
             "url": "https://github.com/ShawnShuoZhang/dsh-icode.git",
