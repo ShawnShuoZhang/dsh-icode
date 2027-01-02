@@ -1,7 +1,7 @@
 {
   "name": "dsh-icode",
-  "version": "0.3.3",
-  "description": "Switch between DeepSeek Harness and native iCode sessions in DSH Web and Desktop",
+  "version": "0.4.0",
+  "description": "Native DeepSeek Harness Agent Preset, LLM Provider, and plugin bridge for iCode in DSH Web and Desktop",
   "keywords": [
     "dsh-plugin",
     "deepseek-harness",
@@ -23,6 +23,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.js",
+    "./native-tools": "./src/icode-native-tools.js",
     "./client": "./src/client.js",
     "./package.json": "./package.json",
     "./icon": "./icon.svg",
@@ -63,8 +64,5 @@
     "icon.svg",
     "cordis.patch.yml",
     "README.md"
-  ],
-  "dependencies": {
-    "ws": "8.23.4"
-  }
+  ]
 }

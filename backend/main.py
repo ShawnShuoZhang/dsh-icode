@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 from uuid import uuid4
 
 import i18n
@@ -92,6 +93,7 @@ from configuration import Configuration
 from resources import resource_rpc
 from management import Management
 from migration import Migration
+from native_bridge import NativeBridge
 from search import search_stream, fold_page
 
 
@@ -115,6 +117,7 @@ class Backend:
         self.config = Configuration(self)
         self.management = Management(self)
         self.migration = Migration(self)
+        self.native_bridge = NativeBridge(self)
         self.history_writer = support.PromptHistoryWriter()
         self.instance_id = uuid4().hex
         self.creation = asyncio.Lock()
@@ -172,6 +175,9 @@ class Backend:
                 model = meta.model_profile_id if meta.model_profile_id in self.models else self.default_model
                 previous = chat
                 chat = Chat(self, sid, path, model, meta.agent_profile or self.default_agent, meta)
+                binding = self.native_bridge.bindings.get(sid)
+                if isinstance(binding, dict) and binding.get("mode") in ("manual", "auto", "bypass"):
+                    chat.mode = binding["mode"]
                 if previous:
                     # Attachments belong to this Web draft, including while a
                     # separate iCode process writes to the same native chat.
@@ -251,6 +257,7 @@ class Backend:
 
     def profiles_changed(self):
         self.publish("$events", {"type": "emit", "event": "llm/models-updated", "args": []})
+        self.publish("$events", {"type": "emit", "event": "icode/models-updated", "args": []})
         self.publish("$events", {"type": "emit", "event": "settings/document-updated",
                                  "args": ["agent-preset-registry"]})
 
@@ -259,14 +266,54 @@ class Backend:
             raise ValueError("找不到 iCode 会话，请刷新页面")
         return self.chats[sid]
 
+    async def resolve_chat(self, sid):
+        if sid in self.chats:
+            return self.chats[sid]
+        chat = await self.native_bridge.resolve_chat(sid)
+        if chat is not None:
+            return chat
+        raise ValueError("找不到 iCode 会话，请刷新页面")
+
+    async def resolve_chat_or_global(self, req):
+        sid = str(req.get("sessionId") or "").strip() if isinstance(req, dict) else ""
+        chats = getattr(self, "chats", None)
+        if sid and isinstance(chats, dict) and sid in chats:
+            return chats[sid]
+        nb = getattr(self, "native_bridge", None)
+        if sid and nb is not None:
+            chat = await nb.resolve_chat(sid)
+            if chat is not None:
+                return chat
+        raw_cwd = req.get("cwd") if isinstance(req, dict) else None
+        cwd = raw_cwd if isinstance(raw_cwd, str) and raw_cwd and Path(raw_cwd).is_dir() else str(Path.cwd())
+        return SimpleNamespace(
+            id=sid or "__global__",
+            native_id=None,
+            cwd=cwd,
+            preset=getattr(self, "default_agent", "Code"),
+            model=getattr(self, "default_model", ""),
+            mode=getattr(self, "new_chat_mode", "manual"),
+            host=None,
+            app=self,
+            hooks=[],
+            pending={},
+            running=False,
+            tokens={},
+            pressure={},
+        )
+
     async def open(self, stream_id, method, args):
         req = args.get("request", args)
         if not self.compat["ok"]:
             raise compat.IncompatibleIcode(self.compat["message"])
+        if method == "bridge/turn":
+            return await self.native_bridge.open_turn(stream_id, args)
+        if method == "bridge/llm-stream":
+            return await self.native_bridge.open_llm_stream(stream_id, args)
         sid = None
         if method == "session/follow":
             sid = req["address"]["sessionId"]
-            chat = self.chat(sid)
+            chat = await self.resolve_chat(sid)
             await chat.history()
             frame = chat.snapshot(req)
         elif method == "$events":
@@ -281,9 +328,9 @@ class Backend:
                                                   if c.read_state["completedTurn"] or c.read_state["manualUnread"]]}
         elif method == "job/list":
             sid = req["sessionId"]
-            frame = self.chat(sid).job_rows()
+            frame = (await self.resolve_chat(sid)).job_rows()
         elif method == "job/follow":
-            return await follow_job(self, stream_id, self.chat(req["sessionId"]), req)
+            return await follow_job(self, stream_id, await self.resolve_chat(req["sessionId"]), req)
         elif method == "session/searchStream":
             return await search_stream(self, stream_id, req)
         else:
@@ -331,10 +378,23 @@ class Backend:
             return {"sessionId": chat.id, "agentPreset": chat.preset}
 
     async def command(self, method, args, tools):
-        req = args.get("request", args)
+        req = args.get("request", args) if isinstance(args, dict) else {}
+        if req is None:
+            req = {}
         i18n.ensure_locale(args=args, persisted=getattr(self, "settings", None).locale if getattr(self, "settings", None) is not None else None)
         if method != "backend/info" and not self.compat["ok"]:
             raise compat.IncompatibleIcode(i18n.translate(self.compat["message"]))
+        if method.startswith("bridge/"):
+            return await self.native_bridge.command(method.split("/", 1)[1], req, tools)
+        if isinstance(req, dict):
+            addr = req.get("address")
+            bound_sid = (req.get("sessionId") or req.get("agentId")
+                         or (addr.get("sessionId") if isinstance(addr, dict) else None)
+                         or (args.get("agentId") if isinstance(args, dict) else None)
+                         or (args.get("sessionId") if isinstance(args, dict) else None))
+            if (isinstance(bound_sid, str) and bound_sid and bound_sid not in self.chats
+                    and self.native_bridge.has_chat_binding(bound_sid)):
+                await self.native_bridge.resolve_chat(bound_sid)
         if method.startswith("workflow/"):
             return await self.flows.command(method.split("/")[1], req, tools)
         if method.startswith("config/"):
@@ -503,10 +563,42 @@ class Backend:
             return None
         if method.startswith("session/"):
             sid = req.get("sessionId") or req.get("address", {}).get("sessionId")
-            # A header can still be mounted while DSH processes a removal.
-            # An in-flight branch poll then has nothing left to display.
-            if method in ("session/header", "session/sidebar") and sid and sid not in self.chats:
+            # A header can still be mounted while DSH processes a removal, or a
+            # global panel (Hooks / Hook Log / Debug) may open from a DSH/welcome session.
+            if method in ("session/header", "session/sidebar") and (not sid or sid not in self.chats):
                 return {"missing": True}
+            if method == "session/hookLog" and (not sid or sid not in self.chats):
+                if req.get("runId"):
+                    raise ValueError("此 Hook 的记录已过期")
+                return {"records": [], "dropped": 0}
+            if method == "session/tools" and (not sid or sid not in self.chats):
+                key_id = sid or "__global__"
+                if req.get("save"):
+                    require_confirm(req)
+                    names = {t["name"] for t in tools}
+                    allow = names if req.get("all") is True else set(req.get("main", []))
+                    if not allow <= names:
+                        raise ValueError("工具列表已变化，请刷新后再选择。")
+                    if req.get("all") is True:
+                        self.spaces.tool_filters.pop(key_id, None)
+                    else:
+                        self.spaces.tool_filters[key_id] = sorted(allow)
+                    self.spaces.save()
+                enabled = self.spaces.tool_filters.get(key_id)
+                active = {t["name"] for t in tools} if enabled is None else set(enabled)
+                return {
+                    "all": key_id not in self.spaces.tool_filters,
+                    "items": [
+                        {
+                            "key": t["name"],
+                            "name": t["name"],
+                            "description": t.get("description", ""),
+                            "main": t["name"] in active,
+                            "children": False,
+                        }
+                        for t in tools
+                    ],
+                }
             chat = self.chat(sid)
             if ((method in ("session/prompt", "session/retry", "session/fork", "session/connect")
                  or method == "session/side" and req.get("question"))
@@ -585,7 +677,11 @@ class Backend:
                 # for chat.lock).
                 return await chat.fork(req)
             async with chat.lock:
-                return await chat.session_action(method.split("/")[1], req, tools)
+                result = await chat.session_action(method.split("/")[1], req, tools)
+                if method == "session/delete" and sid in self.native_bridge.bindings:
+                    self.native_bridge.bindings.pop(sid, None)
+                    self.spaces.save()
+                return result
         # No DSH account, credential management, computer control or scheduled
         # tasks are delegated through iCode. These describe unavailable features.
         optional = {
@@ -635,8 +731,13 @@ class Backend:
             kind = msg["kind"]
             if kind == "close":
                 self.streams.pop(msg["id"], None)
+                self.native_bridge.on_stream_closed(msg["id"])
             elif kind == "tool-result":
                 self.tools.receive(msg)
+            elif kind == "bridge-reply":
+                task = asyncio.create_task(self.native_bridge.handle_reply(msg))
+                self.ops.add(task)
+                task.add_done_callback(self.ops.discard)
             elif kind in ("call", "open"):
                 if kind == "open":
                     self.streams[msg["id"]] = ("", None)

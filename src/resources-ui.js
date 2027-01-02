@@ -4,21 +4,21 @@
   if(!api?.isIcode)return
   const {pages,titles,e,p,small,row,stack,card,title,pre,more,field,input,area,select,button,action,backTo,primary,danger,
     jump,notify,code,name,filler,choice,empty,warn,download,close,handle,jsonValue}=api.panel
-  const scopes={global:tr('k0238'),workdir:tr('k0983')}
-  const defaults={skills:tr('k0984'),
-    shortcuts:tr('k0985')}
+  const scopeEntries=()=>[['global',tr('k0238')],['workdir',tr('k0983')]]
+  const scopes=new Proxy({global:()=>tr('k0238'),workdir:()=>tr('k0983')},{get:(o,k)=>Object.hasOwn(o,k)?o[k]():undefined})
+  const defaultTemplate=kind=>kind==='skills'?tr('k0984'):tr('k0985')
   const print=value=>JSON.stringify(value,null,2)
   const edit=async(kind,ctx,record)=>{
     const {show,go,call,run}=ctx
     const key=record?.name,scope=record?.scope
     const back=()=>go(kind)
     const backButton=()=>backTo(titles[kind],back)
-    const which=select(Object.entries(scopes),scope||'global')
+    const which=select(scopeEntries(),scope||'global')
     const editor=key||kind==='hooks'?await call('resource/editor',{kind,scope,name:key}):{revision:'new'}
     const label=input(kind==='skills'?tr('k0373'):tr('k0986'),key||'')
     label.disabled=which.disabled=!!key||kind==='hooks'
     const hooks=kind==='hooks',skill=kind==='skills'
-    const text=area(hooks?tr('k0987'):tr('k0988'),hooks?print(editor.data):editor.data||defaults[kind],17)
+    const text=area(hooks?tr('k0987'):tr('k0988'),hooks?print(editor.data):editor.data||defaultTemplate(kind),17)
     if(!key&&skill){
       let previous='sample-skill'
       label.oninput=()=>{
@@ -111,8 +111,11 @@
     if(ctx.edit)return edit('hooks',ctx,ctx.edit)
     const {call,session,show,go,run}=ctx
     if(ctx.runId)return hookDetails(ctx)
-    const [data,history]=await Promise.all([call('resource/list',{kind:'hooks'}),session('hookLog')])
-    const edits=Object.entries(scopes).map(([scope,label])=>{
+    const [data,history]=await Promise.all([
+      call('resource/list',{kind:'hooks'}),
+      session('hookLog').catch(()=>({records:[],dropped:0})),
+    ])
+    const edits=scopeEntries().map(([scope,label])=>{
       const file=data.files.find(f=>f.scope===scope)
       return card(row(name(label+' Hooks'),code(file?.loaded?tr('k1018'):file?tr('k1019'):tr('k1020')),filler(),
         button(file?tr('k0447'):tr('k0434'),()=>go('hooks',{edit:{scope,events:data.events}}))),

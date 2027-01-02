@@ -6,14 +6,15 @@
   if(!api?.isIcode)return
   const {pages,action,copyButton,download,notify,e,p,small,row,stack,card,title,pre,more,input,
     button,primary,empty,warn,code,name,filler,tiles,stat,table,fmt}=api.panel
-  const buckets={model:tr('k0266'),tools:tr('k0390'),wait:tr('k1286'),idle:tr('k0746')}
-  const rules={'unverified-change':tr('k1287'),'repeated-read':tr('k1288'),
-    'failed-attempt-critical-path':tr('k1289'),'retry-token-amplification':tr('k1290'),
-    'net-zero-churn':tr('k1291'),'approval-blocking-share':tr('k1292'),
-    'context-carrying-load':tr('k1293')}
-  const labels={count:tr('k1294'),verifies:tr('k1295'),verify_attempts:tr('k1296'),unclassified_shell:tr('k1297'),
-    last_verify_turn:tr('k1298'),result_tokens:tr('k1299'),tokens:'Token',requests:tr('k1300'),
-    load:tr('k1301'),origin_turn:tr('k1302')}
+  const lazyMap=map=>new Proxy(map,{get:(o,k)=>Object.hasOwn(o,k)?(typeof o[k]==='function'?o[k]():o[k]):undefined})
+  const buckets=lazyMap({model:()=>tr('k0266'),tools:()=>tr('k0390'),wait:()=>tr('k1286'),idle:()=>tr('k0746')})
+  const rules=lazyMap({'unverified-change':()=>tr('k1287'),'repeated-read':()=>tr('k1288'),
+    'failed-attempt-critical-path':()=>tr('k1289'),'retry-token-amplification':()=>tr('k1290'),
+    'net-zero-churn':()=>tr('k1291'),'approval-blocking-share':()=>tr('k1292'),
+    'context-carrying-load':()=>tr('k1293')})
+  const labels=lazyMap({count:()=>tr('k1294'),verifies:()=>tr('k1295'),verify_attempts:()=>tr('k1296'),unclassified_shell:()=>tr('k1297'),
+    last_verify_turn:()=>tr('k1298'),result_tokens:()=>tr('k1299'),tokens:'Token',requests:()=>tr('k1300'),
+    load:()=>tr('k1301'),origin_turn:()=>tr('k1302')})
   const coverage=value=>({exact:tr('k1303'),estimated:tr('k1304'),missing:tr('k1305'),unresolved:tr('k1306')})[value]||value
   function findingMetric([key,value],precision){
     if(key==='percentage')return small(tr('k1307')+fmt(value)+'%')

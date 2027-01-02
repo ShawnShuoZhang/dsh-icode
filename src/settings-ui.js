@@ -6,7 +6,21 @@
   if(!api?.isIcode)return
   const {pages,e,small,row,stack,code,input,select,control,check,button,primary,empty,
     pick,warn,notify,service,icon}=api.panel
-  const tabs=[
+  const lazyMap=resolvers=>new Proxy(resolvers,{
+    get(o,k){
+      if(typeof k!=='string'||!Object.hasOwn(o,k))return undefined
+      const v=o[k]
+      return typeof v==='function'?v():v
+    },
+    has(o,k){return Object.hasOwn(o,k)},
+    ownKeys(o){return Reflect.ownKeys(o)},
+    getOwnPropertyDescriptor(o,k){
+      if(typeof k!=='string'||!Object.hasOwn(o,k))return undefined
+      const v=o[k]
+      return {configurable:true,enumerable:true,value:typeof v==='function'?v():v}
+    },
+  })
+  const getTabs=()=>[
     ['general',tr('k1054'),['app','ui','log','otel','workspace','history'],'settings'],
     ['models',tr('k1055'),['agent','model','llm','context'],'agent-preset'],
     ['safety',tr('k1056'),['approval','sandbox','workdir'],'shield'],
@@ -14,20 +28,20 @@
     ['tools',tr('k0390'),['tools'],'cordis-plugin'],
     ['notifications',tr('k1058'),['notifications'],'mail-unread'],
   ]
-  const groupNames={
-    ui:tr('k0976'),app:tr('k0975'),workspace:tr('k0624'),history:tr('k1059'),log:tr('k0120'),otel:tr('k1060'),
-    model:tr('k0860'),agent:tr('k1061'),context:tr('k0743'),llm:tr('k1062'),
-    approval:tr('k0631'),workdir:tr('k0862'),sandbox:tr('k0632'),session:tr('k1063'),trajectory:tr('k0630'),
-    storage:tr('k1064'),rollback:tr('k0628'),mutations:tr('k0627'),tools:tr('k1065'),notifications:tr('k1066'),
-    'notifications.events':tr('k1067'),'notifications.delivery':tr('k1068'),'tools.web_search':tr('k0349'),
-    'tools.web_fetch':tr('k1069'),'tools.web_egress':tr('k1070'),'tools.ask_user':tr('k0020'),'sandbox.files':tr('k1071'),
-  }
-  const source={DEFAULT:tr('k0443'),USER:tr('k1072'),WORKDIR:tr('k0862'),ENV:tr('k1073'),CLI:tr('k1074'),SESSION:tr('k1057')}
-  const applies={LIVE:tr('k1075'),RELOAD:tr('k1076'),RESTART:tr('k1077')}
-  const labels={'approval.baseline_learning_interval_replies':tr('k1078'),'model.role.buddy':tr('k1079')}
-  const choices={system:tr('k0966'),'zh-Hans':tr('k0979'),en:'English',standard:tr('k0473'),manual:tr('k0798'),auto:tr('k1080'),
-    bypass:tr('k0357'),off:tr('k0077'),on:tr('k1081'),local:tr('k1082'),remote:tr('k1083'),refuse:tr('k1084'),warn:tr('k1085'),
-    guarded:tr('k1086'),host:tr('k1087'),offline:tr('k1088')}
+  const groupNames=lazyMap({
+    ui:()=>tr('k0976'),app:()=>tr('k0975'),workspace:()=>tr('k0624'),history:()=>tr('k1059'),log:()=>tr('k0120'),otel:()=>tr('k1060'),
+    model:()=>tr('k0860'),agent:()=>tr('k1061'),context:()=>tr('k0743'),llm:()=>tr('k1062'),
+    approval:()=>tr('k0631'),workdir:()=>tr('k0862'),sandbox:()=>tr('k0632'),session:()=>tr('k1063'),trajectory:()=>tr('k0630'),
+    storage:()=>tr('k1064'),rollback:()=>tr('k0628'),mutations:()=>tr('k0627'),tools:()=>tr('k1065'),notifications:()=>tr('k1066'),
+    'notifications.events':()=>tr('k1067'),'notifications.delivery':()=>tr('k1068'),'tools.web_search':()=>tr('k0349'),
+    'tools.web_fetch':()=>tr('k1069'),'tools.web_egress':()=>tr('k1070'),'tools.ask_user':()=>tr('k0020'),'sandbox.files':()=>tr('k1071'),
+  })
+  const source=lazyMap({DEFAULT:()=>tr('k0443'),USER:()=>tr('k1072'),WORKDIR:()=>tr('k0862'),ENV:()=>tr('k1073'),CLI:()=>tr('k1074'),SESSION:()=>tr('k1057')})
+  const applies=lazyMap({LIVE:()=>tr('k1075'),RELOAD:()=>tr('k1076'),RESTART:()=>tr('k1077')})
+  const labels=lazyMap({'approval.baseline_learning_interval_replies':()=>tr('k1078'),'model.role.buddy':()=>tr('k1079')})
+  const choices=lazyMap({system:()=>tr('k0966'),'zh-Hans':()=>tr('k0979'),en:'English',standard:()=>tr('k0473'),manual:()=>tr('k0798'),auto:()=>tr('k1080'),
+    bypass:()=>tr('k0357'),off:()=>tr('k0077'),on:()=>tr('k1081'),local:()=>tr('k1082'),remote:()=>tr('k1083'),refuse:()=>tr('k1084'),warn:()=>tr('k1085'),
+    guarded:()=>tr('k1086'),host:()=>tr('k1087'),offline:()=>tr('k1088')})
   const print=value=>JSON.stringify(value,null,2)
   const ask=text=>{if(!confirm(text))throw new Error(tr('k0003'))}
   function group(title,nodes){
@@ -68,6 +82,7 @@
     const query=input(tr('k1095'),filter||'','search')
     const summary=small(),list=e('div',{class:'di-pref-scroll'})
     const navigation=e('nav',{'aria-label':tr('k1096'),class:'di-setting-tabs'})
+    const tabs=getTabs()
     let tab=tabs.some(t=>t[0]===args)?args:'general'
     const models=api.panel.modelOptions(data.models)
     const defaultName=models.find(([id])=>id===data.defaultModel)?.[1]
@@ -104,7 +119,7 @@
       }
       if(s.kind==='BOOL')setting.append(editor.element)
       const details=e('details',{class:'di-pref-info'},
-        e('summary',{title:tr('k1101'),'aria-label':label+tr('k1102')},'⌄'),
+        e('summary',{title:tr('k1101'),'aria-label':label+tr('k1102')},icon('info',14)||'⋯'),
         stack(code(s.key),small((source[s.source]||s.source)+' · '+(applies[s.apply]||s.apply)),
           small(tr('k1103')+print(s.default)),small(tr('k1104')+s.workdir),reset.node))
       // The setting stays a real checkbox, input or select. Metadata and

@@ -5,8 +5,9 @@
   if(!api?.isIcode)return
   const {pages,e,stack,row,card,button,action,primary,small,input,select,code,p,title,more,notify,
     jump,pre,download,field,check,columns,danger,control,filler,warn}=api.panel
-  const colors={primary:tr('k1231'),secondary:tr('k1232'),accent:tr('k1233'),foreground:tr('k1234'),
-    background:tr('k1235'),surface:tr('k1236'),panel:tr('k1237'),boost:tr('k1238'),success:tr('k1010'),warning:tr('k1085'),error:tr('k0703')}
+  const colorKeys={primary:()=>tr('k1231'),secondary:()=>tr('k1232'),accent:()=>tr('k1233'),foreground:()=>tr('k1234'),
+    background:()=>tr('k1235'),surface:()=>tr('k1236'),panel:()=>tr('k1237'),boost:()=>tr('k1238'),success:()=>tr('k1010'),warning:()=>tr('k1085'),error:()=>tr('k0703')}
+  const colors=new Proxy(colorKeys,{get:(o,k)=>Object.hasOwn(o,k)?o[k]():undefined})
   const color=(node,key,value)=>{
     if(value&&CSS.supports('color',value))node.style[key]=value
     return node

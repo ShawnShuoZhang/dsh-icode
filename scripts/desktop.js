@@ -1,5 +1,5 @@
 // Only the CLI shipped with DeepSeek Harness Desktop owns its plugin profile.
-import {existsSync, lstatSync, realpathSync, unlinkSync} from 'node:fs'
+import {existsSync, lstatSync, readdirSync, realpathSync, rmSync, unlinkSync} from 'node:fs'
 import {spawn,spawnSync} from 'node:child_process'
 import {once} from 'node:events'
 import {dirname,isAbsolute,join,relative,resolve,sep} from 'node:path'
@@ -88,6 +88,30 @@ export function cleanupStaleProfileLink(profile) {
   }
 }
 
+// pnpm stages a Windows junction/directory replacement under
+// `node_modules/dsh-icode_tmp_*`; an interrupted add leaves those directories
+// behind and a later add can spend time or fail while cleaning them. They are
+// inside the managed Desktop profile only, never the plugin source checkout.
+export function cleanupStaleProfileTempDirs(profile) {
+  const modules = join(dirname(profile), 'node_modules')
+  let names
+  try { names = readdirSync(modules) } catch (error) {
+    if (error?.code === 'ENOENT') return []
+    throw error
+  }
+  const removed = []
+  for (const name of names) {
+    if (!name.startsWith('dsh-icode_tmp_')) continue
+    const path = join(modules, name)
+    try { rmSync(path, {recursive:true, force:true, maxRetries:4, retryDelay:120}) }
+    catch (error) {
+      throw new Error('Desktop profile 中残留的临时安装目录无法清理：' + (error?.message || error) + '。请从完全退出的 Desktop 后重试，或手动检查该 profile 的 node_modules。')
+    }
+    removed.push(name)
+  }
+  return removed
+}
+
 async function launch({exe},wait) {
   const env = {...process.env}
   delete env.ELECTRON_RUN_AS_NODE
@@ -114,12 +138,12 @@ export async function desktop(action) {
     manage(findDesktop(),false)
     if (isInstalled('desktop')) throw new Error('Desktop 移除后 profile 仍声明 dsh-icode，已停止清理残留链接。')
     cleanupStaleProfileLink(profile)
+    cleanupStaleProfileTempDirs(profile)
     return console.log('已从 Desktop 移除 dsh-icode。')
   }
   const runtime = findDesktop()
+  cleanupStaleProfileTempDirs(profile)
   if (!installed || !linkedHere(profile)) {
-    try { import.meta.resolve('ws') }
-    catch { throw new Error('插件缺少 ws。请使用完整 ZIP，或先在源码目录运行 npm ci。') }
     const path = relative(root,runtime.exe)
     if (!path.startsWith('..'+sep) && !isAbsolute(path))
       throw new Error('请把插件目录与 Desktop 安装目录分开存放。')
@@ -128,8 +152,16 @@ export async function desktop(action) {
       await launch(runtime,true)
     }
     if (!existsSync(profile)) throw new Error('请先打开一次 Desktop 再完全退出，或运行 npm run start:desktop。')
-    // Remove an old link first; DSH may reject adding a name that is already installed.
-    if (installed && !linkedHere(profile)) manage(runtime,false)
+    // DSH remove can leave a stale junction while clearing the manifest. pnpm
+    // cannot reliably rename over it on Windows (ERR_PNPM_EPERM), so remove a
+    // manifest-less junction before adding, and clear any interrupted temp
+    // staging dirs. Never remove a real directory or the plugin source.
+    if (!installed) cleanupStaleProfileLink(profile)
+    else if (!linkedHere(profile)) {
+      manage(runtime,false)
+      if (isInstalled('desktop')) throw new Error('Desktop 移除后 profile 仍声明 dsh-icode，已停止清理残留链接。')
+      cleanupStaleProfileLink(profile)
+    }
     manage(runtime,true)
     if (!linkedHere(profile)) throw new Error('Desktop 未加载当前目录，请在插件列表核对安装路径。')
     console.log('已安装 dsh-icode。请保留插件目录，Desktop 会从这里加载插件。')

@@ -3,18 +3,33 @@
 (() => {
   const tr=globalThis.__DSH_ICODE_I18N__.t
   const api=window.dshIcode
-  if(!api?.isIcode) return
-  const pages={}, titles={
-    sessions:tr('k0623'), workspace:tr('k0624'), workflow:tr('k0109'), btw:tr('k0625'), tasks:tr('k0626'),
-    diff:tr('k0627'),rollback:tr('k0628'),usage:tr('k0629'),trajectory:tr('k0630'),runtime:tr('k0106'),
-    models:tr('k0266'),agents:'Agent',approval:tr('k0631'),settings:tr('k0116'),skills:tr('k0406'),plugins:tr('k0111'),mcp:'MCP',
-    hookLog:tr('k0118'),debug:tr('k0119'),hooks:'Hooks',sandbox:tr('k0632'),shortcuts:tr('k0633'),buddy:tr('k0084'),man:tr('k0634'),help:tr('k0635'),
-    theme:tr('k0636'),language:tr('k0637'),chdir:tr('k0638'),rename:tr('k0189'),forked:tr('k0639'),clear:tr('k0640'),inject:tr('k0641'),
-    steer:tr('k0642'),retry:tr('k0643'),copy:tr('k0006'),fold:tr('k0644'),tools:tr('k0117'),
-    grants:tr('k0645'),rsi:tr('k0646'),requests:tr('k0101'),export:tr('k0647'),
-    diagram:tr('k0648'),access:tr('k0649'),
-    guide:tr('k0650'),diagnostics:tr('k0651'),history:tr('k0652'),migrate:tr('k0653'),palette:tr('k0654'),editor:tr('k0655'),
-  }
+  if(!api) return
+  const lazyMap=resolvers=>new Proxy(resolvers,{
+    get(o,k){
+      if(typeof k!=='string'||!Object.hasOwn(o,k))return undefined
+      const v=o[k]
+      return typeof v==='function'?v():v
+    },
+    has(o,k){return Object.hasOwn(o,k)},
+    ownKeys(o){return Reflect.ownKeys(o)},
+    getOwnPropertyDescriptor(o,k){
+      if(typeof k!=='string'||!Object.hasOwn(o,k))return undefined
+      const v=o[k]
+      return {configurable:true,enumerable:true,value:typeof v==='function'?v():v}
+    },
+  })
+  const pages={}, titles=lazyMap({
+    sessions:()=>tr('k0623'), workspace:()=>tr('k0624'), workflow:()=>tr('k0109'), btw:()=>tr('k0625'), tasks:()=>tr('k0626'),
+    diff:()=>tr('k0627'), rollback:()=>tr('k0628'), usage:()=>tr('k0629'), trajectory:()=>tr('k0630'), runtime:()=>tr('k0106'),
+    models:()=>tr('k0266'), agents:'Agent', approval:()=>tr('k0631'), settings:()=>tr('k0116'), skills:()=>tr('k0406'), plugins:()=>tr('k0111'), mcp:'MCP',
+    hookLog:()=>tr('k0118'), debug:()=>tr('k0119'), hooks:'Hooks', sandbox:()=>tr('k0632'), shortcuts:()=>tr('k0633'), buddy:()=>tr('k0084'), man:()=>tr('k0634'), help:()=>tr('k0635'),
+    theme:()=>tr('k0636'), language:()=>tr('k0637'), chdir:()=>tr('k0638'), rename:()=>tr('k0189'), forked:()=>tr('k0639'), clear:()=>tr('k0640'), inject:()=>tr('k0641'),
+    steer:()=>tr('k0642'), retry:()=>tr('k0643'), copy:()=>tr('k0006'), fold:()=>tr('k0644'), tools:()=>tr('k0117'),
+    grants:()=>tr('k0645'), rsi:()=>tr('k0646'), requests:()=>tr('k0101'), export:()=>tr('k0647'),
+    diagram:()=>tr('k0648'), access:()=>tr('k0649'),
+    guide:()=>tr('k0650'), diagnostics:()=>tr('k0651'), history:()=>tr('k0652'), migrate:()=>tr('k0653'), palette:()=>tr('k0654'), editor:()=>tr('k0655'),
+  })
+  const titleOf=page=>titles[page]||String(page||'')
   const key='dsh-icode.page'
   // Chat actions stay with the composer. Browsing and configuration use
   // DSH's central panel, whose sidebar remains interactive.
@@ -23,15 +38,23 @@
     'guide','diagnostics','man','help','palette','theme','language'])
   // Keep DSH's active workspace or editor mounted beneath transient dialogs.
   const dialogPages=new Set(['settings','hookLog','debug','forked','rename','usage','fold','runtime'])
+  // Global iCode management pages can open from any DSH session (or welcome screen).
+  const globalPages=new Set(['sessions','workspace','workflow','plugins','tools','models','agents',
+    'skills','mcp','hooks','sandbox','shortcuts','rsi','grants','migrate','guide','diagnostics',
+    'man','help','palette','theme','language','settings','buddy','hookLog','debug'])
   const sidePages=new Set(['btw','diff'])
-  const sessionViews={trajectory:titles.trajectory,tasks:titles.tasks}
-  const initializedPins=new WeakSet()
+  const sessionViews=lazyMap({trajectory:()=>titles.trajectory,tasks:()=>titles.tasks})
+  const boundSessions=new Set()
   let services={}, activeView, overlayView, host, header, sessionView
-  // DSH's layout.selectPanel() aborts the layout's pending navigation. During
-  // an iframe rebuild the native workspace service may still be restoring its
-  // saved session even though the plugin can already read that session id.
-  // Only call the native layout switch after DSH owns a restored main view;
-  // an older/mocked host without that service keeps the previous behavior.
+  async function ensureBound(sessionId){
+    if(!sessionId||boundSessions.has(sessionId))return
+    if(typeof api.isIcodeSession==='function'&&!api.isIcodeSession(sessionId))return
+    try{
+      await request('bridge/bind',{sessionId})
+      boundSessions.add(sessionId)
+    }catch{ /* Let the underlying panel RPC surface any real error. */ }
+  }
+  const clearBound=id=>{if(id)boundSessions.delete(id)}
   function nativeMainViewReady(){
     try{
       const workspace=services.service?.('uiWorkspace')
@@ -41,7 +64,10 @@
   }
   const topView=()=>overlayView||activeView||sessionView
   const changed=()=>window.dispatchEvent(new Event('icode:view'))
-  const current=()=>services.active?.() || JSON.parse(localStorage.getItem('dsh.sessions.current')||'{}').sessionId
+  const current=()=>{
+    if(typeof services.active==='function')return services.active()||''
+    try{return JSON.parse(localStorage.getItem('dsh.sessions.current')||'{}').sessionId||''}catch{return ''}
+  }
   const e=(tag,props,...children)=>{
     const node=document.createElement(tag)
     for(const [k,v] of Object.entries(props||{})){
@@ -50,6 +76,15 @@
       else if(k.startsWith('on'))node.addEventListener(k.slice(2).toLowerCase(),v)
       else if(k.startsWith('data-')||k.startsWith('aria-')||k==='role')node.setAttribute(k,v)
       else node[k]=v
+    }
+    if(typeof props?.class==='string'){
+      if(/\bdi-panel\b/.test(props.class)&&!node.hasAttribute('data-dsh-plugin')){
+        node.setAttribute('data-dsh-plugin','dsh-icode')
+        node.setAttribute('data-dsh-part','panel')
+      }else if(/\bdi-quick\b/.test(props.class)&&!node.hasAttribute('data-dsh-plugin')){
+        node.setAttribute('data-dsh-plugin','dsh-icode')
+        node.setAttribute('data-dsh-part','menu')
+      }
     }
     for(const child of children.flat(Infinity)) if(child!=null&&child!==false)node.append(child)
     return node
@@ -65,10 +100,342 @@
   const field=(label,input)=>e('label',{class:'di-field'},e('span',{},label),input)
   const input=(placeholder,value='',type='text')=>e('input',{placeholder,value,type,'aria-label':placeholder})
   const area=(placeholder,value='',rows=4)=>e('textarea',{placeholder,value,rows,'aria-label':placeholder,spellcheck:false})
+  function chevronSvg(size=14){
+    const ns='http://www.w3.org/2000/svg'
+    const svg=document.createElementNS(ns,'svg')
+    svg.setAttribute('viewBox','0 0 16 16')
+    svg.setAttribute('width',size)
+    svg.setAttribute('height',size)
+    svg.setAttribute('class','di-select-chevron')
+    svg.setAttribute('aria-hidden','true')
+    const path=document.createElementNS(ns,'path')
+    path.setAttribute('d','M4.25 6.25 8 10l3.75-3.75')
+    path.setAttribute('fill','none')
+    path.setAttribute('stroke','currentColor')
+    path.setAttribute('stroke-width','1.6')
+    path.setAttribute('stroke-linecap','round')
+    path.setAttribute('stroke-linejoin','round')
+    svg.append(path)
+    return svg
+  }
+  function checkSvg(size=14){
+    const ns='http://www.w3.org/2000/svg'
+    const svg=document.createElementNS(ns,'svg')
+    svg.setAttribute('viewBox','0 0 16 16')
+    svg.setAttribute('width',size)
+    svg.setAttribute('height',size)
+    svg.setAttribute('class','di-select-check')
+    svg.setAttribute('aria-hidden','true')
+    const path=document.createElementNS(ns,'path')
+    path.setAttribute('d','M3.5 8.5 6.5 11.5 12.5 4.75')
+    path.setAttribute('fill','none')
+    path.setAttribute('stroke','currentColor')
+    path.setAttribute('stroke-width','1.7')
+    path.setAttribute('stroke-linecap','round')
+    path.setAttribute('stroke-linejoin','round')
+    svg.append(path)
+    return svg
+  }
   const select=(options,value,onchange)=>{
-    const node=e('select',{onchange},options.map(o=>Array.isArray(o)?
-      e('option',{value:o[0]},o[1]):e('option',{value:o},o)))
-    if(value!=null)node.value=String(value)
+    const items=(options||[]).map(o=>Array.isArray(o)
+      ?{value:String(o[0]??''),label:String(o[1]??o[0]??'')}
+      :{value:String(o??''),label:String(o??'')})
+    let selectedIndex=items.length?0:-1
+    if(value!=null){
+      const target=String(value)
+      const idx=items.findIndex(it=>it.value===target)
+      if(idx>=0)selectedIndex=idx
+    }
+    let disabled=false,open=false,activeIndex=selectedIndex,menu=null,menuEvents=null,onchangeHandler=null
+    const labelSpan=e('span',{class:'di-select-label'})
+    const trigger=e('button',{
+      type:'button',
+      class:'di-select-trigger',
+      role:'combobox',
+      'aria-haspopup':'listbox',
+      'aria-expanded':'false',
+    },labelSpan,chevronSvg(14))
+    const node=e('div',{
+      class:'di-select',
+      'data-dsh-plugin':'dsh-icode',
+      'data-dsh-part':'control',
+    },trigger)
+    const syncLabel=()=>{
+      const cur=items[selectedIndex]
+      labelSpan.textContent=cur?cur.label:''
+      trigger.dataset.value=cur?cur.value:''
+    }
+    syncLabel()
+    const placeMenu=()=>{
+      if(!open||!menu)return
+      if(!trigger.isConnected||!trigger.getClientRects().length){closeMenu(false);return}
+      const rect=trigger.getBoundingClientRect()
+      const vw=window.innerWidth||document.documentElement?.clientWidth||1024
+      const vh=window.innerHeight||document.documentElement?.clientHeight||768
+      const spaceBelow=vh-rect.bottom-8
+      const spaceAbove=rect.top-8
+      const minW=Math.max(Math.round(rect.width),140)
+      const maxW=Math.min(Math.max(Math.round(rect.width*1.4),340),vw-16)
+      menu.style.minWidth=minW+'px'
+      menu.style.maxWidth=maxW+'px'
+      const naturalH=Math.min(menu.scrollHeight||220,280)
+      const placeBelow=spaceBelow>=Math.min(naturalH,160)||spaceBelow>=spaceAbove
+      const availH=Math.max(96,Math.min(280,(placeBelow?spaceBelow:spaceAbove)-4))
+      menu.style.maxHeight=availH+'px'
+      const actualH=Math.min(menu.scrollHeight||availH,availH)
+      const actualW=Math.min(Math.max(menu.offsetWidth||minW,minW),maxW)
+      const left=Math.max(8,Math.min(rect.left,vw-actualW-8))
+      const top=placeBelow?Math.min(vh-actualH-8,rect.bottom+4):Math.max(8,rect.top-actualH-4)
+      menu.style.left=Math.round(left)+'px'
+      menu.style.top=Math.round(top)+'px'
+    }
+    const updateHighlight=()=>{
+      if(!menu)return
+      const buttons=menu.querySelectorAll('.di-select-option')
+      buttons.forEach((btn,i)=>{
+        const active=i===activeIndex
+        if(active)btn.dataset.active='true'
+        else delete btn.dataset.active
+      })
+      buttons[activeIndex]?.scrollIntoView?.({block:'nearest'})
+    }
+    const renderOptions=()=>{
+      if(!menu)return
+      menu.replaceChildren(...items.map((item,idx)=>{
+        const selected=idx===selectedIndex
+        const opt=e('button',{
+          type:'button',
+          role:'option',
+          class:'di-select-option',
+          'aria-selected':String(selected),
+          'data-value':item.value,
+          onmouseenter:()=>{activeIndex=idx;updateHighlight()},
+          onmousedown:ev=>ev.preventDefault(),
+          onclick:ev=>{ev.stopPropagation();chooseIndex(idx,true)},
+        },e('span',{class:'di-select-option-label'},item.label),selected?checkSvg(14):null)
+        return opt
+      }))
+      updateHighlight()
+    }
+    const closeMenu=(restoreFocus=false)=>{
+      if(!open)return
+      open=false
+      trigger.setAttribute('aria-expanded','false')
+      delete node.dataset.open
+      menuEvents?.abort()
+      menuEvents=null
+      if(menu){
+        try{menu.hidePopover?.()}catch{}
+        menu.remove()
+        menu=null
+      }
+      if(restoreFocus&&trigger.isConnected)trigger.focus({preventScroll:true})
+    }
+    const chooseIndex=(idx,fromUser)=>{
+      if(idx<0||idx>=items.length)return
+      const changed=idx!==selectedIndex
+      selectedIndex=idx
+      activeIndex=idx
+      syncLabel()
+      if(fromUser){
+        closeMenu(true)
+        if(changed){
+          node.dispatchEvent(new Event('input',{bubbles:true}))
+          node.dispatchEvent(new Event('change',{bubbles:true}))
+        }
+      }else if(open){
+        renderOptions()
+      }
+    }
+    const openMenu=(initialIndex=selectedIndex)=>{
+      if(disabled||open||!items.length)return
+      open=true
+      activeIndex=initialIndex>=0&&initialIndex<items.length?initialIndex:0
+      trigger.setAttribute('aria-expanded','true')
+      node.dataset.open='true'
+      menu=e('div',{
+        class:'di-select-menu',
+        role:'listbox',
+        'data-dsh-plugin':'dsh-icode',
+        'data-dsh-part':'menu',
+      })
+      const ariaLabel=trigger.getAttribute('aria-label')||node.getAttribute('aria-label')
+      if(ariaLabel)menu.setAttribute('aria-label',ariaLabel)
+      menu.style.position='fixed'
+      menu.style.margin='0'
+      menu.style.inset='auto'
+      menu.style.right='auto'
+      menu.style.bottom='auto'
+      menu.style.zIndex='2147483645'
+      menu.style.overflowY='auto'
+      renderOptions()
+      const modal=node.closest?.('dialog[open]')
+      const portalHost=modal||document.body
+      if(typeof menu.showPopover==='function'){
+        try{
+          menu.popover='manual'
+          portalHost.append(menu)
+          menu.showPopover()
+        }catch{
+          menu.removeAttribute('popover')
+          if(!menu.isConnected)portalHost.append(menu)
+        }
+      }else{
+        portalHost.append(menu)
+      }
+      placeMenu()
+      updateHighlight()
+      menuEvents=new AbortController()
+      const {signal}=menuEvents
+      const onPointerDown=ev=>{
+        if(!node.contains(ev.target)&&!menu?.contains(ev.target))closeMenu(false)
+      }
+      const onScroll=ev=>{
+        if(menu&&ev.target&&menu.contains(ev.target))return
+        placeMenu()
+      }
+      const onKeyDown=ev=>{
+        if(!open)return
+        if(ev.key==='Escape'){
+          ev.preventDefault()
+          ev.stopPropagation()
+          closeMenu(true)
+          return
+        }
+        if(ev.key==='Tab'){closeMenu(false);return}
+        if(ev.key==='ArrowDown'){
+          ev.preventDefault()
+          ev.stopPropagation()
+          activeIndex=(activeIndex+1)%items.length
+          updateHighlight()
+          return
+        }
+        if(ev.key==='ArrowUp'){
+          ev.preventDefault()
+          ev.stopPropagation()
+          activeIndex=(activeIndex-1+items.length)%items.length
+          updateHighlight()
+          return
+        }
+        if(ev.key==='Home'){
+          ev.preventDefault()
+          ev.stopPropagation()
+          activeIndex=0
+          updateHighlight()
+          return
+        }
+        if(ev.key==='End'){
+          ev.preventDefault()
+          ev.stopPropagation()
+          activeIndex=items.length-1
+          updateHighlight()
+          return
+        }
+        if(ev.key==='Enter'||ev.key===' '){
+          ev.preventDefault()
+          ev.stopPropagation()
+          chooseIndex(activeIndex,true)
+          return
+        }
+        if(ev.key.length===1&&!ev.ctrlKey&&!ev.metaKey&&!ev.altKey){
+          const ch=ev.key.toLowerCase()
+          for(let step=1;step<=items.length;step++){
+            const idx=(activeIndex+step)%items.length
+            if(items[idx].label.toLowerCase().startsWith(ch)){
+              activeIndex=idx
+              updateHighlight()
+              break
+            }
+          }
+        }
+      }
+      document.addEventListener('pointerdown',onPointerDown,{capture:true,signal})
+      document.addEventListener('keydown',onKeyDown,{capture:true,signal})
+      window.addEventListener('resize',placeMenu,{signal})
+      window.addEventListener('scroll',onScroll,{capture:true,passive:true,signal})
+    }
+    trigger.addEventListener('click',ev=>{
+      ev.preventDefault()
+      ev.stopPropagation()
+      if(open)closeMenu(true)
+      else openMenu()
+    })
+    trigger.addEventListener('keydown',ev=>{
+      if(open||disabled)return
+      if(ev.key==='ArrowDown'||ev.key==='ArrowUp'||ev.key===' '||ev.key==='Enter'){
+        ev.preventDefault()
+        ev.stopPropagation()
+        const start=ev.key==='ArrowDown'?Math.min(items.length-1,Math.max(0,selectedIndex))
+          :ev.key==='ArrowUp'?Math.max(0,selectedIndex)
+          :selectedIndex
+        openMenu(start)
+      }
+    })
+    const makeOptionObj=item=>({value:item.value,textContent:item.label,label:item.label,text:item.label})
+    Object.defineProperties(node,{
+      value:{
+        configurable:true,
+        get:()=>items[selectedIndex]?.value??'',
+        set:next=>{
+          const target=next==null?'':String(next)
+          const idx=items.findIndex(it=>it.value===target)
+          if(idx>=0){selectedIndex=idx;activeIndex=idx;syncLabel();if(open)renderOptions()}
+        },
+      },
+      disabled:{
+        configurable:true,
+        get:()=>disabled,
+        set:next=>{
+          disabled=Boolean(next)
+          trigger.disabled=disabled
+          if(disabled){node.dataset.disabled='true';closeMenu(false)}
+          else delete node.dataset.disabled
+        },
+      },
+      selectedIndex:{
+        configurable:true,
+        get:()=>selectedIndex,
+        set:idx=>{
+          const n=Number(idx)
+          if(Number.isInteger(n)&&n>=0&&n<items.length){selectedIndex=n;activeIndex=n;syncLabel();if(open)renderOptions()}
+        },
+      },
+      selectedOptions:{
+        configurable:true,
+        get:()=>selectedIndex>=0&&items[selectedIndex]?[makeOptionObj(items[selectedIndex])]:[],
+      },
+      options:{
+        configurable:true,
+        get:()=>items.map(makeOptionObj),
+      },
+      onchange:{
+        configurable:true,
+        get:()=>onchangeHandler,
+        set:fn=>{onchangeHandler=typeof fn==='function'?fn:null},
+      },
+    })
+    const nativeAppend=node.append.bind(node)
+    node.append=(...children)=>{
+      for(const child of children){
+        if(child&&typeof child==='object'&&String(child.tagName||'').toUpperCase()==='OPTION'){
+          const optVal=String(child.value??child.getAttribute?.('value')??child.textContent??'')
+          const optLabel=String(child.textContent??optVal)
+          items.push({value:optVal,label:optLabel})
+          if(selectedIndex<0){selectedIndex=0;syncLabel()}
+          if(open)renderOptions()
+        }else{
+          nativeAppend(child)
+        }
+      }
+    }
+    const nativeSetAttr=node.setAttribute.bind(node)
+    node.setAttribute=(name,val)=>{
+      nativeSetAttr(name,val)
+      if(name==='aria-label'||name==='aria-labelledby'||name==='title')trigger.setAttribute(name,val)
+    }
+    node.focus=opts=>trigger.focus(opts)
+    if(typeof onchange==='function')node.addEventListener('change',onchange)
+    node.addEventListener('change',ev=>{if(ev.target===node&&onchangeHandler)onchangeHandler.call(node,ev)})
     return node
   }
   // The profile key selects an iCode configuration. Its display name and
@@ -159,7 +526,7 @@
     return {box,node:e('label',{class:'di-check'},box,e('span',{},label))}
   }
   const request=api.request
-  const jump=(id,label=titles[id],opts={})=>button(label,()=>open(id,{sessionId:topView()?.sessionId,...opts}))
+  const jump=(id,label=titleOf(id),opts={})=>button(label,()=>open(id,{sessionId:topView()?.sessionId,...opts}))
   function attach(node){
     host=node
     if(activeView?.main&&activeView.frame)host.append(activeView.frame)
@@ -175,7 +542,7 @@
   function mount(view){
     const {name,main,slot,tab,dismiss=close}=view
     const side=sidePages.has(name)
-    const title=(tab&&sessionViews[name])||titles[name]||name
+    const title=(tab&&Object.hasOwn(sessionViews,name)&&sessionViews[name])||titleOf(name)||name
     const contents=view.contents=e('div',{class:'di-body','data-view':name},p(tr('k0265')))
     const errorBar=view.errorBar=e('div',{class:'di-error',role:'alert',hidden:true})
     const closeButton=action('close',tr('k0658'),dismiss,{cls:'di-close',help:tr('k0659')})
@@ -184,7 +551,7 @@
     toggle.setAttribute('data-sidebar-opener','')
     const root=view.frame=e(main||slot?'section':side?'aside':'dialog',{
       class:'di-panel '+(tab?'di-conversation':side?slot?'di-dock':'di-drawer':main?'di-page':'di-action'),
-      'aria-label':title,'data-icode-view':name,
+      'aria-label':title,'data-icode-view':name,'data-dsh-plugin':'dsh-icode','data-dsh-part':'panel',
       onkeydown:ev=>{
         ev.stopPropagation()
         if((side||tab)&&ev.key==='Escape'&&!ev.isComposing){ev.preventDefault();dismiss()}
@@ -257,7 +624,7 @@
     if(activePanelId===key&&typeof layout?.selectPanel==='function'&&nativeMainViewReady()){
       try{layout.selectPanel(null)}catch(error){api.panel?.error?.(tr('k0667')+(error?.message||error))}
       requestAnimationFrame(()=>{
-        if(api.selected()&&!activeView)document.querySelector('[data-composer-input]')?.focus({preventScroll:true})
+        if(!activeView)document.querySelector('[data-composer-input]')?.focus({preventScroll:true})
       })
     }
   }
@@ -289,13 +656,7 @@
   // The native session header disappears on the empty welcome screen.
   function connectSession(sessionId,navigation){
     if(!navigation?.selectView)return
-    const {selectView,setPinned,hooks}=navigation
-    // DSH exposes its own per-window pin store. Start the developer request
-    // table in More once, then respect any explicit re-pin across sessions.
-    if(setPinned&&hooks?.entryActions?.getSnapshot()&&!initializedPins.has(setPinned)){
-      initializedPins.add(setPinned)
-      setPinned('trajectory',false)
-    }
+    const {selectView,hooks}=navigation
     const connection={sessionId,selectView,hooks}
     header=connection
     return ()=>{if(header===connection)header=undefined}
@@ -337,12 +698,13 @@
     let frame,link
     const clicked=ev=>{
       const trigger=ev.target.closest?.(statButtons)
-      if(!trigger||!api.selected())return
+      if(!trigger)return
       const id=statReport(trigger)
       if(!id)return
       const sessionId=current()
+      if(!sessionId||!(api.isIcodeSession?.(sessionId)??api.selected?.()))return
       const anchor=trigger.parentElement.style.anchorName
-      if(!sessionId||!anchor)return
+      if(!anchor)return
       cancelAnimationFrame(frame)
       frame=requestAnimationFrame(()=>{
         if(!trigger.isConnected||trigger.ariaExpanded!=='true'||current()!==sessionId)return
@@ -375,9 +737,9 @@
     const {signal}=view.abort
     let dirty=false,timer
     const refresh=()=>{
-      if(!dirty||!api.selected()||document.hidden)return
+      if(!dirty||document.hidden||!(api.isIcodeSession?.(view.sessionId)??api.selected?.()))return
       // Leave selection, export format and expanded records intact while reading.
-      if(view.contents.querySelector('details[open],.di-session-data,[aria-expanded=true],input:focus,select:focus')||view.edited){
+      if(view.contents.querySelector('details[open],.di-session-data,[aria-expanded=true],input:focus,select:focus,.di-select-trigger:focus')||view.edited){
         const button=view.frame.querySelector('.di-refresh')
         button.dataset.stale=''
         button.title=tr('k0672')
@@ -415,9 +777,9 @@
     return ()=>dispose(view)
   }
   async function open(name,options={}){
-    if(!api.selected())return
     if(!Object.hasOwn(pages,name))return error(tr('k0673'))
-    let sessionId=options.sessionId||current()
+    let sessionId=options.sessionId||current()||''
+    const isGlobal=globalPages.has(name)||!!options.flow
     const side=sidePages.has(name)
     const overlay=dialogPages.has(name)||side
     if(overlayView&&close()===false)return
@@ -433,6 +795,7 @@
     if(side&&sessionId&&sessionId===current()&&!options.flow&&!activeView&&innerWidth>=768){
       const right=services.service?.('sidebarRight')
       if(right){
+        await ensureBound(sessionId)
         right.openTab('icode-'+name)
         if(name==='btw'&&options.args?.trim()){
           await request('session/side',{sessionId,question:options.args})
@@ -450,19 +813,15 @@
       activeView=view
     }
     const live=()=>!abort.signal.aborted
-    // Keep the initial DSH navigation alive until it has restored the native
-    // main session. A persisted selection can make sessionId truthy while
-    // uiWorkspace.mainReference is still unset during that async restoration;
-    // calling selectPanel earlier would abort it and leave the composer inert.
     const nativeMain=main&&typeof services.layout?.selectPanel==='function'
-    for(let wait=0;(!sessionId||!services.layout||(nativeMain&&!nativeMainViewReady()))&&live()&&wait<200;wait++){
+    for(let wait=0;((!isGlobal&&!sessionId)||!services.layout||(nativeMain&&!nativeMainViewReady()))&&live()&&wait<40;wait++){
       await new Promise(resolve=>setTimeout(resolve,50))
-      sessionId=options.sessionId||current()
+      sessionId=options.sessionId||current()||''
     }
     if(!live())return
-    if(!api.selected()||!sessionId||!services.layout){
+    if((!isGlobal&&!sessionId)||!services.layout){
       dispose(view)
-      if(api.selected())error(tr('k0674'))
+      error(tr('k0674'))
       return
     }
     view.sessionId=sessionId
@@ -480,13 +839,15 @@
       if(!live())return
       let pending=false
       const timer=setInterval(async()=>{
-        if(!live()||pending||document.hidden||window.frameElement?.hidden||view.slot&&!view.slot.getClientRects().length)return
+        if(!live()||pending||document.hidden||(view.slot&&!view.slot.getClientRects().length))return
         pending=true
         try{await fn()}catch(err){if(live())error(err,view);clearInterval(timer)}finally{pending=false}
       },interval)
       abort.signal.addEventListener('abort',()=>clearInterval(timer),{once:true})
     }
     try{
+      if(sessionId)await ensureBound(sessionId)
+      if(!live())return
       await pages[name]({...view,args:view.args||'',call,session,go,show,live,tick,signal:abort.signal,
         onDirty:check=>{view.isDirty=check},
         onActivity:fn=>{view.onActivity=fn},
@@ -502,7 +863,8 @@
   async function copy(text,quiet=false){
     if(!text)throw new Error(tr('k0675'))
     try{
-      if(await api.panel.writeClipboard(text)){
+      const writer=api.panel.writeClipboard||(v=>navigator.clipboard?.writeText?.(v).then(()=>true,()=>false))
+      if(await writer(text)){
         if(!quiet)notify(tr('k0005'))
         return true
       }
@@ -511,7 +873,6 @@
     return false
   }
   async function handle(result){
-    if(!api.selected())return
     try{
       if(result?.kind==='error')throw new Error(result.text)
       const ui=result?.ui
@@ -524,7 +885,7 @@
       if(ui.open) await choose(ui.open)
       if('copy' in ui)await copy(ui.copy)
       if(ui.notice)notify(ui.notice)
-      if(ui.panel==='exit'){close();return api.activate('dsh')}
+      if(ui.panel==='exit'){close();return}
       if(ui.panel==='buddy'&&/^pet(?:\s|$)/i.test(ui.args?.trim())){
         void api.buddyFloat.pet(ui.sessionId||current()).catch(err=>error(err))
         return
@@ -555,7 +916,6 @@
     }catch(err){error(err)}
   }
   async function run(line,sessionId=current(),extra={}){
-    if(!api.selected())return
     const execution=await request('commands/execute',{line,sessionId,...extra})
     return handle(execution.result)
   }
@@ -572,18 +932,19 @@
     if(labels[event.kind])status(id,labels[event.kind])
   }
   window.addEventListener('keydown',ev=>{
-    if(!api.selected()||ev.isComposing)return
+    if(ev.isComposing)return
+    if((activeView?.main||overlayView?.frame?.matches('.di-drawer'))&&ev.key==='Escape'&&!document.querySelector('dialog[open],[role="menu"]')){
+      ev.preventDefault()
+      ev.stopImmediatePropagation()
+      close()
+      return
+    }
+    if(!(api.isIcodeSession?.()??api.selected?.()))return
     if(ev.ctrlKey&&!ev.altKey&&!ev.shiftKey&&!ev.metaKey&&ev.code==='KeyG'&&
        !ev.target?.closest('.xterm')&&!document.querySelector('dialog[open],[role="dialog"][aria-modal="true"]')){
       ev.preventDefault()
       ev.stopImmediatePropagation()
       services.layout?.toggleSidebar?.()
-      return
-    }
-    if((activeView?.main||overlayView?.frame?.matches('.di-drawer'))&&ev.key==='Escape'&&!document.querySelector('dialog[open],[role="menu"]')){
-      ev.preventDefault()
-      ev.stopImmediatePropagation()
-      close()
       return
     }
     const pages={F1:'sessions',F2:'agents',F4:'models',F6:'diagnostics',F8:'guide',F9:'palette',F10:'settings',F12:'trajectory'}
@@ -599,7 +960,7 @@
       ev.stopImmediatePropagation()
       void open('history')
     }
-    if(!ev.shiftKey&&(((ev.ctrlKey||ev.metaKey)&&ev.code==='Comma')||(ev.ctrlKey&&ev.altKey&&ev.code==='KeyI'))){
+    if(!ev.shiftKey&&ev.ctrlKey&&ev.altKey&&(ev.code==='Comma'||ev.code==='KeyI')){
       if(overlayView?.name!=='settings'&&document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]'))return
       ev.preventDefault()
       ev.stopImmediatePropagation()
@@ -623,7 +984,29 @@
     locale.setLocale(id)
     return {id,native}
   }
-  api.panel={pages,titles,key,attach,dock,sessionViews,connectSession,observeDetails,linkStats,missingReports,conversation,leftMain,selectionChanged,active:()=>topView()?.name,
+  function refresh(){
+    const reloadView=view=>{
+      if(!view||view.isDirty?.())return
+      if(view.slot){void view.remount(view.options);return}
+      const scrollTop=view.contents?.querySelector('.di-pref-scroll')?.scrollTop
+      void open(view.name,scrollTop!=null?{...view.options,scrollTop}:view.options)
+    }
+    if(overlayView){
+      if(activeView?.frame){
+        const heading=activeView.frame.querySelector('header h2')
+        const nextTitle=titleOf(activeView.name)
+        if(heading&&nextTitle){
+          activeView.frame.setAttribute('aria-label',nextTitle)
+          heading.textContent=nextTitle
+        }
+      }
+      reloadView(overlayView)
+    }else if(activeView){
+      reloadView(activeView)
+    }
+    if(sessionView)reloadView(sessionView)
+  }
+  api.panel={pages,titles,key,attach,dock,sessionViews,connectSession,observeDetails,linkStats,missingReports,conversation,leftMain,selectionChanged,clearBound,ensureBound,refresh,active:()=>topView()?.name,
     bind:value=>{services=value},service:key=>services.service?.(key),
     current,open,close,choose,chooseFork,handle,run,request,copy,draft,download,notify,error,status,activity,applyLanguage,
     e,p,small,row,stack,card,title,pre,more,field,input,area,select,modelOptions,button,primary,danger,check,jump,

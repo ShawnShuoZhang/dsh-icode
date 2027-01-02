@@ -60,6 +60,13 @@ def public_name(name):
     return key
 
 
+def native_name(name, occupied=()):
+    """Preserve original DSH tool names unless invalid or colliding with occupied names."""
+    if isinstance(name, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name) and name not in occupied:
+        return name
+    return public_name(str(name))
+
+
 def _model_visible_error(message):
     """Wrap post-policy DSH tool failures in chrys ModelVisibleToolError.
 
@@ -80,22 +87,40 @@ class ToolBridge:
         self.send = send
         self.pending = {}
 
-    async def call(self, name, args, session_id=None, cwd=None):
+    async def call(self, name, args, session_id=None, cwd=None, *, native_emit=None, call_id=None):
         uid = str(uuid4())
         future = self.pending[uid] = asyncio.get_running_loop().create_future()
+        effective_call_id = call_id or uid
         try:
-            self.send(kind="tool", id=uid, name=name, args=args,
-                      **({"sessionId": session_id} if session_id else {}),
-                      **({"cwd": cwd} if cwd else {}))
+            if native_emit is not None:
+                native_emit({
+                    "type": "dsh-tool-call",
+                    "bridgeId": uid,
+                    "callId": effective_call_id,
+                    "name": name,
+                    "args": args,
+                })
+            else:
+                self.send(kind="tool", id=uid, name=name, args=args,
+                          **({"sessionId": session_id} if session_id else {}),
+                          **({"cwd": cwd} if cwd else {}))
             async with asyncio.timeout(300):
                 return await future
         finally:
             self.pending.pop(uid, None)
             if future.cancelled():
-                self.send(kind="cancel-tool", id=uid)
+                if native_emit is not None:
+                    native_emit({
+                        "type": "dsh-tool-cancel",
+                        "bridgeId": uid,
+                        "callId": effective_call_id,
+                    })
+                else:
+                    self.send(kind="cancel-tool", id=uid)
 
     def receive(self, message):
-        fut = self.pending.get(message.get("id"))
+        uid = message.get("id") or message.get("bridgeId")
+        fut = self.pending.get(uid)
         if fut and not fut.done():
             if message.get("error"):
                 exc = (_model_visible_error(message["error"]) if message.get("modelVisible")
@@ -106,14 +131,19 @@ class ToolBridge:
 
 
 class DshProvider(ContextProvider):
-    def __init__(self, bridge, tools, media=None, references="", cwd=None, session_id=None):
+    def __init__(self, bridge, tools, media=None, references="", cwd=None, session_id=None,
+                 *, native_mode=False, native_emit=None):
         super().__init__("dsh-icode")
         self.bridge = bridge
         self.media = media
         self.references = references
         self.cwd = cwd
         self.session_id = session_id
-        self.tools = [self.wrap(t) for t in tools]
+        self.native_mode = bool(native_mode)
+        self.native_emit = native_emit
+        self.raw_schemas = list(tools)
+        self.exposed_names = set()
+        self.tools = [] if self.native_mode else [self.wrap(t) for t in self.raw_schemas]
 
     @staticmethod
     def attach_meta(meta):
@@ -161,15 +191,31 @@ class DshProvider(ContextProvider):
                 f'({target}). Tab visibility is unconfirmed.')
         return {"content": [{"type": "text", "text": text}], "meta": meta}
 
-    def wrap(self, schema):
+    def wrap(self, schema, exposed_name=None):
         name = schema["name"]
+        tool_name = exposed_name or public_name(name)
 
         async def invoke(context: FunctionInvocationContext, **kwargs):
-            # sidebar_open is in better-sidebar, whose native execution needs
-            # a DSH Agent/session. Its wire request is already a pure data
-            # record, so resolve and emit it here for the active iCode cwd and
-            # let the iCode client toolview open the real better-sidebar tab.
-            if name == "sidebar_open":
+            if self.native_mode:
+                meta = getattr(context, "metadata", None)
+                call_id = (
+                    (meta.get("call_id") if isinstance(meta, dict) else None)
+                    or getattr(context, "call_id", None)
+                    or getattr(context, "invocation_id", None)
+                )
+                result = await self.bridge.call(
+                    name,
+                    kwargs,
+                    session_id=self.session_id,
+                    cwd=self.cwd,
+                    native_emit=self.native_emit,
+                    call_id=call_id,
+                )
+            elif name == "sidebar_open":
+                # sidebar_open is in better-sidebar, whose native execution needs
+                # a DSH Agent/session. Its wire request is already a pure data
+                # record, so resolve and emit it here for the active iCode cwd and
+                # let the iCode client toolview open the real better-sidebar tab.
                 try:
                     result = self.sidebar_open(kwargs)
                 except ValueError as exc:
@@ -178,6 +224,10 @@ class DshProvider(ContextProvider):
                 result = await self.bridge.call(name, kwargs, session_id=self.session_id, cwd=self.cwd)
             if not isinstance(result, dict):
                 return result
+            if result.get("isError"):
+                metadata = tool_result_metadata.get(None)
+                if isinstance(metadata, dict):
+                    metadata["failed"] = True
             if "meta" in result and result["meta"] is not None:
                 self.attach_meta(result["meta"])
             items = []
@@ -193,13 +243,18 @@ class DshProvider(ContextProvider):
                                  media_type=part.get("mediaType", "application/octet-stream")))
             return items
 
+        description = schema.get("description", name)
+        if not self.native_mode:
+            description = "[DSH plugin] " + description
+        parameters = schema.get("parameters") or schema.get("inputSchema") or {"type": "object", "properties": {}}
         tool = FunctionTool(
-            name=public_name(name),
-            description="[DSH plugin] " + schema.get("description", name),
-            input_model=schema["parameters"],
+            name=tool_name,
+            description=description,
+            input_model=parameters,
             func=invoke,
         )
-        declare_requires_approval(tool)
+        if not self.native_mode:
+            declare_requires_approval(tool)
         return tool
 
     async def before_run(self, *, agent, session, context, state):
@@ -212,7 +267,23 @@ class DshProvider(ContextProvider):
         # boundaries without accumulating definitions on a long-lived agent.
         agent = host.engine.current.require_loaded().agent
         occupied = {getattr(tool, "name", None) for tool in agent.default_options.get("tools", ())}
-        self.tools = [tool for tool in self.tools if tool.name not in occupied]
+        details = getattr(host.engine, "runtime_details", None)
+        if details is not None:
+            occupied.update(getattr(details, "context_tools", ()) or ())
+        if self.native_mode:
+            taken = set(occupied)
+            built = []
+            for schema in self.raw_schemas:
+                exposed = native_name(schema["name"], taken)
+                if exposed in taken:
+                    continue
+                taken.add(exposed)
+                built.append(self.wrap(schema, exposed_name=exposed))
+            self.tools = built
+            self.exposed_names = {tool.name for tool in self.tools}
+        else:
+            self.tools = [tool for tool in self.tools if tool.name not in occupied]
+            self.exposed_names = {tool.name for tool in self.tools}
         providers = agent.context_providers
         providers[:] = [p for p in providers if not isinstance(p, DshProvider)]
         if self.tools or self.references:

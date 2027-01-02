@@ -6,7 +6,7 @@
     jump,notify,code,name,filler,choice,empty,warn,download,pick,check,control,columns,jsonValue}=api.panel
   const print=value=>JSON.stringify(value,null,2)
   const resultBox=(label,value)=>card(row(name(label),filler(),action('download',tr('k0497'),()=>download('icode.json',print(value)))),pre(value))
-  const scopes=[['workdir',tr('k0498')],['user',tr('k0499')]]
+  const getScopes=()=>[['workdir',tr('k0498')],['user',tr('k0499')]]
   const list=v=>v.split(/[\r\n,]+/).map(s=>s.trim()).filter(Boolean)
 
   pages.plugins=async ctx=>{
@@ -46,7 +46,7 @@
       return
     }
     const {result:data}=await request({argv:['list','--scope',scope]})
-    const chooser=select(scopes,scope,()=>go('plugins',{scope:chooser.value}))
+    const chooser=select(getScopes(),scope,()=>go('plugins',{scope:chooser.value}))
     const path=input(tr('k0516'))
     const ref=input(tr('k0517')),subdir=input(tr('k0518')),roots=input(tr('k0519'))
     const inactive=check(tr('k0520'))
@@ -111,7 +111,38 @@
     if(ctx.job)return watch(ctx,ctx.job)
     const {call,show,go}=ctx
     const run=(op,extra)=>call('manage/run',{area:'sandbox',op,...extra})
-    const [data,grants,{sandbox}]=await Promise.all([run('status'),run('grants'),call('backend/info')])
+    const [data,grants,info]=await Promise.all([
+      run('status').catch(err=>({supported:false,error:err?.message||String(err)})),
+      run('grants').catch(()=>[]),
+      call('backend/info'),
+    ])
+    const sandbox=info?.sandbox||{state:'inactive',requested:false,mechanism:'',reasons:[]}
+    const grantList=Array.isArray(grants)?grants:[]
+    const eventList=Array.isArray(data?.events)?data.events:[]
+    const backends=data?.backends&&typeof data.backends==='object'?data.backends:{}
+    const backendChoices=[['process',tr('k1778')],['jiuwenbox',tr('k1779')]]
+    const currentBackend=data?.selected_backend&&['process','jiuwenbox'].includes(data.selected_backend)
+      ?data.selected_backend:'process'
+    const backendPicker=select(backendChoices,currentBackend)
+    const enabledNext=Boolean(data?.enabled_at_next_start||data?.selected_enabled)
+    const activeNow=sandbox.state==='active'||Boolean(data?.active_in_this_process)
+    const needsRestart=enabledNext!==activeNow
+    const applyToggle=async enable=>{
+      const chosen=backendPicker.value||'process'
+      const values=enable
+        ?{'sandbox.backend':chosen,'sandbox.enabled':true,'sandbox.files.enabled':chosen==='process'}
+        :{'sandbox.enabled':false,'sandbox.files.enabled':false}
+      await call('config/saveSettings',{scope:'user',values})
+      notify(enable?tr('k1780')+chosen+tr('k1781'):tr('k1782'))
+      await go('sandbox')
+    }
+    const restartBackend=async()=>{
+      if(!confirm(tr('k1783')))return
+      const res=await call('bridge/restartWorker',{})
+      const st=res?.sandbox?.state||'inactive'
+      notify(tr('k1784')+st)
+      await go('sandbox')
+    }
     const probe=async()=>{
       if(!confirm(tr('k0556')))return
       const r=await run('probe',{confirm:true,background:true})
@@ -119,12 +150,24 @@
     }
     show(row(name(tr('k0557')),code(sandbox.state),small(sandbox.mechanism||''),filler(),jump('settings',tr('k0558'),{filter:'sandbox.'})),
       sandbox.requested&&sandbox.state!=='active'?warn(tr('k0559')):null,
-      sandbox.reasons.map(reason=>small(reason)),small(tr('k0560')),
-      row(name(tr('k0561')),code(data.selected_backend||tr('k0562'))),
-      Object.entries(data.backends||{}).map(([key,r])=>card(row(name(key),code(r.supported?tr('k0563'):tr('k0564'))),
+      needsRestart?warn(tr('k1785')):null,
+      (sandbox.reasons||[]).map(reason=>small(reason)),small(tr('k0560')),
+      card(
+        row(name(tr('k1786')),filler(),
+          code(activeNow?tr('k1787'):tr('k1788'))),
+        row(backendPicker,
+          enabledNext
+            ?danger(tr('k1789'),()=>applyToggle(false))
+            :primary(tr('k1790'),()=>applyToggle(true)),
+          needsRestart
+            ?primary(tr('k1791'),restartBackend)
+            :button(tr('k1792'),restartBackend))),
+      row(name(tr('k0561')),code(data?.selected_backend||tr('k0562'))),
+      Object.entries(backends).map(([key,r])=>card(row(name(key),code(r.supported?tr('k0563'):tr('k0564'))),
         small(r.live_check||r.mechanism))),more(tr('k0565'),pre(data)),
       row(button(tr('k0566'),probe),jump('approval')),await jobs(ctx,'sandbox'),
-      title(tr('k0567')),grants.length?grants.map(g=>card(row(code(g.kind),name(g.path),filler(),
+      eventList.length?card(title(tr('k1793')),pre(eventList)):null,
+      title(tr('k0567')),grantList.length?grantList.map(g=>card(row(code(g.kind),name(g.path),filler(),
         danger(tr('k0568'),async()=>{
           if(!confirm(tr('k0569')+g.id+tr('k0432')))return
           const out=await run('grants',{revoke:g.id,confirm:true})

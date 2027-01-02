@@ -1,3 +1,63 @@
+# DeepSeek Harness composition patch for dsh-icode:
+# 1. Host plugin (iCode LLM adapter, turn bridge, native slash commands, RPC/SSE routes)
+# 2. First-class iCode Agent Preset (Mode 1: iCode native coding engine + DSH plugin ecosystem)
 - insert:
     - id: dsh-icode
       name: dsh-icode
+    - id: preset-icode
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: icode
+        name: iCode
+        description: 'iCode native coding engine with full DSH plugin ecosystem'
+        order: 2
+        plugins:
+          - id: icode-native-tools
+            name: dsh-icode/native-tools
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-jobs
+            name: '@deepseek-ai/dsh-tool-jobs'
+          - id: tool-schedule
+            name: '@deepseek-ai/dsh-tool-schedule'
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          - id: command-goal
+            name: '@deepseek-ai/dsh-command-goal'
+          - id: tool-goal
+            name: '@deepseek-ai/dsh-tool-goal'
+          - id: tool-subagent-control
+            name: '@deepseek-ai/dsh-tool-subagent-control'
+            config:
+              interrupt: false
+          - id: tool-subagent
+            name: '@deepseek-ai/dsh-tool-subagent'
+            config:
+              provider: spawn
+              toolName: subagent
+              modelSelection: true
+              modelDiscovery: true
+          - id: tool-subagent-fork
+            name: '@deepseek-ai/dsh-tool-subagent'
+            config:
+              provider: fork
+              toolName: subagent_fork
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+          - id: tool-cordis
+            name: '@deepseek-ai/dsh-tool-cordis'
+          - id: present
+            name: '@deepseek-ai/dsh-tool-present'
+          - id: tool-document
+            name: '@deepseek-ai/dsh-tool-document'
+          - id: tool-plugin-manager
+            name: '@deepseek-ai/dsh-plugin-manager/tools'
+            disabled: !!js "!ctx.get('profileContext')"
+          - id: tool-plugin-market
+            name: '@deepseek-ai/dsh-plugin-market/tools'
+            disabled: true
