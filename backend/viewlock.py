@@ -16,23 +16,48 @@ class ViewWriteLock:
         self.timeout = timeout
         self.stale = stale
         self.fd = None
+        self._identity = None
+
+    def _same_lock_file(self) -> bool:
+        if self._identity is None:
+            return False
+        try:
+            st = os.lstat(self.lock)
+        except OSError:
+            return False
+        return (st.st_dev, st.st_ino) == self._identity
 
     def __enter__(self):
         self.target.parent.mkdir(exist_ok=True, parents=True)
         deadline = time.monotonic() + self.timeout
         while True:
             try:
-                self.fd = os.open(self.lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-                os.write(self.fd, str(os.getpid()).encode("ascii"))
+                fd = os.open(self.lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                try:
+                    os.write(fd, str(os.getpid()).encode("ascii"))
+                    st = os.fstat(fd)
+                    self._identity = (st.st_dev, st.st_ino)
+                    self.fd = fd
+                except BaseException:
+                    try:
+                        os.close(fd)
+                    finally:
+                        try:
+                            self.lock.unlink()
+                        except OSError:
+                            pass
+                    raise
                 return self
             except FileExistsError:
+                reclaimed = False
                 try:
-                    age = time.time() - self.lock.stat().st_mtime
+                    st = os.lstat(self.lock)
+                    age = time.time() - st.st_mtime
                     if age > self.stale:
                         self.lock.unlink()
-                        continue
+                        reclaimed = True
                 except FileNotFoundError:
-                    continue
+                    reclaimed = True
                 except OSError:
                     pass
                 if time.monotonic() >= deadline:
@@ -40,7 +65,7 @@ class ViewWriteLock:
                         "另一个 iCode 窗口正在更新视图数据（view.json），请稍后重试；"
                         "本次未写入，iCode 原生会话历史、配置与当前视图文件未被改动。"
                     )
-                time.sleep(0.02)
+                time.sleep(0.005 if reclaimed else 0.02)
 
     def __exit__(self, exc_type, exc, tb):
         if self.fd is not None:
@@ -49,11 +74,16 @@ class ViewWriteLock:
             finally:
                 self.fd = None
         try:
-            self.lock.unlink()
+            # Verify inode ownership before unlinking so a slow holder whose
+            # stale lock was reclaimed cannot delete a newer holder's lock.
+            if self._same_lock_file():
+                self.lock.unlink()
         except FileNotFoundError:
             pass
         except OSError:
             # A stale-lock cleaner may already have removed it; never mask the
             # actual save error because lock cleanup failed.
             pass
+        finally:
+            self._identity = None
         return False

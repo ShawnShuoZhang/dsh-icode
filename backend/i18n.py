@@ -45,8 +45,10 @@ def normalize_locale(value):
 def explicit_locale(args=None, req=None, top=None):
     for source in (top, req, args, args.get("request") if isinstance(args, dict) else None,
                    args.get("payload") if isinstance(args, dict) else None):
-        if isinstance(source, dict) and source.get("locale") is not None:
-            return source.get("locale")
+        if isinstance(source, dict):
+            value = source.get("locale")
+            if isinstance(value, str) and value.strip():
+                return value
     return None
 
 
@@ -59,11 +61,11 @@ def resolve_locale(args=None, req=None, persisted=None, top=None):
             return normalized, "request.locale"
         return "en", "request.locale-fallback-en"
     if isinstance(persisted, str) and persisted.strip():
-        raw_lower = persisted.strip().lower()
-        if raw_lower in ("en", "zh-hans", "zh", "zh-cn"):
-            return normalize_locale(raw_lower), "ui.locale"
+        raw_lower = persisted.strip().lower().replace("_", "-")
         if raw_lower == "system":
             return normalize_locale("system"), "ui.locale:system"
+        if raw_lower in ("en", "zh-hans", "zh", "zh-cn", "zh-sg") or raw_lower.startswith(("en-", "zh-")):
+            return normalize_locale(raw_lower), "ui.locale"
         return "en", "ui.locale-fallback-en"
     return DEFAULT_BACKEND_LOCALE, "default"
 
@@ -156,16 +158,16 @@ def localized_report(report, locale=None):
     """Return a compat report with a message in the active/request locale."""
     if not isinstance(report, dict):
         return report
-    if _requested_locale(locale) != "en":
-        return report
-    if report.get("messageLocale") == "en":
+    wanted = target_locale(locale)
+    if report.get("messageLocale") == wanted:
         return report
     try:
         import compat
-        return compat.localized_report(report, "en")
+        return compat.localized_report(report, wanted)
     except Exception:
         copy = dict(report)
-        copy["message"] = translate(copy.get("message", ""), "en")
+        copy["message"] = translate(copy.get("message", ""), wanted)
+        copy["messageLocale"] = wanted
         return copy
 
 

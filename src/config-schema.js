@@ -1,8 +1,14 @@
 import './i18n.js'
+import Schema from './vendor/schemastery.js'
+
 const tr=globalThis.__DSH_ICODE_I18N__.t
 // Standard Schema for the Cordis/DSH plugin config. Kept dependency-free so
 // the shipped package only needs ws; Cordis consumes Config["~standard"].
-const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const isRecord = value => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
 const issue = (path, message) => ({message, path: path.map(key => ({key}))})
 const stringList = (path, value, label) => {
   if (!Array.isArray(value)) return {issue: issue(path, label + tr('k0272'))}
@@ -71,31 +77,31 @@ export function normalizedConfig(raw) {
 // native graph with the MIT-licensed Schemastery runtime (vendored so the
 // package still has no new runtime dependency), while keeping our stricter
 // Standard Schema validator for Cordis resolveConfig and public API parity.
-import Schema from './vendor/schemastery.js'
-
+// Clear Schemastery's implicit default:[] on allow/deny so saving the DSH
+// settings form without an explicit allowlist preserves default-open mode.
 const toolsSchema = Schema.object({
-  enabled: Schema.boolean().default(true).description(tr('k0284')),
-  allow: Schema.array(Schema.string()).description(tr('k0285')),
-  deny: Schema.array(Schema.string()).description(tr('k0286')),
-}).volatile().description(tr('k0287'))
+  enabled: Schema.boolean().default(true),
+  allow: Schema.array(Schema.string()).default(undefined),
+  deny: Schema.array(Schema.string()).default(undefined),
+}).volatile()
 
 const standard = Object.freeze({
-    version: 1,
-    vendor: 'dsh-icode',
-    validate: validateConfig,
+  version: 1,
+  vendor: 'dsh-icode',
+  validate: validateConfig,
 })
-const nativeConfig = Schema.object({tools: toolsSchema}).description(tr('k0288'))
+const nativeConfig = Schema.object({tools: toolsSchema})
 // Schemastery normally captures description strings at construction. Expose
 // them as getters so Cordis Config projection follows the request locale that
 // index.js applies before projecting the schema (English under DSH en, Chinese
 // under zh), without rebuilding or re-registering the Config object.
-const localizeDescription=(node,key)=>Object.defineProperty(node.meta,'description',{
-  enumerable:true,configurable:true,get:()=>tr(key),
+const localizeDescription = (node, key) => Object.defineProperty(node.meta, 'description', {
+  enumerable: true, configurable: true, get: () => tr(key),
 })
-localizeDescription(nativeConfig,'k0288')
-localizeDescription(toolsSchema,'k0287')
-localizeDescription(toolsSchema.dict.enabled,'k0284')
-localizeDescription(toolsSchema.dict.allow,'k0285')
-localizeDescription(toolsSchema.dict.deny,'k0286')
-Object.defineProperty(nativeConfig, '~standard', {value: standard, enumerable: true})
+localizeDescription(nativeConfig, 'k0288')
+localizeDescription(toolsSchema, 'k0287')
+localizeDescription(toolsSchema.dict.enabled, 'k0284')
+localizeDescription(toolsSchema.dict.allow, 'k0285')
+localizeDescription(toolsSchema.dict.deny, 'k0286')
+Object.defineProperty(nativeConfig, '~standard', {value: standard, enumerable: false})
 export const Config = Object.freeze(nativeConfig)

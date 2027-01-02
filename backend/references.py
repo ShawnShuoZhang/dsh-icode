@@ -65,6 +65,8 @@ async def bundles(app, chat):
 
 async def collect(chat, text):
     """Capture plain messages at turn admission, never tool output or hidden reasoning."""
+    if not isinstance(text, str) or not text:
+        return []
     ids = list(dict.fromkeys(URI.findall(text)))
     mentions = set(PLUGIN.findall(text))
     if not ids and not mentions:
@@ -84,6 +86,7 @@ async def collect(chat, text):
             raise ValueError("不能引用当前会话或空白会话")
         await other.history()
         remaining = MAX_BYTES // len(ids)
+        truncated = False
         messages = []
         for row in reversed(other.records):
             event = row["event"]
@@ -94,10 +97,13 @@ async def collect(chat, text):
             if not body:
                 continue
             if remaining <= 0:
+                truncated = True
                 break
+            if len(body) > remaining:
+                truncated = True
             messages.append({"role": message["role"], "text": utf8_tail(body, remaining)})
             remaining -= len(body)
-        refs.append({"sessionId": uid, "label": other.title, "truncated": remaining <= 0,
+        refs.append({"sessionId": uid, "label": other.title, "truncated": truncated,
                      "messages": list(reversed(messages))})
     if mentions:
         installed = await plugins(chat.app, chat)

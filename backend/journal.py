@@ -62,6 +62,8 @@ def replayed_presentation_meta(name, arguments, failed):
 
 def summary_text(text):
     """Show reference labels in plain-text titles, even for truncated native previews."""
+    if not isinstance(text, str) or not text:
+        return ""
     def label(match):
         return "@" + re.sub(r"\\([\\\]])", r"\1", match[1])
     return re.sub(r"@\[((?:\\.|[^\]\\])*)\]\(dsh-(?:session|plugin):[^\s)]*\)?", label, text)
@@ -113,13 +115,16 @@ class Journal:
         self.retryable = False
         self.has_folds = False
         self.turn = self.step = self.revision = 0
+        self.answer_number = 0
         self.active = None
+        self.blocks = []
         self.calls = {}
         self.outline = []
         self.step_open = False
         self.tokens = dict(uncachedInputTokens=0, outputTokens=0, cacheReadTokens=0, cacheWriteTokens=0)
         self.timings = dict(llmMs=0, toolMs=0, ttftMs=0, ttftSteps=0, decodeMs=0, decodeTokens=0)
-        self.started = self.first_token = 0
+        self.started = self.first_token = self.last_token = 0
+        self.before_tokens = 0
         self.pressure = {}
         self.steps = 0
         self.used = None
@@ -169,12 +174,18 @@ class Journal:
                 "projections": {"kind": "sequenced" if self.loaded else "cached", **self.projections()}}
 
     def page(self, request):
-        end = max(0, min(len(self.records), request.get("beforeSeq", len(self.records)),
-                         request.get("throughSeq", self.seq)+1))
-        maximum = max(1, min(500, request.get("maxMessages", 500)))
+        before = request.get("beforeSeq")
+        through = request.get("throughSeq")
+        max_messages = request.get("maxMessages")
+        end = max(0, min(len(self.records),
+                         len(self.records) if before is None else before,
+                         (self.seq if through is None else through) + 1))
+        maximum = max(1, min(500, 500 if max_messages is None else max_messages))
         start = end
         messages = turns = 0
         window = request.get("turnWindow")
+        min_turns = window.get("minTurns", 0) if isinstance(window, dict) else 0
+        min_messages = window.get("minMessages", 0) if isinstance(window, dict) else 0
         while start:
             start -= 1
             kind = self.records[start]["event"]["type"]
@@ -184,7 +195,7 @@ class Journal:
                     break
             if kind == "turn/start":
                 turns += 1
-                if window and turns >= window["minTurns"] and messages >= window["minMessages"]:
+                if isinstance(window, dict) and turns >= min_turns and messages >= min_messages:
                     break
         return {"records": self.records[start:end], "hasMore": start > 0}
 
@@ -253,8 +264,9 @@ class Journal:
         self.step += 1
         self.steps += 1
         self.step_open = True
-        self.started = now()
-        self.first_token = 0
+        self.started = time.monotonic()
+        self.first_token = 0.0
+        self.last_token = 0.0
         self.before_tokens = self.tokens["outputTokens"]
         self.used = self.selection
         self.event("step/start", {"turn": self.turn, "step": self.step})
@@ -262,10 +274,10 @@ class Journal:
     def end_step(self):
         if self.step_open:
             if not self.replaying and self.first_token:
-                self.timings["llmMs"] += self.last_token - self.started
-                self.timings["ttftMs"] += self.first_token - self.started
+                self.timings["llmMs"] += max(0, int((self.last_token - self.started) * 1000))
+                self.timings["ttftMs"] += max(0, int((self.first_token - self.started) * 1000))
                 self.timings["ttftSteps"] += 1
-                self.timings["decodeMs"] += self.last_token - self.first_token
+                self.timings["decodeMs"] += max(0, int((self.last_token - self.first_token) * 1000))
                 self.timings["decodeTokens"] += max(0, self.tokens["outputTokens"] - self.before_tokens)
             self.event("step/end", {"turn": self.turn, "step": self.step})
             self.step_open = False
@@ -286,7 +298,7 @@ class Journal:
         if not text:
             return
         self.start_step()
-        self.last_token = now()
+        self.last_token = time.monotonic()
         if not self.first_token:
             self.first_token = self.last_token
         if not self.active:
@@ -316,8 +328,8 @@ class Journal:
                    "source": {"kind": "model", **self.selection}}
         # The v4 client iterates stream even on tool-only or restored messages.
         data = {"turn": self.turn, "step": self.step, "message": message, "stream": stream or []}
-        if self.outline and text_of(content):
-            self.outline[-1]["response"] = text_of(content)[:180]
+        if self.outline and text:
+            self.outline[-1]["response"] = text[:180]
         return self.event("assistant/message", data, surfaceOp="append")
 
     def settle(self, discard=False):
@@ -329,6 +341,9 @@ class Journal:
             self.chunk({"type": "finish", "reason": {"kind": "stop"}})
             seq = self.assistant(self.blocks, self.active["stream"])
             outcome = {"kind": "committed", "eventType": "assistant/message", "seq": seq}
+        else:
+            self.first_token = 0.0
+            self.last_token = 0.0
         self.stream("end", index=self.active["nextIndex"], outcome=outcome)
         self.active = None
 
@@ -348,10 +363,11 @@ class Journal:
         if call_id not in self.calls:
             return
         seq, step = self.calls.pop(call_id)
+        safe_text = "" if text is None else (text if isinstance(text, str) else str(text))
         parts = [i if isinstance(i, dict) else {"uri": getattr(i, "uri", "")} for i in images]
         extra = self.media.replay(parts, "") if parts else []
         message = {"role": "tool", "source": {"kind": "tool", "callId": call_id}, "id": str(uuid4()),
-                   "toolCallId": call_id, "isError": failed, "content": [text_block(text[:65536]), *extra]}
+                   "toolCallId": call_id, "isError": failed, "content": [text_block(safe_text[:65536]), *extra]}
         data = {"turn": self.turn, "step": step, "message": message}
         if meta is not None and not failed:
             data["meta"] = meta
@@ -391,7 +407,8 @@ class Journal:
         self.reset_records()
         self.restore_usage(saved.state, self.app.models.get(self.model))
         self.has_folds = bool(saved.transcript.folds)
-        self.turn = max((f.block.turn_range[1] for f in saved.transcript.folds if f.block), default=0)
+        self.turn = max((f.block.turn_range[1] for f in saved.transcript.folds
+                         if f.block and len(getattr(f.block, "turn_range", ())) >= 2), default=0)
         self.replaying = True
         original = self.updated
         reason = {"kind": "completed"}

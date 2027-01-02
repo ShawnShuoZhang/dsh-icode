@@ -13,14 +13,20 @@ from chrys.foundation.models.workspace import WorkspaceConfirmation
 from chrys.foundation.models.workspace_operations import WorkspaceOperation
 from chrys.service.approval.policy import ApprovalMode
 
+from helpers import req_int
+from rpc import ActionRouter
 from journal import Journal, now, text_of, summary_text
 
 
 async def publish(host, event, *observed):
     """An operation-scoped listener; a refusal must not be confused with success."""
     seen = []
+    expected_sid = getattr(event, "session_id", None) or getattr(host, "session_id", None)
 
     async def capture(row):
+        row_sid = getattr(row, "session_id", None)
+        if expected_sid and row_sid and row_sid != expected_sid:
+            return
         seen.append(row)
 
     types = (*observed, ev.Error, ev.AgentLoadFailed)
@@ -31,7 +37,10 @@ async def publish(host, event, *observed):
         await bus.publish(event, raise_handler_errors=True)
     finally:
         for kind in types:
-            await bus.unsubscribe(kind, capture)
+            try:
+                await bus.unsubscribe(kind, capture)
+            except Exception:
+                pass
     result = getattr(event, "result", None)
     # Result dataclasses differ by event (e.g. ApprovalModeResult has no
     # ``error``/``rollback`` in 0.43); inspect the fields they actually expose.
@@ -122,7 +131,7 @@ def diff_quote(item, patch, requested, period):
     from chrys.app.tui.widgets.diff_view.rows import DiffRow, RowKind
     import re
 
-    index = int(requested["line"])
+    index = req_int(requested.get("line"), "请在文件变更中选择一行。")
     left = right = 0
     for i, raw in enumerate(patch.split("\n")):
         if match := re.match(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@", raw):
@@ -236,8 +245,14 @@ class SessionActions:
             require_confirm(req)
             require_idle(self)
             names = {t["name"] for t in tools}
-            allow = names if req.get("all") is True else set(req["main"])
-            child = set(req.get("children", []))
+            raw_main = req.get("main", [])
+            raw_children = req.get("children", [])
+            if req.get("all") is not True and (not isinstance(raw_main, list) or not all(isinstance(x, str) for x in raw_main)):
+                raise ValueError("工具列表参数无效。")
+            if not isinstance(raw_children, list) or not all(isinstance(x, str) for x in raw_children):
+                raise ValueError("工具列表参数无效。")
+            allow = names if req.get("all") is True else set(raw_main)
+            child = set(raw_children)
             if not child <= allow <= names:
                 raise ValueError("工具列表已变化，请刷新后再选择。")
             if req.get("all") is True:
@@ -254,6 +269,7 @@ class SessionActions:
     async def set_mode(self, mode):
         if mode not in {a.value for a in ApprovalMode}:
             raise ValueError("不支持的审批模式")
+        await self.history()
         if self.host:
             # 0.43 replaced the old ``persist`` keyword with ``reserve_write``.
             # Never pass ``persist``; omitting reserve_write keeps this change
@@ -305,6 +321,7 @@ class SessionActions:
         require_idle(self)
         if preset not in self.app.agents:
             raise ValueError("请选择可用的本地 iCode Agent")
+        await self.history()
         if self.host or self.native_id:
             await self.start()
             event = ev.SessionOnlySwitch(session_id=self.native_id, agent=preset)
@@ -318,6 +335,7 @@ class SessionActions:
 
     async def reload(self):
         require_idle(self)
+        await self.history()
         await self.app.reload_catalogs()
         if self.host:
             await publish(self.host, ev.SettingsReload(session_id=self.native_id, manual=True,
@@ -332,12 +350,13 @@ class SessionActions:
         from workspaces import record_directories
         require_idle(self)
         require_confirm(req)
+        await self.history()
         spaces = self.app.spaces
         key = req.get("workspaceId")
         target = spaces.native.get(key)
         if key and not target:
             raise ValueError("工作区已变更，请刷新列表。")
-        raw = target.primary_cwd if target else req.get("cwd", "").strip()
+        raw = target.primary_cwd if target else (req.get("cwd") or "").strip() if isinstance(req.get("cwd"), str) else ""
         if not raw:
             raise ValueError("请填写工作目录")
         folder = (Path(self.cwd) / Path(raw).expanduser()).resolve()
@@ -386,7 +405,7 @@ class SessionActions:
                         title=custom,
                         custom=bool(custom),
                         display_title=self.title or custom,
-                    )
+                    ),
                 )
             except Exception:
                 pass
@@ -410,13 +429,13 @@ class SessionActions:
             current_turn = engine.current_turn_number
             target = current_turn
             if req.get("atSeq") is not None:
-                cut = int(req["atSeq"])
+                cut = req_int(req["atSeq"], "分叉位置无效")
                 if not 0 <= cut <= self.seq:
                     raise ValueError("分叉位置无效")
                 completed = [r["event"]["data"]["turn"] for r in self.records[:cut+1]
                              if r["event"]["type"] == "turn/end"]
                 target = completed[-1] if completed else 0
-                if target < current_turn and target not in engine.available_rollback_turns():
+                if target < current_turn and target not in await asyncio.to_thread(engine.available_rollback_turns):
                     raise ValueError("iCode 没有保留这个位置的快照")
             workspace_id = self.app.spaces.mapping[self.id]
             preset = self.preset
@@ -439,7 +458,11 @@ class SessionActions:
                     plan = await child.rollback_plan({"target": target})
                     await child.rollback({"token": plan["token"], "confirm": True, "revert": False})
             except Exception:
-                await child.remove({"confirm": True})
+                try:
+                    async with child.lock:
+                        await child.remove({"confirm": True})
+                except Exception:
+                    pass
                 raise
         return {"sessionId": child.id}
 
@@ -462,8 +485,12 @@ class SessionActions:
                    "current": current}
             if not turns:
                 return out
-            target = int(req["target"]) if req.get("target") is not None else (
-                current - int(req["count"]) if req.get("count") is not None else turns[-1])
+            if req.get("target") is not None:
+                target = req_int(req["target"], "所选轮次没有可用的回滚快照")
+            elif req.get("count") is not None:
+                target = current - req_int(req["count"], "所选轮次没有可用的回滚快照")
+            else:
+                target = turns[-1]
             if "messageId" in req:
                 # DSH can page or virtualize messages. Resolve the actual
                 # durable user row in this projection, never a DOM index.
@@ -531,6 +558,9 @@ class SessionActions:
         saved = self.title
         Journal.__init__(self, self.id, self.cwd, self.model, self.preset, self.app.publish, self.created)
         self.title = saved if target else None
+        if not target:
+            self.custom_title = ""
+            self.todos = []
         self.updated = now()
         if target:
             self.loaded = False
@@ -556,9 +586,13 @@ class SessionActions:
                 await self.shutdown()
                 self.asides.clear()
                 self.injections.clear()
+                self.hooks.clear()
+                self.foreground_shells.clear()
+                self.sleeps.clear()
                 self.paused.clear()
                 self.pause_ids.clear()
                 self.wait_id = ""
+                self.rollback_ticket = None
                 meta = await self.app.store.load_session_meta(self.native_id)
                 if meta:
                     self.updated = int(meta.updated_at.timestamp()*1000)
@@ -595,69 +629,128 @@ class SessionActions:
         return {"removed": self.id, "workspaceId": wid}
 
     async def session_action(self, method, req, tools):
-        if method == "access":
-            from handoff import access
-            return await access(self)
-        if method == "requestRelease":
-            from handoff import request_release
-            self.require_releasable()
-            return await request_release(self, req)
-        if method == "connect":
-            require_confirm(req)
-            require_idle(self)
-            if not self.native_id or self.native_id != req.get("id"):
-                raise ValueError("请重新选择要继续的 iCode 会话。")
-            await self.history()
-            await self.start()
-            return {"connected": self.native_id}
-        if method == "tools":
-            return self.tool_policy(req, tools)
-        if method == "release":
-            return await self.release()
-        if method in ("identity", "openFolder", "openTerminal"):
-            from handoff import session_action
-            return await session_action(self, method, req)
-        if method == "fork":
-            return await self.fork(req)
-        if method == "diff":
-            if not self.native_id:
-                return {"files": [], "total": 0, "period": 0, "running": self.running}
-            tracker = self.host.engine.mutation_tracker if self.host else None
-            mutations = tracker.serialize() if tracker and self.running else None
-            result = await asyncio.to_thread(as_diff, self.app.store, self.native_id, self.cwd, req, mutations)
-            return {**result, "running": self.running}
-        if method == "rollbackPlan":
-            return await self.rollback_plan(req)
-        if method == "rollback":
-            return await self.rollback(req)
-        if method in ("delete", "clear"):
-            result = await self.remove(req)
-            if method == "clear":
-                return await self.app.create({"workspaceId": result["workspaceId"], "agentPreset": self.preset})
-            return result
-        if method == "copy":
-            await self.history()
-            return {"text": copy_text(self, req.get("args", ""))}
-        if method == "reload":
-            result = await self.reload()
-            self.app.profiles_changed()
-            return result
-        if method == "chdir":
-            return await self.move(req)
-        if method == "agent":
-            return await self.switch_agent(req["agent"])
-        if method == "approval":
-            return await self.set_mode(req["mode"])
-        if method == "retry":
-            # iCode marks the interrupted turn retryable before its stream
-            # closes. A fast /retry after Stop must observe the final turn.
-            if self.stopping and self.task:
-                await asyncio.wait({self.task}, timeout=5)
-            require_idle(self)
-            await self.history()
-            await self.start()
-            if not self.host.engine.can_retry:
-                raise ValueError("iCode 当前没有可重试的中断或失败任务")
-            return self.enqueue({"content": [{"type": "text", "text": req.get("text") or "重试"}],
-                                 "requestId": str(uuid4()), "retry": True, "guidance": req.get("text", "")}, tools)
-        raise ValueError("iCode 不支持此会话操作：" + method)
+        return await _SESSION_ACTIONS.dispatch(method, self, req, tools)
+
+
+_SESSION_ACTIONS = ActionRouter(unknown_error=lambda m: ValueError("iCode 不支持此会话操作：" + m))
+
+
+@_SESSION_ACTIONS.handle("access")
+async def _action_access(chat, _req, _tools):
+    from handoff import access
+    return await access(chat)
+
+
+@_SESSION_ACTIONS.handle("requestRelease")
+async def _action_request_release(chat, req, _tools):
+    from handoff import request_release
+    chat.require_releasable()
+    return await request_release(chat, req)
+
+
+@_SESSION_ACTIONS.handle("connect")
+async def _action_connect(chat, req, _tools):
+    require_confirm(req)
+    require_idle(chat)
+    if not chat.native_id or chat.native_id != req.get("id"):
+        raise ValueError("请重新选择要继续的 iCode 会话。")
+    await chat.history()
+    await chat.start()
+    return {"connected": chat.native_id}
+
+
+@_SESSION_ACTIONS.handle("tools")
+def _action_tools(chat, req, tools):
+    return chat.tool_policy(req, tools)
+
+
+@_SESSION_ACTIONS.handle("release")
+async def _action_release(chat, _req, _tools):
+    return await chat.release()
+
+
+@_SESSION_ACTIONS.handle("identity")
+async def _action_identity(chat, req, _tools):
+    from handoff import session_action
+    return await session_action(chat, "identity", req)
+
+
+@_SESSION_ACTIONS.handle("openFolder")
+async def _action_open_folder(chat, req, _tools):
+    from handoff import session_action
+    return await session_action(chat, "openFolder", req)
+
+
+@_SESSION_ACTIONS.handle("openTerminal")
+async def _action_open_terminal(chat, req, _tools):
+    from handoff import session_action
+    return await session_action(chat, "openTerminal", req)
+
+
+@_SESSION_ACTIONS.handle("diff")
+async def _action_diff(chat, req, _tools):
+    if not chat.native_id:
+        return {"files": [], "total": 0, "period": 0, "running": chat.running}
+    tracker = chat.host.engine.mutation_tracker if chat.host else None
+    mutations = tracker.serialize() if tracker and chat.running else None
+    result = await asyncio.to_thread(as_diff, chat.app.store, chat.native_id, chat.cwd, req, mutations)
+    return {**result, "running": chat.running}
+
+
+@_SESSION_ACTIONS.handle("rollbackPlan")
+async def _action_rollback_plan(chat, req, _tools):
+    return await chat.rollback_plan(req)
+
+
+@_SESSION_ACTIONS.handle("rollback")
+async def _action_rollback(chat, req, _tools):
+    return await chat.rollback(req)
+
+
+@_SESSION_ACTIONS.handle("delete")
+async def _action_delete(chat, req, _tools):
+    return await chat.remove(req)
+
+
+@_SESSION_ACTIONS.handle("copy")
+async def _action_copy(chat, req, _tools):
+    await chat.history()
+    return {"text": copy_text(chat, req.get("args", ""))}
+
+
+@_SESSION_ACTIONS.handle("reload")
+async def _action_reload(chat, _req, _tools):
+    result = await chat.reload()
+    chat.app.profiles_changed()
+    return result
+
+
+@_SESSION_ACTIONS.handle("chdir")
+async def _action_chdir(chat, req, _tools):
+    return await chat.move(req)
+
+
+@_SESSION_ACTIONS.handle("agent")
+async def _action_agent(chat, req, _tools):
+    return await chat.switch_agent(req["agent"])
+
+
+@_SESSION_ACTIONS.handle("approval")
+async def _action_approval(chat, req, _tools):
+    return await chat.set_mode(req["mode"])
+
+
+@_SESSION_ACTIONS.handle("retry")
+async def _action_retry(chat, req, tools):
+    # iCode marks the interrupted turn retryable before its stream
+    # closes. A fast /retry after Stop must observe the final turn.
+    if chat.stopping and chat.task:
+        await asyncio.wait({chat.task}, timeout=5)
+    require_idle(chat)
+    await chat.history()
+    await chat.start()
+    if not chat.host.engine.can_retry:
+        raise ValueError("iCode 当前没有可重试的中断或失败任务")
+    guidance = req.get("text") if isinstance(req.get("text"), str) else ""
+    return chat.enqueue({"content": [{"type": "text", "text": guidance or "重试"}],
+                         "requestId": str(uuid4()), "retry": True, "guidance": guidance}, tools)

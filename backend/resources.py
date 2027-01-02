@@ -1,9 +1,9 @@
 """Native files, runtime discovery and diagnostics for skills, shortcuts and hooks."""
 import asyncio
-from dataclasses import asdict
 import json
-from pathlib import Path
 import re
+from dataclasses import asdict
+from pathlib import Path
 from types import SimpleNamespace
 
 from chrys.foundation.config.settings_store import load_settings
@@ -11,15 +11,28 @@ from chrys.foundation.platform import get_platform
 from chrys.foundation.platform.files import atomic_write_owner_only_text
 from chrys.foundation.text.yaml_io import dump_yaml
 from chrys.service.hooks.events import HookEvent
-from chrys.service.hooks.loader import (hooks_file_candidates, parse_hooks_dict, parse_hooks_text,
-                                       read_hooks_text, workdir_hooks_dir)
+from chrys.service.hooks.loader import (
+    hooks_file_candidates,
+    parse_hooks_dict,
+    parse_hooks_text,
+    read_hooks_text,
+    workdir_hooks_dir,
+)
 from chrys.service.hooks.validation import check_default_sources
-from chrys.service.prompt_shortcuts.loader import (command_name_from_path, global_shortcuts_dir,
-    workdir_shortcuts_dir, MAX_COMMAND_FILE_BYTES)
+from chrys.service.prompt_shortcuts.loader import (
+    MAX_COMMAND_FILE_BYTES,
+    command_name_from_path,
+    global_shortcuts_dir,
+    workdir_shortcuts_dir,
+)
 from chrys.service.skills.adapter import _collect_skill_paths
-from chrys.service.skills.loader import discover_file_skills, parse_frontmatter, validate_skill_metadata
-
+from chrys.service.skills.loader import (
+    discover_file_skills,
+    parse_frontmatter,
+    validate_skill_metadata,
+)
 from configuration import KEEP, fresh, redact, restore, revision, sensitive
+from helpers import resolve_chat_or_fallback
 from sessions import require_confirm
 
 
@@ -161,7 +174,7 @@ def edit_document(chat, action, req):
             raise ValueError("Hooks 配置未通过 iCode 校验 · " + str(redact(str(exc)))[:400]) from None
         data = json.dumps(data, ensure_ascii=False, indent=2) if path.suffix == ".json" else dump_yaml(data)
     else:
-        if not data.strip():
+        if not isinstance(data, str) or not data.strip():
             raise ValueError("请输入有效内容。")
         if kind == "skills":
             meta, error = parse_frontmatter(data)
@@ -178,14 +191,14 @@ def edit_document(chat, action, req):
                 meta, error = parse_frontmatter(data)
                 if error or not data.split("---", 2)[-1].strip():
                     raise ValueError("请检查快捷提示的 YAML 头部和正文。")
-    path.parent.mkdir(parents=True, exist_ok=True)
     fresh(req, revision(path))
+    path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_owner_only_text(path, data)
     return {"path": str(path), "revision": revision(path)}
 
 
 async def listing(chat, kind):
-    from commands import shortcuts, RESERVED
+    from commands import RESERVED, shortcuts
     roots = resource_roots(chat, kind)
     result = {"roots": {k: str(p) for k,p in roots.items()}, "agent": chat.preset,
               "entries": [], "issues": []}
@@ -204,19 +217,16 @@ async def listing(chat, kind):
         for scope in roots:
             try:
                 expected = private_path(chat, kind, scope, item["name"])
+                if expected.resolve() == entry.resolve():
+                    item["scope"] = scope
             except (ValueError, OSError):
                 continue
-            if expected == entry:
-                item["scope"] = scope
         result["entries"].append(item)
     return result
 
 
 async def resource_rpc(app, action, req):
-    if callable(getattr(app, "resolve_chat_or_global", None)):
-        chat = await app.resolve_chat_or_global(req)
-    else:
-        chat = app.chat(req["sessionId"])
+    chat = await resolve_chat_or_fallback(app, req)
     if action == "list":
         return await listing(chat, req["kind"])
     async with app.config.lock:

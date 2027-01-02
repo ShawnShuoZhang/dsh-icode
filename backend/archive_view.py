@@ -2,6 +2,8 @@
 import os
 import stat
 
+from helpers import utf16_len
+
 PAGE = 65536
 
 
@@ -36,13 +38,16 @@ def read_archive(store, sid, req):
         raise ValueError("只支持读取当前会话的普通存档文件。")
     revision = _version(before)
     changed = "存档已经更新，请重新打开。"
-    if req.get("revision", revision) != revision:
+    expected_rev = req.get("revision")
+    if expected_rev is not None and expected_rev != revision:
         raise ValueError(changed)
-    page = int(req.get("page", 0))
+    raw_page = req.get("page")
+    page = int(0 if raw_page is None else raw_page)
     pages = max(1, (before.st_size + PAGE-1) // PAGE)
     if not 0 <= page < pages:
         raise ValueError("无效的存档页码。")
-    target = req.get("search", "").encode("utf-8")
+    raw_search = req.get("search")
+    target = (raw_search if isinstance(raw_search, str) else "").encode("utf-8")
     if len(target) > 4096:
         raise ValueError("搜索片段太长，请缩短后再查找。")
     with path.open("rb") as stream:
@@ -50,7 +55,8 @@ def read_archive(store, sid, req):
             raise ValueError(changed)
         found = -1
         if target:
-            start = max(0, min(before.st_size, int(req.get("after", 0))))
+            raw_after = req.get("after")
+            start = max(0, min(before.st_size, int(0 if raw_after is None else raw_after)))
             found = _find(stream, target, start)
             if start and found < 0:
                 found = _find(stream, target, 0)
@@ -68,6 +74,6 @@ def read_archive(store, sid, req):
             right += 1
         if _version(os.fstat(stream.fileno())) != revision or _version(path.lstat()) != revision:
             raise ValueError(changed)
-    mark = len(data[left:found-offset].decode().encode("utf-16-le"))//2 if found >= 0 else -1
+    mark = utf16_len(data[left:found-offset].decode()) if found >= 0 else -1
     return {"path": str(path), "content": data[left:right].decode(), "bytes": before.st_size,
             "page": page, "pages": pages, "mark": mark, "after": found+len(target), "revision": revision}

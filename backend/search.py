@@ -8,6 +8,7 @@ from chrys.foundation.models.history_markers import HistoryMarkerKind as Marker
 from chrys.service.session.message_metadata import is_compaction_tool_summary
 from chrys.service.state.store import normalize_transcript_message
 
+from helpers import utf16_len
 from journal import replay_result, text_of
 
 
@@ -65,7 +66,8 @@ def fold_page(folds, req):
                  "range": f.block.turn_range if f.block else [], "readable": f.raw_block is not None}
                 for index, f in enumerate(folds)]
     index = req["index"]
-    if not (isinstance(index, int) and 0 <= index < len(folds) and folds[index].context_id == req["id"]):
+    if (isinstance(index, bool) or not isinstance(index, int)
+            or not 0 <= index < len(folds) or folds[index].context_id != req.get("id")):
         raise ValueError("压缩历史已变化，请重新打开。")
     fold = folds[index]
     offset = max(0, int(req.get("offset", 0)))
@@ -87,8 +89,8 @@ def excerpt(pattern, fields):
             continue
         # DSH counts UTF-16 code units. Python counts Unicode code points.
         start = max(match.start() - 60, 0)
-        left = len(text[start:match.start()].encode("utf-16-le")) // 2
-        end = left + len(match[0].encode("utf-16-le")) // 2
+        left = utf16_len(text[start:match.start()])
+        end = left + utf16_len(match[0])
         return {"field": field, "snippet": text[start:max(start + 180, match.end())],
                 "highlights": [{"start": left, "end": end}]}
 
@@ -109,7 +111,8 @@ async def match_chat(chat, pattern):
 
 
 async def search_stream(app, stream_id, req):
-    query = req["query"].strip()
+    raw_query = req.get("query")
+    query = raw_query.strip() if isinstance(raw_query, str) else ""
     if not query or len(query) > 1024 or "\0" in query:
         raise ValueError("请输入 1 至 1024 个字符的搜索词。")
     pattern = re.compile(re.escape(query), re.IGNORECASE)

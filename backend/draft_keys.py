@@ -1,5 +1,4 @@
 """Use iCode's real keymaps in a headless editor. No provider or agent calls."""
-import asyncio
 import re
 from uuid import uuid4
 
@@ -25,7 +24,12 @@ class Draft(MessageEditor):
     def editor_unit_spans(self):
         if not self.markers:
             return []
-        return [m.span() for m in re.finditer(r"〔引用 \d+〕", self.text) if m[0] in self.markers]
+        tokens = [m for m in self.markers if isinstance(m, str) and m]
+        if not tokens:
+            return []
+        # Match the exact localized quote markers (e.g. "〔引用 1〕" or "[Quote 1]").
+        pattern = "|".join(re.escape(m) for m in sorted(tokens, key=len, reverse=True))
+        return [m.span() for m in re.finditer(pattern, self.text)]
 
     def execute_editor_command(self, command, *, select=False):
         if command in (EditorCommand.PAGE_UP, EditorCommand.PAGE_DOWN):
@@ -125,14 +129,11 @@ class DraftEditors:
         self.render = lambda status: i18n.native_render(status)
 
     def close(self, key):
-        item = self.buffers.pop(key, None)
-        if item:
-            editor = item[0]
-            if len(item) > 1 and item[1] is not None:
-                item[1].cancel()
+        editor = self.buffers.pop(key, None)
+        if editor is not None:
             editor.on_unmount()
         parked = self.parked.pop(key, None)
-        if parked:
+        if parked is not None:
             parked.on_unmount()
 
     def park(self, key, editor):
@@ -147,42 +148,42 @@ class DraftEditors:
 
     def handle(self, chat, req):
         token = req.get("token")
-        if not token:
+        creating = not token
+        if creating:
             mode = EditorMode.parse(req.get("mode", chat.app.settings.editor_keymap))
             if mode == EditorMode.STANDARD and not req.get("keys"):
                 return {"mode": mode, "acceptsText": True}
+            initial_text = req.get("text", "")
+            if not isinstance(initial_text, str) or len(initial_text) > MESSAGE_EDITOR_MAX_CHARACTERS:
+                raise ValueError("草稿超出了 iCode 键位编辑器的长度限制。")
             token = uuid4().hex
-            editor = Draft(text=req.get("text", ""), mode=mode)
-            editor.markers = frozenset(req.get("markers", []))
+            editor = Draft(text=initial_text, mode=mode)
+            editor.markers = frozenset(m for m in req.get("markers", []) if isinstance(m, str) and m)
             if len(self.buffers) >= 16:
                 old_key = next(iter(self.buffers))
-                old, timer = self.buffers.pop(old_key)
-                if timer is not None:
-                    timer.cancel()
+                old = self.buffers.pop(old_key)
                 self.park(old_key, old)
         else:
             key = (chat.id, token)
             if req.get("close"):
                 self.close(key)
                 return {}
-            if key in self.buffers:
-                editor, timer = self.buffers.pop(key)
-                if timer is not None:
-                    timer.cancel()
-            else:
+            editor = self.buffers.pop(key, None)
+            if editor is None:
                 editor = self.parked.pop(key, None)
             if editor is None:
                 raise ValueError("键位状态已过期。草稿仍在，请重新选择键位。")
         key = (chat.id, token)
         # No pure-idle expiry: active buffers (16) + parked (64) are bounded,
         # and the browser explicitly closes on abort/unmount.
-        self.buffers[key] = (editor, None)
+        self.buffers[key] = editor
         try:
-            if "token" not in req:
+            if creating:
                 editor.sync(req)
                 editor.active_keymap.normalize_cursor(editor)
                 req = {"keys": req.get("keys", []), "height": req.get("height", 12)}
             return {"token": token, **editor.dispatch(req, self.render)}
         except Exception:
-            self.close(key)
+            if creating:
+                self.close(key)
             raise

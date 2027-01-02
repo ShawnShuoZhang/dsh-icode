@@ -4,10 +4,9 @@
   const api=window.dshIcode
   if(!api?.isIcode)return
   const {pages,e,stack,row,card,button,action,primary,small,input,select,code,p,title,more,notify,
-    jump,pre,download,field,check,columns,danger,control,filler,warn}=api.panel
-  const colorKeys={primary:()=>tr('k1231'),secondary:()=>tr('k1232'),accent:()=>tr('k1233'),foreground:()=>tr('k1234'),
-    background:()=>tr('k1235'),surface:()=>tr('k1236'),panel:()=>tr('k1237'),boost:()=>tr('k1238'),success:()=>tr('k1010'),warning:()=>tr('k1085'),error:()=>tr('k0703')}
-  const colors=new Proxy(colorKeys,{get:(o,k)=>Object.hasOwn(o,k)?o[k]():undefined})
+    jump,pre,download,field,check,columns,danger,control,filler,warn,print,lazyMap}=api.panel
+  const colors=lazyMap({primary:()=>tr('k1231'),secondary:()=>tr('k1232'),accent:()=>tr('k1233'),foreground:()=>tr('k1234'),
+    background:()=>tr('k1235'),surface:()=>tr('k1236'),panel:()=>tr('k1237'),boost:()=>tr('k1238'),success:()=>tr('k1010'),warning:()=>tr('k1085'),error:()=>tr('k0703')})
   const color=(node,key,value)=>{
     if(value&&CSS.supports('color',value))node.style[key]=value
     return node
@@ -25,9 +24,8 @@
   }
   pages.palette=async({show,call,go,selected,edit,clone})=>{
     const rpc=(action,data={})=>call('config/themes',{action,...data})
-    const options=await rpc('list')
-    const settings=await call('config/settings')
-    const active=settings.fields.find(s=>s.key==='ui.theme').value
+    const [options,settings]=await Promise.all([rpc('list'),call('config/settings')])
+    const active=settings.fields.find(s=>s.key==='ui.theme')?.value
     const names=[...options.user,...options.builtin]
     const name=selected||active
     const current=names.includes(name)?name:options.builtin[0]
@@ -42,7 +40,13 @@
     }
     const apply=async()=>{
       if(!confirm(tr('k1245')+current+tr('k1246')))return
-      await call('config/saveSettings',{updates:{'ui.theme':current},revision:settings.revision,confirm:true})
+      const save=cleanup=>call('config/saveSettings',{updates:{'ui.theme':current},revision:settings.revision,confirm:true,cleanup})
+      const result=await save()
+      if(result.cleanup){
+        if(!confirm(tr('k1121')+print(result.cleanup)))return
+        const checked=await save(result.cleanup)
+        if(checked.cleanup)throw new Error(tr('k1122'))
+      }
       await back()
       notify(tr('k1247'))
     }
@@ -66,16 +70,20 @@
       const value=input(label,item.data[key]||'')
       return {key,value,node:field(label+' · '+key,value)}
     })
-    const spread=control(tr('k1264'),item.data.luminosity_spread,{number:true})
-    const alpha=control(tr('k1265'),item.data.text_alpha,{number:true})
-    const variables=control(tr('k1266'),item.data.variables,{multi:6,json:true})
+    const spread=control(tr('k1264'),item.data.luminosity_spread,{number:true,optional:true})
+    const alpha=control(tr('k1265'),item.data.text_alpha,{number:true,optional:true})
+    const variables=control(tr('k1266'),item.data.variables??{},{multi:6,json:true,empty:{}})
     const submit=async save=>{
-      const data={dark:dark.box.checked,ansi:ansi.box.checked,variables:variables.read(),
-        luminosity_spread:spread.read(),text_alpha:alpha.read()}
+      const vars=variables.read()
+      if(!vars||typeof vars!=='object'||Array.isArray(vars))throw new Error(tr('k1266')+tr('k0289'))
+      const data={dark:dark.box.checked,ansi:ansi.box.checked,variables:vars}
+      const spreadValue=spread.read(),alphaValue=alpha.read()
+      if(spreadValue!=null)data.luminosity_spread=spreadValue
+      if(alphaValue!=null)data.text_alpha=alphaValue
       for(const {key,value} of inputs)if(value.value.trim())data[key]=value.value.trim()
       const req={name:nameInput.value.trim(),revision:clone?null:item.revision,data}
       const result=await rpc('validate',req)
-      details.replaceChildren(preview(result.palette))
+      details.replaceChildren(...preview(result.palette).childNodes)
       details.scrollIntoView({block:'nearest'})
       if(!save||!confirm(tr('k1267')+req.name+tr('k1244')))return
       await rpc('save',{...req,confirm:true})

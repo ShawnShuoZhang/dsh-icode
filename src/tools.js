@@ -4,6 +4,7 @@ import {createHash, randomUUID} from 'node:crypto'
 import {appendFileSync, chmodSync, lstatSync, realpathSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {basename, dirname, join, resolve, sep} from 'node:path'
+import {formatToolError} from './bridge-utils.js'
 
 // DSH tools may only run outside a DSH Agent when their definition declares an
 // independent host. Names are never used to *grant* safety. Round-3 evidence
@@ -209,108 +210,120 @@ export class DshTools {
     return this.projectCatalog(all, context)
   }
 
-  async execute(name, args, signal, context = {}) {
-    signal.throwIfAborted()
-    let definition
+  async _resolveDefinition(name, context) {
     try {
-      definition = this.hostRuntime?.available?.(context)
+      return this.hostRuntime?.available?.(context)
         ? (await this.hostRuntime.definition(name, context)) ?? this.registry.get(name)
         : this.registry.get(name)
     } catch (e) {
       throw new Error(tr('k1279') + (e?.message || String(e)).slice(0, 300))
     }
-    if (!this.allowed(definition, context)) throw modelVisibleError(tr('k1280'))
-    this.trace({phase:'execute-start', name, args})
-    const calls = [{ type:'tool-call', id:context.callId || randomUUID(), name, arguments: JSON.stringify(args) }]
-    let outcome
+  }
+
+  async _invokeTool(name, normalizedArgs, callId, signal, context) {
     if (this.hostRuntime?.available?.(context)) {
-      // Real DSH Host pipeline with the iCode session's shadow Agent. This
-      // supplies exec.agent/session, scoped root tools, guards and native
-      // presentation metadata without faking an Agentless execution.
+      // Real DSH Host pipeline with the iCode session's shadow Agent supplies
+      // exec.agent/session, scoped root tools, guards and presentation metadata.
       try {
-        outcome = await this.hostRuntime.execute(name, args, signal, {...context, callId:calls[0].id})
+        return await this.hostRuntime.execute(name, normalizedArgs, signal, {...context, callId})
       } catch (error) {
         this.logger?.warn?.('[dsh-icode] DSH host execute failed for ' + name + ': ' + (error?.message || error))
         throw error
       }
-    } else {
-      outcome = await this.registry.execute({calls, signal})
     }
-    const { results } = outcome
-    const {result} = results[0]
-    this.trace({phase:'execute-result', name, isError:result.isError,
-      error:result.error ? {message:result.error.message, code:result.error.info?.code, reason:result.error.info?.reason} : null,
-      content:result.content.map(part=>({type:part.type, text:part.type==='text'?part.text.slice(0,240):undefined,
-        ref:part.attachment ? {name:part.attachment.name, bytes:part.attachment.bytes, offloaded:part.offloaded===true} : undefined}))})
-    // Only the post-policy model-visible projection and the tool's optional
-    // presentation metadata cross this boundary. GenUI projects its repaired
-    // spec into `result.meta`; the iCode journal forwards it as the DSH
-    // tool/result `data.meta` so the existing DSH GenUI toolview can render
-    // the card inside the iCode document.
-    const presentationMeta = result.meta !== undefined && result.meta !== null && typeof result.meta === 'object'
-      ? result.meta : null
-    // Only the post-policy model-visible projection crosses this boundary.
-    const text = result.content.filter(x => x.type === 'text').map(x => x.text).join('\n')
-    if (result.isError) {
-      const errorInfo = result.error?.info
-      try { this.hostRuntime?.recordError?.('tool-result', {...context, name}, {message:[text, result.error?.message].filter(Boolean).join(' | '), cause:{message:[errorInfo?.code, errorInfo?.reason].filter(Boolean).join(' | ')}}) } catch {}
-      const detail = errorInfo?.reason || result.error?.message || errorInfo?.message || errorInfo?.code
-      if (errorInfo?.code === 'APPROVAL_UNAVAILABLE') {
-        if (!this.askUnavailableNoted) {
-          this.askUnavailableNoted = true
-    this.logger?.warn?.(tr('k1272') + agentlessAskGuidance())
-        }
-        const original = text || result.error?.message || result.error?.info?.reason || ''
-    this.trace({phase:'agentless-ask', name, code:'APPROVAL_UNAVAILABLE', guidance:agentlessAskGuidance(), original})
-    throw modelVisibleError(agentlessAskGuidance() + (original ? tr('k1281') + original + tr('k0283') : ''))
+    const calls = [{ type:'tool-call', id:callId, name, arguments: JSON.stringify(normalizedArgs) }]
+    return await this.registry.execute({calls, signal})
+  }
+
+  _throwToolError(name, result, text, context) {
+    const errorInfo = result.error?.info
+    try {
+      this.hostRuntime?.recordError?.('tool-result', {...context, name}, {
+        message: [text, result.error?.message].filter(Boolean).join(' | '),
+        cause: {message: [errorInfo?.code, errorInfo?.reason].filter(Boolean).join(' | ')},
+      })
+    } catch {}
+    if (errorInfo?.code === 'APPROVAL_UNAVAILABLE') {
+      if (!this.askUnavailableNoted) {
+        this.askUnavailableNoted = true
+        this.logger?.warn?.(tr('k1272') + agentlessAskGuidance())
       }
-      const base = text || detail || 'DSH tool failed'
-      // Preserve the post-policy model-visible text verbatim when it already
-      // carries the error; append any omitted structured reason or error code
-      // so the iCode model sees the real DSH failure instead of a generic error.
-      const supplementary = text && detail && detail !== text && !text.includes(detail) ? detail : ''
-      const combined = supplementary ? base + ' · ' + supplementary : base
-      const code = typeof errorInfo?.code === 'string' && errorInfo.code && !combined.includes(errorInfo.code)
-        ? errorInfo.code : ''
-      throw modelVisibleError(code ? `${combined} (${code})` : combined)
+      const original = text || result.error?.message || result.error?.info?.reason || ''
+      this.trace({phase:'agentless-ask', name, code:'APPROVAL_UNAVAILABLE', guidance:agentlessAskGuidance(), original})
+      throw modelVisibleError(agentlessAskGuidance() + (original ? tr('k1281') + original + tr('k0283') : ''))
     }
-    const content=[]
-    let remaining=16*1024*1024
-    for(const part of result.content){
-      if(part.type==='text'){content.push({type:'text',text:part.text});continue}
-      if(!['image','file'].includes(part.type))continue
-      if(!this.attachments) throw new Error(tr('k1282')+part.type+tr('k1283'))
-      if(!part.attachment) throw new Error('DSH '+part.type+tr('k1284'))
-      const ref=part.attachment
-      const isImage=part.type==='image'
-      if(isImage&&!part.offloaded&&ref.bytes<=remaining){
-        const image=await this.attachments.readImage(ref,signal)
+    throw modelVisibleError(formatToolError(result))
+  }
+
+  async _projectResultContent(resultContent, presentationMeta, signal) {
+    const content = []
+    let remaining = 16 * 1024 * 1024
+    for (const part of resultContent) {
+      if (part.type === 'text') { content.push({type:'text', text:part.text}); continue }
+      if (!['image', 'file'].includes(part.type)) continue
+      if (!this.attachments) throw new Error(tr('k1282') + part.type + tr('k1283'))
+      if (!part.attachment) throw new Error('DSH ' + part.type + tr('k1284'))
+      const ref = part.attachment
+      const isImage = part.type === 'image'
+      if (isImage && !part.offloaded && ref.bytes <= remaining) {
+        const image = await this.attachments.readImage(ref, signal)
         this.trace({phase:'attachment', method:'readImage', bytes:image.data.byteLength, mediaType:image.ref.mediaType, name:image.ref.name})
-        remaining-=image.data.byteLength
-        content.push({type:'image',name:image.ref.name,mediaType:image.ref.mediaType,
-          data:Buffer.from(image.data).toString('base64')})
+        remaining -= image.data.byteLength
+        content.push({
+          type:'image', name:image.ref.name, mediaType:image.ref.mediaType,
+          data:Buffer.from(image.data).toString('base64'),
+        })
         continue
       }
       // DSH offloads large images and all files to read-only host references.
-      const path=isImage?this.attachments.imageHostPath(ref):this.attachments.fileHostPath(ref)
-      this.trace({phase:'attachment', method:isImage?'imageHostPath':'fileHostPath', found:!!path, bytes:ref.bytes, name:ref.name})
-      const summary=[ref.name||part.type,ref.bytes+' bytes',path].filter(Boolean).join(' · ')
-      if(!path&&!isImage&&ref.bytes<=remaining){
-        const chunks=[]
-        for await(const chunk of this.attachments.readFileStream(ref,signal)){
-          remaining-=chunk.byteLength
-          if(remaining<0)throw new Error(tr('k1285'))
+      const path = isImage ? this.attachments.imageHostPath(ref) : this.attachments.fileHostPath(ref)
+      this.trace({phase:'attachment', method:isImage ? 'imageHostPath' : 'fileHostPath', found:!!path, bytes:ref.bytes, name:ref.name})
+      const summary = [ref.name || part.type, ref.bytes + ' bytes', path].filter(Boolean).join(' · ')
+      if (!path && !isImage && ref.bytes <= remaining) {
+        const chunks = []
+        for await (const chunk of this.attachments.readFileStream(ref, signal)) {
+          remaining -= chunk.byteLength
+          if (remaining < 0) throw new Error(tr('k1285'))
           chunks.push(chunk)
         }
-        this.trace({phase:'attachment', method:'readFileStream', bytes:chunks.reduce((n,c)=>n+c.byteLength,0), name:ref.name})
-        content.push({type:'file',name:ref.name,data:Buffer.concat(chunks).toString('base64')})
-      }else{
-        if(isImage&&part.offloaded||!isImage&&path) this.trace({phase:'attachment', method:'offloaded-summary', type:part.type, bytes:ref.bytes, name:ref.name, hasPath:!!path})
-        content.push({type:'text',text:summary})
+        this.trace({phase:'attachment', method:'readFileStream', bytes:chunks.reduce((n, c) => n + c.byteLength, 0), name:ref.name})
+        content.push({type:'file', name:ref.name, data:Buffer.concat(chunks).toString('base64')})
+      } else {
+        if (isImage && part.offloaded || !isImage && path) {
+          this.trace({phase:'attachment', method:'offloaded-summary', type:part.type, bytes:ref.bytes, name:ref.name, hasPath:!!path})
+        }
+        content.push({type:'text', text:summary})
       }
     }
-    if(content.some(p=>p.type!=='text'))return presentationMeta ? {content, meta:presentationMeta} : {content}
-    if(presentationMeta)return {content, meta:presentationMeta}
-    return content.map(p=>p.text).join('\n') || 'Tool completed without text output.'
+    if (content.some(p => p.type !== 'text') || presentationMeta) {
+      return presentationMeta ? {content, meta:presentationMeta} : {content}
+    }
+    return content.map(p => p.text).join('\n') || 'Tool completed without text output.'
+  }
+
+  async execute(name, args, signal, context = {}) {
+    signal.throwIfAborted()
+    const definition = await this._resolveDefinition(name, context)
+    if (!this.allowed(definition, context)) throw modelVisibleError(tr('k1280'))
+    const normalizedArgs = args ?? {}
+    this.trace({phase:'execute-start', name, args: normalizedArgs})
+    const outcome = await this._invokeTool(name, normalizedArgs, context.callId || randomUUID(), signal, context)
+    const result = outcome?.results?.[0]?.result
+    if (!result || typeof result !== 'object') throw new Error('DSH tool returned no result')
+    const resultContent = Array.isArray(result.content) ? result.content : []
+    this.trace({
+      phase:'execute-result', name, isError:result.isError,
+      error:result.error ? {message:result.error.message, code:result.error.info?.code, reason:result.error.info?.reason} : null,
+      content:resultContent.map(part => ({
+        type:part.type,
+        text:part.type === 'text' ? String(part.text ?? '').slice(0, 240) : undefined,
+        ref:part.attachment ? {name:part.attachment.name, bytes:part.attachment.bytes, offloaded:part.offloaded === true} : undefined,
+      })),
+    })
+    const presentationMeta = result.meta !== undefined && result.meta !== null && typeof result.meta === 'object'
+      ? result.meta : null
+    const text = resultContent.filter(x => x.type === 'text').map(x => x.text).join('\n')
+    if (result.isError) this._throwToolError(name, result, text, context)
+    return await this._projectResultContent(resultContent, presentationMeta, signal)
   }
 }

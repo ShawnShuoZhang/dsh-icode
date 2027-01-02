@@ -34,13 +34,24 @@ REQUIRED_RESOURCES = {
     "docs/compat/roadmap.md",
 }
 DISCOVERY = [("backend", "*.py"), ("scripts", "**/*"), ("tests", "**/*"), ("src", "**/*"), ("docs", "**/*"), ("locale", "*.json")]
+EXCLUDED_PARTS = {"..", ".local", "__pycache__", "dist"}
+EXCLUDED_SUFFIXES = (".pyc", ".log")
+
+
+def _is_generated(rel_path: PurePosixPath) -> bool:
+    return bool(EXCLUDED_PARTS.intersection(rel_path.parts)) or str(rel_path).endswith(EXCLUDED_SUFFIXES)
 
 
 def required_resources(root=ROOT):
     """Return every shipped source member that must exist and reach the archive."""
     required = set(REQUIRED_RESOURCES)
     for folder, glob in DISCOVERY:
-        required.update(p.relative_to(root).as_posix() for p in (root / folder).glob(glob) if p.is_file())
+        for path in (root / folder).glob(glob):
+            if not path.is_file():
+                continue
+            rel = PurePosixPath(path.relative_to(root).as_posix())
+            if not _is_generated(rel):
+                required.add(str(rel))
     return required
 
 
@@ -51,42 +62,65 @@ def validate_sources(root=ROOT):
         raise ValueError(f"Missing required source resources: {missing}")
 
 
+def _pack_command():
+    node_exe = os.environ.get("npm_node_execpath")
+    npm_cli = os.environ.get("npm_execpath")
+    if node_exe and npm_cli:
+        return [node_exe, npm_cli]
+    return ["npm.cmd" if os.name == "nt" else "npm"]
+
+
 def main():
     validate_sources()
-    package = json.loads((ROOT / "package.json").read_text("utf-8"))
+    lock_path = ROOT / "package-lock.json"
+    if not lock_path.is_file():
+        raise ValueError("Missing required source resources: ['package-lock.json']")
+    package = json.loads((ROOT / "package.json").read_text("utf-8-sig"))
     version = package["version"]
     if package["name"] != "dsh-icode" or not re.fullmatch(r"\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?", version):
         raise ValueError("Unexpected name or version")
     name = f"dsh-icode-{version}"
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
-    subprocess.run([os.environ["npm_node_execpath"], os.environ["npm_execpath"], "pack", "--silent",
+    subprocess.run([*_pack_command(), "pack", "--silent",
                     "--ignore-scripts", "--pack-destination", str(dist)], cwd=ROOT, check=True)
     tgz, archive = (dist / (name + ext) for ext in (".tgz", ".zip"))
     files = {}
+    modes = {}
     with tarfile.open(tgz, mode="r:gz") as tar:
         for member in tar:
             node = PurePosixPath(member.name).relative_to("package")
             key = str(node)
             if (
                 not member.isfile()
-                or set(node.parts).intersection({"..", ".local", "__pycache__", "dist"})
-                or key.endswith((".pyc", ".log"))
+                or not node.parts
+                or _is_generated(node)
                 or key in files
                 or "\\" in key
                 or node.parts[0] == "node_modules"
             ):
                 raise ValueError(f"Unexpected archive member {key}")
-            files[key] = tar.extractfile(member).read()
+            extracted = tar.extractfile(member)
+            if extracted is None:
+                raise ValueError(f"Cannot extract archive member {key}")
+            files[key] = extracted.read()
+            modes[key] = member.mode & 0o777
     required = required_resources()
     if missing := required - files.keys():
         raise ValueError(f"Missing from npm pack: {missing}")
-    files["package-lock.json"] = (ROOT / "package-lock.json").read_bytes()
-    if json.loads(files["package-lock.json"])["version"] != version:
+    lock_bytes = lock_path.read_bytes()
+    lock = json.loads(lock_bytes.decode("utf-8-sig"))
+    root_lock_version = lock.get("packages", {}).get("", {}).get("version")
+    if lock.get("version") != version or (root_lock_version is not None and root_lock_version != version):
         raise ValueError("Update package-lock.json first")
+    files["package-lock.json"] = lock_bytes
+    modes["package-lock.json"] = 0o644
     with zipfile.ZipFile(archive, "w") as out:
         for key, data in sorted(files.items()):
-            out.writestr(zipfile.ZipInfo(f"{name}/{key}"), data, compress_type=zipfile.ZIP_DEFLATED)
+            info = zipfile.ZipInfo(f"{name}/{key}")
+            mode = modes.get(key, 0o644)
+            info.external_attr = ((0o100000 | mode) << 16)
+            out.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
     with zipfile.ZipFile(archive) as check:
         if check.testzip() or any(check.read(f"{name}/{key}") != data for key, data in files.items()):
             raise ValueError("ZIP check failed")

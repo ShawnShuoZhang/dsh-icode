@@ -2,14 +2,13 @@
   const tr=globalThis.__DSH_ICODE_I18N__.t
   const api=window.dshIcode
   if(!api?.isIcode)return
-  const {pages,titles,e,p,small,row,stack,card,title,pre,more,field,input,area,select,button,action,backTo,primary,danger,
-    jump,notify,code,name,filler,choice,empty,warn,download,close,handle,jsonValue}=api.panel
+  const {pages,titles,p,small,row,stack,card,title,pre,more,field,input,area,select,button,action,backTo,primary,danger,
+    jump,notify,code,name,filler,empty,warn,download,close,handle,jsonValue,print,lazyMap}=api.panel
   const scopeEntries=()=>[['global',tr('k0238')],['workdir',tr('k0983')]]
-  const scopes=new Proxy({global:()=>tr('k0238'),workdir:()=>tr('k0983')},{get:(o,k)=>Object.hasOwn(o,k)?o[k]():undefined})
+  const scopes=lazyMap({global:()=>tr('k0238'),workdir:()=>tr('k0983')})
   const defaultTemplate=kind=>kind==='skills'?tr('k0984'):tr('k0985')
-  const print=value=>JSON.stringify(value,null,2)
   const edit=async(kind,ctx,record)=>{
-    const {show,go,call,run}=ctx
+    const {show,go,call}=ctx
     const key=record?.name,scope=record?.scope
     const back=()=>go(kind)
     const backButton=()=>backTo(titles[kind],back)
@@ -40,9 +39,13 @@
     }
     const event=hooks?select(record.events,'user_prompt_submit'):null
     const add=()=>{
-      const data=jsonValue(text.value,'Hooks')
-      data.hooks||=[]
-      data.hooks.push({id:'hook-'+(data.hooks.length+1),event:event.value,enabled:false,
+      const data=jsonValue(text.value,'Hooks',{})
+      if(!data||typeof data!=='object'||Array.isArray(data))throw new Error('Hooks'+tr('k0289'))
+      if(!Array.isArray(data.hooks))data.hooks=[]
+      const used=new Set(data.hooks.map(h=>h?.id))
+      let n=data.hooks.length+1
+      while(used.has('hook-'+n))n++
+      data.hooks.push({id:'hook-'+n,event:event.value,enabled:false,
         run:{type:'command',argv:['node','--version']}})
       text.value=print(data)
       text.focus()
@@ -68,11 +71,11 @@
   }
   pages.hookLog=async ctx=>{
     if(ctx.runId)return hookDetails(ctx)
-    const {session,show,go,tick}=ctx
+    const {session,show,go,tick,live}=ctx
     const states={running:tr('k0762'),queued:tr('k0761'),killed:tr('k1009'),pending:tr('k0002'),in_progress:tr('k0757'),
       failed:tr('k0841'),success:tr('k1010'),done:tr('k0581'),exited:tr('k1011')}
     const list=stack(),query=input(tr('k1012'),'','search')
-    let last,data
+    let last,data,seq=0,missing=false
     const toggle=async show=>{await session('filterFinished',{area:'hooks',show});await update()}
     const hide=button(tr('k0767'),()=>toggle(false)),restore=button('',()=>toggle(true))
     const draw=()=>{
@@ -90,8 +93,11 @@
       list.replaceChildren(...rows)
     }
     const update=async()=>{
+      if(missing)return
+      const id=++seq
       const next=await session('sidebar',{tab:'hooks',full:true})
-      if(next.missing)return show(empty(tr('k0730')))
+      if(!live()||id!==seq)return
+      if(next.missing){missing=true;return show(empty(tr('k0730')))}
       const key=JSON.stringify(next)
       if(last===key)return
       last=key
@@ -102,10 +108,10 @@
       draw()
     }
     await update()
-    if(!data)return
+    if(!data||missing)return
     query.oninput=draw
     show(row(query,hide,restore,button(tr('k1017'),()=>go('hooks'))),list)
-    tick(update,1200)
+    tick(()=>!missing&&update(),1200)
   }
   pages.hooks=async ctx=>{
     if(ctx.edit)return edit('hooks',ctx,ctx.edit)
@@ -123,7 +129,7 @@
           small(i.type,i.enabled?tr('k1021'):tr('k1022')),small(i.description))),
         file?.shadowed.length?more(tr('k1023'),pre(file.shadowed)):null)
     })
-    show(row(button(tr('k0453'),()=>run('/reload')),jump('tasks',tr('k1024')),
+    show(row(button(tr('k0453'),async()=>{await run('/reload');await go('hooks')}),jump('tasks',tr('k1024')),
       jump('settings',tr('k1025'),{filter:'workdir.hooks_enabled'})),
       data.eligible?null:small(tr('k1026')),edits,
       title(tr('k1027')),history.records.length?stack(history.records.map(r=>row(
@@ -141,12 +147,12 @@
       const {show,go,call,args,preview,digest,parameters,commands,attachments,fields,run}=ctx
       if(ctx.edit)return edit(kind,ctx,ctx.edit)
       if(!skill&&preview&&args){
-        const values=input(tr('k1034'),parameters)
+        const values=input(tr('k1034'),parameters??'')
         const shell=commands?.length
         const send=async()=>{
           const line='/'+args+(values.value.trim()?' '+values.value.trim():'')
           const answer=await call('commands/execute',{line,attachments,
-            approved:!fields&&shell&&values.value===parameters?digest:undefined})
+            approved:!fields&&shell&&values.value===(parameters??'')?digest:undefined})
           if(answer.result.kind==='error')throw new Error(answer.result.text)
           if(!answer.result.ui?.panel)close()
           await handle(answer.result)
@@ -165,14 +171,16 @@
         results.replaceChildren(...matching.map(item=>{
           const params=area(skill?tr('k1041'):tr('k1035'),'',2)
           const submit=async()=>{
-            const line='/'+item.name+' '+params.value
-            if(skill)await ctx.session('prompt',{requestId:crypto.randomUUID(),mode:'queue',content:[{type:'text',text:line}]})
-            else{
+            const line='/'+item.name+(params.value.trim()?' '+params.value:'')
+            if(skill){
+              await ctx.session('prompt',{requestId:crypto.randomUUID(),mode:'queue',content:[{type:'text',text:line}]})
+              close()
+            }else{
               const answer=await call('commands/execute',{line})
               if(answer.result.kind==='error')throw new Error(answer.result.text)
-              if(answer.result.ui?.panel)return handle(answer.result)
+              if(!answer.result.ui?.panel)close()
+              await handle(answer.result)
             }
-            close()
           }
           return card(row(name('/'+item.name),filler(),code(scopes[item.scope]||tr('k1042')),
             item.scope?action('edit',tr('k0447'),()=>go(kind,{edit:item})):null),
@@ -186,7 +194,7 @@
       search.oninput=draw
       draw()
       show(row(search,primary(tr('k0434')+titles[kind],()=>go(kind,{edit:{}}))),
-        row(button(tr('k0453'),()=>run('/reload')),
+        row(button(tr('k0453'),async()=>{await run('/reload');await go(kind)}),
           skill?jump('agents',tr('k1049'),{edit:data.agent,section:'skills'}):null,
           skill?jump('settings',tr('k1050'),{filter:'workdir.skills_enabled'}):null),
         skill&&!data.enabled?small(tr('k1051')):null,results,

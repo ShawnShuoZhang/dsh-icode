@@ -134,149 +134,176 @@
     }finally{busy=false}
   }
 
+  function isElementHidden(el){
+    if(!el||el.hidden)return true
+    if(typeof getComputedStyle==='function'){
+      const cs=getComputedStyle(el)
+      if(cs.display==='none'||cs.visibility==='hidden'||parseFloat(cs.opacity)===0)return true
+    }
+    return false
+  }
+
+  function computeChatBounds(viewport,content){
+    const area=viewport.getBoundingClientRect()
+    const contentArea=content?content.getBoundingClientRect():area
+    const vpRight=area.left+(viewport.clientWidth||area.width)
+    const vpBottom=area.top+(viewport.clientHeight||area.height)
+    const contentRight=content?Math.min(contentArea.right,contentArea.left+(content.clientWidth||contentArea.width)):vpRight
+    const contentBottom=content?Math.min(contentArea.bottom,contentArea.top+(content.clientHeight||contentArea.height)):vpBottom
+    const winW=typeof window!=='undefined'&&window.innerWidth?window.innerWidth:Infinity
+    const winH=typeof window!=='undefined'&&window.innerHeight?window.innerHeight:Infinity
+    return {
+      left:Math.max(area.left,contentArea.left,0),
+      top:Math.max(area.top,contentArea.top,0),
+      right:Math.min(area.right,vpRight,contentArea.right,contentRight,winW),
+      bottom:Math.min(area.bottom,vpBottom,contentArea.bottom,contentBottom,winH),
+    }
+  }
+
+  function collectBuddyObstacles(scanRoot,chatBounds,area,box,{card,node,anchor,seat,viewport,content}){
+    const dockBlocks=[],cardObstacles=[],controls=[],seen=new Set()
+    const addSiblingBlocks=(parent,maxH=area.height*0.72)=>{
+      if(!parent?.children)return
+      for(const el of parent.children){
+        if(seen.has(el)||el===card||el===node||el.contains(anchor)||el.contains(card)||card.contains(el))continue
+        seen.add(el)
+        if(isElementHidden(el))continue
+        const r=el.getBoundingClientRect()
+        if(r.width>0&&r.height>0&&r.height<=maxH&&r.bottom>=box.top-120&&r.top<=box.bottom+12)dockBlocks.push(r)
+      }
+    }
+    if(seat){
+      for(let cur=card;cur&&cur!==seat;cur=cur.parentElement)addSiblingBlocks(cur.parentElement)
+      addSiblingBlocks(seat)
+      addSiblingBlocks(seat.parentElement)
+    }
+    if(content&&content!==seat&&content!==seat?.parentElement)addSiblingBlocks(content)
+
+    for(const el of scanRoot.querySelectorAll('[data-session-panel],[data-genui],[data-artifact],section,aside,div')){
+      if(el===card||el===node||el===seat||el===viewport||el===content||el.contains(card)||card.contains(el)||el.contains(anchor)||isElementHidden(el))continue
+      const r=el.getBoundingClientRect()
+      if(r.width<=0||r.height<=0||r.height>area.height*0.78)continue
+      if(r.right<=chatBounds.left||r.left>=chatBounds.right||r.bottom<=chatBounds.top||r.top>=chatBounds.bottom)continue
+      const isTagged=el.matches?.('[data-session-panel],[data-genui],[data-artifact]')
+      const isAboveComposer=r.width>=Math.max(160,box.width*0.45)&&r.height>=28&&r.bottom>=box.top-28&&r.bottom<=box.top+12&&r.top<box.top-12
+      if(isTagged||isAboveComposer){
+        cardObstacles.push(r)
+        if(isAboveComposer)dockBlocks.push(r)
+      }
+    }
+    for(const el of scanRoot.querySelectorAll('button,[role="button"],[role="tab"],select,.di-select-trigger')){
+      if(el===node||node.contains(el)||isElementHidden(el))continue
+      const r=el.getBoundingClientRect()
+      if(r.width<=0||r.height<=0||r.width>360||r.height>120)continue
+      if(r.right<=chatBounds.left||r.left>=chatBounds.right||r.bottom<=chatBounds.top||r.top>=chatBounds.bottom)continue
+      controls.push(r)
+    }
+    const aboveDock=dockBlocks.filter(r=>r.top<box.top&&r.bottom<=box.bottom+12)
+    return {dockBlocks,cardObstacles,controls,topAnchor:Math.min(box.top,...aboveDock.map(r=>r.top))}
+  }
+
+  function resolveBuddySpot(chatBounds,{w,h},box,block,obstacles,savedPos,drag){
+    const minX=chatBounds.left+4,maxX=chatBounds.right-w-4
+    const minY=chatBounds.top+4,maxY=chatBounds.bottom-h-4
+    if(maxX<minX||maxY<minY)return null
+    if(drag?.moving)return [clamp(drag.x,minX,maxX),clamp(drag.y,minY,maxY)]
+
+    const overlaps=(x,y,r,pad=8)=>!!r&&r.width>0&&r.height>0&&x<r.right+pad&&x+w>r.left-pad&&y<r.bottom+pad&&y+h>r.top-pad
+    const isFree=(x,y)=>x>=minX&&x<=maxX&&y>=minY&&y<=maxY
+      &&!overlaps(x,y,box,6)
+      &&!overlaps(x,y,block,8)
+      &&!obstacles.dockBlocks.some(r=>overlaps(x,y,r,8))
+      &&!obstacles.cardObstacles.some(r=>overlaps(x,y,r,8))
+      &&!obstacles.controls.some(r=>overlaps(x,y,r,8))
+
+    if(savedPos){
+      const px=clamp(minX+(maxX-minX)*savedPos.across,minX,maxX)
+      const py=clamp(box.top+savedPos.dy,minY,maxY)
+      if(isFree(px,py))return [px,py]
+    }
+    const middle=clamp(box.top+Math.max(0,Math.min(116,box.height)-h)/2,minY,maxY)
+    const top=obstacles.topAnchor-h-8
+    const candidates=[[box.left-w-8,middle],[box.right+8,middle],[box.right-w-6,top],[box.left+6,top]]
+    const spot=candidates.find(([cx,cy])=>isFree(cx,cy))
+    return spot?[clamp(spot[0],minX,maxX),clamp(spot[1],minY,maxY)]:null
+  }
+
+  function bindBuddyDrag(node,card,viewport,content,on,schedule,dragState){
+    on(node,'mousedown',ev=>ev.stopPropagation())
+    on(node,'pointerdown',ev=>{
+      dragState.tapped=false
+      if(!ev.isPrimary||ev.button!==0)return
+      dragState.moved=false
+      const r=node.getBoundingClientRect()
+      dragState.drag={id:ev.pointerId,startX:ev.clientX,startY:ev.clientY,dx:ev.clientX-r.left,dy:ev.clientY-r.top}
+      node.setPointerCapture(dragState.drag.id)
+    })
+    on(node,'pointermove',ev=>{
+      const d=dragState.drag
+      if(d?.id!==ev.pointerId)return
+      if(!d.moving&&Math.hypot(ev.clientX-d.startX,ev.clientY-d.startY)<5)return
+      dragState.moved=d.moving=true
+      d.x=ev.clientX-d.dx
+      d.y=ev.clientY-d.dy
+      node.dataset.dragging=''
+      schedule()
+    })
+    const finish=ev=>{
+      const d=dragState.drag
+      if(d?.id!==ev.pointerId)return
+      dragState.tapped=ev.pointerType==='touch'&&!d.moving&&ev.type==='pointerup'
+      if(d.moving&&ev.type==='pointerup'){
+        const bounds=computeChatBounds(viewport,content)
+        const span=Math.max(1,(bounds.right-bounds.left)-node.offsetWidth-8)
+        save({across:clamp((ev.clientX-d.dx-(bounds.left+4))/span,0,1),dy:ev.clientY-d.dy-card.getBoundingClientRect().top})
+      }
+      dragState.drag=null
+      delete node.dataset.dragging
+      schedule()
+    }
+    for(const name of ['pointerup','pointercancel','lostpointercapture'])on(node,name,finish)
+    on(node,'touchend',ev=>{
+      if(ev.cancelable)ev.preventDefault()
+      if(dragState.tapped&&!ev.touches.length)node.click()
+      dragState.tapped=false
+    },{passive:false})
+    on(node,'click',ev=>{
+      if(dragState.moved&&ev.detail){ev.preventDefault();ev.stopPropagation()}
+      dragState.moved=false
+    },{capture:true})
+  }
+
   function mount(node,anchor){
     const card=anchor.closest('[data-composer-card]')
     const viewport=anchor.closest('[data-conversation-scroll]')
     const seat=anchor.closest('[data-composer-seat]')
     const content=anchor.closest('[data-conversation-content]')
     if(!card||!viewport)return
-    let panel,drag,moved=false,tapped=false,raf=0
+    const refs={card,node,anchor,seat,viewport,content}
+    const dragState={drag:null,moved:false,tapped:false}
+    let panel,raf=0
     const events=new AbortController()
     const on=(el,name,fn,opts={})=>el.addEventListener(name,fn,{...opts,signal:events.signal})
-    function getChatBounds(){
-      const area=viewport.getBoundingClientRect()
-      const contentArea=content?content.getBoundingClientRect():area
-      const vpRight=area.left+(viewport.clientWidth||area.width)
-      const vpBottom=area.top+(viewport.clientHeight||area.height)
-      const contentRight=content?Math.min(contentArea.right,contentArea.left+(content.clientWidth||contentArea.width)):vpRight
-      const contentBottom=content?Math.min(contentArea.bottom,contentArea.top+(content.clientHeight||contentArea.height)):vpBottom
-      const winW=typeof window!=='undefined'&&window.innerWidth?window.innerWidth:Infinity
-      const winH=typeof window!=='undefined'&&window.innerHeight?window.innerHeight:Infinity
-      return {
-        left:Math.max(area.left,contentArea.left,0),
-        top:Math.max(area.top,contentArea.top,0),
-        right:Math.min(area.right,vpRight,contentArea.right,contentRight,winW),
-        bottom:Math.min(area.bottom,vpBottom,contentArea.bottom,contentBottom,winH),
-      }
-    }
+
     function place(){
       raf=0
       const area=viewport.getBoundingClientRect(),box=card.getBoundingClientRect()
       const w=node.offsetWidth,h=node.offsetHeight
       if(!w||!h||!area.width||!box.width){node.style.visibility='hidden';return}
-      const chatBounds=getChatBounds()
-      const minX=chatBounds.left+4,maxX=chatBounds.right-w-4
-      const minY=chatBounds.top+4,maxY=chatBounds.bottom-h-4
-      if(maxX<minX||maxY<minY){node.style.visibility='hidden';return}
       const visiblePanel=content?.querySelector('[data-session-panel]')
       if(panel!==visiblePanel){
         if(panel)observer.unobserve(panel)
         panel=visiblePanel
         if(panel)observer.observe(panel)
       }
-      const block=panel?.getBoundingClientRect()
-      const isHidden=el=>{
-        if(!el||el.hidden)return true
-        if(typeof getComputedStyle==='function'){
-          const cs=getComputedStyle(el)
-          if(cs.display==='none'||cs.visibility==='hidden'||parseFloat(cs.opacity)===0)return true
-        }
-        return false
-      }
-      const dockBlocks=[]
-      const seen=new Set()
-      const collect=(parent,maxH=area.height*0.72)=>{
-        if(!parent||!parent.children)return
-        for(const el of parent.children){
-          if(seen.has(el)||el===card||el===node||el.contains(anchor)||el.contains(card)||card.contains(el))continue
-          seen.add(el)
-          if(isHidden(el))continue
-          const r=el.getBoundingClientRect()
-          if(r.width>0&&r.height>0&&r.height<=maxH&&r.bottom>=box.top-120&&r.top<=box.bottom+12){
-            dockBlocks.push(r)
-          }
-        }
-      }
-      if(seat){
-        let cur=card
-        while(cur&&cur!==seat){
-          if(cur.parentElement)collect(cur.parentElement)
-          cur=cur.parentElement
-        }
-        collect(seat)
-        if(seat.parentElement)collect(seat.parentElement)
-      }
-      if(content&&content!==seat&&content!==seat?.parentElement)collect(content)
-      // Also detect any docked card / GenUI panel / artifact sitting directly above
-      // the composer inside the chat column regardless of attribute/class names.
-      const cardObstacles=[]
-      const scanRoot=content||viewport
-      for(const el of scanRoot.querySelectorAll('[data-session-panel],[data-genui],[data-artifact],section,aside,div')){
-        if(el===card||el===node||el===seat||el===viewport||el===content||el.contains(card)||card.contains(el)||el.contains(anchor)||isHidden(el))continue
-        const r=el.getBoundingClientRect()
-        if(r.width<=0||r.height<=0||r.height>area.height*0.78)continue
-        if(r.right<=chatBounds.left||r.left>=chatBounds.right||r.bottom<=chatBounds.top||r.top>=chatBounds.bottom)continue
-        const isTagged=el.matches?.('[data-session-panel],[data-genui],[data-artifact]')
-        // Catch GenUI/plugin cards docked immediately above composer (collapsed bar or expanded panel).
-        const isAboveComposerCard=r.width>=Math.max(160,box.width*0.45)&&r.height>=28
-          &&r.bottom>=box.top-28&&r.bottom<=box.top+12&&r.top<box.top-12
-        if(isTagged||isAboveComposerCard){
-          cardObstacles.push(r)
-          if(isAboveComposerCard)dockBlocks.push(r)
-        }
-      }
-      // Collect every visible interactive control in the chat column so Buddy never
-      // grazes or overlaps buttons, tabs, selects, GenUI actions, or composer controls.
-      const controls=[]
-      for(const el of scanRoot.querySelectorAll('button,[role="button"],[role="tab"],select,.di-select-trigger')){
-        if(el===node||node.contains(el)||isHidden(el))continue
-        const r=el.getBoundingClientRect()
-        if(r.width<=0||r.height<=0||r.width>360||r.height>120)continue
-        if(r.right<=chatBounds.left||r.left>=chatBounds.right||r.bottom<=chatBounds.top||r.top>=chatBounds.bottom)continue
-        controls.push(r)
-      }
-      const aboveDockBlocks=dockBlocks.filter(r=>r.top<box.top&&r.bottom<=box.bottom+12)
-      const topAnchor=Math.min(box.top,...aboveDockBlocks.map(r=>r.top))
-      const left=box.left-w-8,right=box.right+8
-      const middle=clamp(box.top+Math.max(0,Math.min(116,box.height)-h)/2,minY,maxY)
-      const top=topAnchor-h-8
-      const overlaps=(x,y,r,pad=8)=>!!r&&r.width>0&&r.height>0&&x<r.right+pad&&x+w>r.left-pad&&y<r.bottom+pad&&y+h>r.top-pad
-      const insideBounds=(x,y)=>x>=minX&&x<=maxX&&y>=minY&&y<=maxY
-      const isFree=(x,y)=>insideBounds(x,y)
-        &&!overlaps(x,y,box,6)
-        &&!overlaps(x,y,block,8)
-        &&!dockBlocks.some(r=>overlaps(x,y,r,8))
-        &&!cardObstacles.some(r=>overlaps(x,y,r,8))
-        &&!controls.some(r=>overlaps(x,y,r,8))
-      const candidates=[
-        [left,middle],
-        [right,middle],
-        [box.right-w-6,top],
-        [box.left+6,top],
-      ]
-      let x,y
-      if(drag?.moving){
-        x=clamp(drag.x,minX,maxX)
-        y=clamp(drag.y,minY,maxY)
-      }else if(position){
-        const px=clamp(minX+(maxX-minX)*position.across,minX,maxX)
-        const py=clamp(box.top+position.dy,minY,maxY)
-        if(isFree(px,py)){x=px;y=py}
-        else{
-          const spot=candidates.find(([cx,cy])=>isFree(cx,cy))
-          if(!spot){node.style.visibility='hidden';return}
-          ;[x,y]=spot
-        }
-      }else{
-        const spot=candidates.find(([cx,cy])=>isFree(cx,cy))
-        if(!spot){node.style.visibility='hidden';return}
-        ;[x,y]=spot
-      }
-      x=clamp(x,minX,maxX)
-      y=clamp(y,minY,maxY)
-      node.style.transform='translate('+Math.round(x)+'px,'+Math.round(y)+'px)'
+      const chatBounds=computeChatBounds(viewport,content)
+      const obstacles=collectBuddyObstacles(content||viewport,chatBounds,area,box,refs)
+      const spot=resolveBuddySpot(chatBounds,{w,h},box,panel?.getBoundingClientRect(),obstacles,position,dragState.drag)
+      if(!spot){node.style.visibility='hidden';return}
+      node.style.transform='translate('+Math.round(spot[0])+'px,'+Math.round(spot[1])+'px)'
       node.style.visibility='visible'
     }
+
     const schedule=()=>{if(!raf)raf=requestAnimationFrame(place)}
     const observer=new ResizeObserver(schedule)
     for(const el of [viewport,content,card,seat,node])if(el)observer.observe(el)
@@ -286,53 +313,9 @@
       seatMutation.observe(root,{childList:true,subtree:true})
       if(seat&&!root.contains(seat))seatMutation.observe(seat,{childList:true,subtree:true})
     }
-    on(window,'resize',schedule)
-    on(window,'icode:show',schedule)
-    on(window,'icode:buddy-position',schedule)
+    for(const ev of ['resize','icode:show','icode:buddy-position'])on(window,ev,schedule)
     on(viewport,'scroll',schedule,{passive:true})
-    on(node,'mousedown',ev=>ev.stopPropagation())
-    on(node,'pointerdown',ev=>{
-      tapped=false
-      if(!ev.isPrimary||ev.button!==0)return
-      moved=false
-      const r=node.getBoundingClientRect()
-      drag={id:ev.pointerId,startX:ev.clientX,startY:ev.clientY,dx:ev.clientX-r.left,dy:ev.clientY-r.top}
-      node.setPointerCapture(drag.id)
-    })
-    on(node,'pointermove',ev=>{
-      if(drag?.id!==ev.pointerId)return
-      if(!drag.moving&&Math.hypot(ev.clientX-drag.startX,ev.clientY-drag.startY)<5)return
-      moved=drag.moving=true
-      drag.x=ev.clientX-drag.dx
-      drag.y=ev.clientY-drag.dy
-      node.dataset.dragging=''
-      schedule()
-    })
-    function finish(ev){
-      if(drag?.id!==ev.pointerId)return
-      tapped=ev.pointerType==='touch'&&!drag.moving&&ev.type==='pointerup'
-      if(drag.moving&&ev.type==='pointerup'){
-        const bounds=getChatBounds()
-        const span=Math.max(1,(bounds.right-bounds.left)-node.offsetWidth-8)
-        const across=(ev.clientX-drag.dx-(bounds.left+4))/span
-        save({across:clamp(across,0,1),dy:ev.clientY-drag.dy-card.getBoundingClientRect().top})
-      }
-      drag=null
-      delete node.dataset.dragging
-      schedule()
-    }
-    for(const name of ['pointerup','pointercancel','lostpointercapture'])on(node,name,finish)
-    // The on-screen keyboard can move the composer between touchend and
-    // Chrome's synthetic mouse click. Activate the captured tap only once.
-    on(node,'touchend',ev=>{
-      if(ev.cancelable)ev.preventDefault()
-      if(tapped&&!ev.touches.length)node.click()
-      tapped=false
-    },{passive:false})
-    on(node,'click',ev=>{
-      if(moved&&ev.detail){ev.preventDefault();ev.stopPropagation()}
-      moved=false
-    },{capture:true})
+    bindBuddyDrag(node,card,viewport,content,on,schedule,dragState)
     place()
     return ()=>{events.abort();observer.disconnect();seatMutation?.disconnect();cancelAnimationFrame(raf)}
   }

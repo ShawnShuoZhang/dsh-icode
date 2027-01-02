@@ -10,6 +10,8 @@ from chrys.service.prompt_shortcuts.template import expand_template
 from sessions import publish, require_idle
 import i18n
 from configuration import version
+from helpers import safe_err_message
+from rpc import ActionRouter
 
 # Argument hints register DSH's leading-input claims.
 BUILTINS = {
@@ -101,9 +103,7 @@ async def catalog(chat):
 def manuals(locale=None):
     """Read manual specifications rendered by the real Localizer for locale."""
     from chrys.app.tui.screens.main.commands import MainSlashCommandRegistry
-    lang = i18n.normalize_locale(locale) if locale else i18n.current_locale()
-    if lang not in ("en", "zh-Hans"):
-        lang = "en"
+    lang = i18n.target_locale(locale)
 
     class Metadata:
         def __getattr__(self, name):
@@ -181,8 +181,123 @@ async def run_shortcut(chat, name, args, line, tools, attachments, approved):
     return {}
 
 
+_PERMISSION_ALIASES = {
+    "manual": "manual", "auto": "auto", "bypass": "bypass", "danger-full-access": "bypass",
+}
+_BUILTIN_COMMANDS = ActionRouter()
+_COMMAND_RPCS = ActionRouter(unknown_error=lambda _: ValueError("未知 iCode 命令"))
+
+
+@_BUILTIN_COMMANDS.handle("new")
+async def _cmd_new(app, chat, _args, _action):
+    created = await app.create({"workspaceId": app.spaces.mapping[chat.id], "agentPreset": chat.preset})
+    return {"open": created["sessionId"]}
+
+
+@_BUILTIN_COMMANDS.handle("fork")
+async def _cmd_fork(_app, _chat, _args, action):
+    child = await action("fork")
+    return {"open": child["sessionId"], "forked": True}
+
+
+@_BUILTIN_COMMANDS.handle("resume")
+async def _cmd_resume(app, _chat, args, _action):
+    await app.refresh()
+    rows = [c for c in app.chats.values() if c.native_id and not c.blank]
+    if args:
+        matches = [c for c in rows if c.id == args or c.native_id.startswith(args)
+                   or c.native_id.replace("-", "").startswith(args.replace("-", ""))]
+        if len(matches) != 1:
+            raise ValueError("会话 ID 不存在或匹配多个会话")
+        return {"open": matches[0].id}
+    return {"open": max(rows, key=lambda c: c.updated).id} if rows else {"panel": "sessions"}
+
+
+@_BUILTIN_COMMANDS.handle("sessions")
+async def _cmd_sessions(app, chat, args, action):
+    return await _cmd_resume(app, chat, args, action) if args else {"panel": "sessions", "args": args}
+
+
+@_BUILTIN_COMMANDS.handle("copy")
+async def _cmd_copy(_app, _chat, args, action):
+    return {"copy": (await action("copy", args=args))["text"]}
+
+
+@_BUILTIN_COMMANDS.handle("logs")
+def _cmd_logs(_app, _chat, _args, _action):
+    return {"panel": "export"}
+
+
+@_BUILTIN_COMMANDS.handle("rename")
+async def _cmd_rename(_app, _chat, args, action):
+    if not args:
+        return {"panel": "rename", "args": args}
+    await action("rename", title=args)
+    return {"notice": i18n.translate("会话已重命名")}
+
+
+@_BUILTIN_COMMANDS.handle("permission")
+async def _cmd_permission(_app, _chat, args, action):
+    if not args:
+        return {"panel": "approval", "args": args}
+    mode = _PERMISSION_ALIASES.get(args.removeprefix("icode-"))
+    if mode is None:
+        return {"panel": "approval", "args": args}
+    # The DSH bottom permission selector calls /permission <option> directly.
+    # Apply immediately so the selector reflects the switch without an extra modal.
+    await action("approval", mode=mode)
+    return {"notice": i18n.translate("iCode 审批模式 · ") + mode}
+
+
+@_BUILTIN_COMMANDS.handle("reload")
+async def _cmd_reload(_app, _chat, _args, action):
+    await action("reload")
+    return {"notice": i18n.translate("已重新加载 iCode 配置")}
+
+
+@_BUILTIN_COMMANDS.handle("retry")
+async def _cmd_retry(_app, _chat, args, action):
+    await action("retry", text=args)
+    return {"notice": i18n.translate("正在重试")}
+
+
+@_BUILTIN_COMMANDS.handle("inject")
+async def _cmd_inject(_app, chat, args, _action):
+    if not args:
+        return {"panel": "inject", "args": args}
+    await chat.inject(args, False)
+    return {"notice": i18n.translate("已提交给当前任务")}
+
+
+@_BUILTIN_COMMANDS.handle("steer")
+async def _cmd_steer(_app, chat, args, _action):
+    if not args:
+        return {"panel": "steer", "args": args}
+    await chat.inject(args, True)
+    return {"notice": i18n.translate("已提交给当前任务")}
+
+
+@_BUILTIN_COMMANDS.handle("models")
+async def _cmd_models(app, _chat, args, action):
+    if args in app.models:
+        await action("selectModel", model=args, provider="icode")
+        return {"notice": i18n.translate("模型 · ") + args}
+    return {"panel": "models", "args": args}
+
+
+@_BUILTIN_COMMANDS.handle("agents")
+async def _cmd_agents(app, _chat, args, action):
+    if args in app.agents:
+        await action("agent", agent=args)
+        return {"notice": "Agent · " + args}
+    return {"panel": "agents", "args": args}
+
+
 async def execute(app, chat, line, tools, attachments=(), approved=False):
-    token, *tail = line.strip().split(maxsplit=1)
+    parts = (line or "").strip().split(maxsplit=1) if isinstance(line, str) else []
+    if not parts:
+        raise ValueError("请输入有效的 iCode 命令")
+    token, *tail = parts
     raw = token.removeprefix("/")
     name, args = ALIASES.get(raw, raw), tail[0] if tail else ""
     sid = chat.id
@@ -194,78 +309,44 @@ async def execute(app, chat, line, tools, attachments=(), approved=False):
         return await run_shortcut(chat, name, args, line, tools, attachments, approved)
     if attachments:
         raise ValueError("内置命令不接收附件")
-    if name == "new":
-        created = await app.create({"workspaceId": app.spaces.mapping[sid], "agentPreset": chat.preset})
-        return {"open": created["sessionId"]}
-    if name == "fork":
-        child = await action("fork")
-        return {"open": child["sessionId"], "forked": True}
-    if name == "resume" or name == "sessions" and args:
-        await app.refresh()
-        rows = [c for c in app.chats.values() if c.native_id and not c.blank]
-        if args:
-            matches = [c for c in rows if c.id == args or c.native_id.startswith(args)
-                       or c.native_id.replace("-", "").startswith(args.replace("-", ""))]
-            if len(matches) != 1:
-                raise ValueError("会话 ID 不存在或匹配多个会话")
-            selected = matches[0]
-        elif rows:
-            selected = max(rows, key=lambda c: c.updated)
-        else:
-            return {"panel": "sessions"}
-        return {"open": selected.id}
-    if name == "copy":
-        return {"copy": (await action("copy", args=args))["text"]}
-    if name == "logs":
-        return {"panel": "export"}
-    if name == "rename" and args:
-        await action("rename", title=args)
-        return {"notice": i18n.translate("会话已重命名")}
-    if name == "permission" and args:
-        mode = {"manual": "manual", "auto": "auto", "bypass": "bypass",
-                "danger-full-access": "bypass"}.get(args.removeprefix("icode-"))
-        if mode is None:
-            return {"panel": "approval", "args": args}
-        # The DSH bottom permission selector calls /permission <option> directly.
-        # Selecting an option there is already an explicit user action, so apply
-        # it immediately and report the mode instead of opening an extra approval
-        # panel that makes the selector look like it did not switch.
-        await action("approval", mode=mode)
-        return {"notice": i18n.translate("iCode 审批模式 · ") + mode}
-    if name == "reload":
-        await action("reload")
-        return {"notice": i18n.translate("已重新加载 iCode 配置")}
-    if name == "retry":
-        await action("retry", text=args)
-        return {"notice": i18n.translate("正在重试")}
-    if name in ("inject", "steer") and args:
-        await chat.inject(args, name == "steer")
-        return {"notice": i18n.translate("已提交给当前任务")}
-    if name == "models" and args in app.models:
-        await action("selectModel", model=args, provider="icode")
-        return {"notice": i18n.translate("模型 · ") + args}
-    if name == "agents" and args in app.agents:
-        await action("agent", agent=args)
-        return {"notice": "Agent · " + args}
-    return {"panel": "approval" if name == "permission" else name, "args": args}
+    if _BUILTIN_COMMANDS.has(name):
+        return await _BUILTIN_COMMANDS.dispatch(name, app, chat, args, action)
+    return {"panel": name, "args": args}
+
+
+@_COMMAND_RPCS.handle("commands/list")
+async def _rpc_commands_list(_app, chat, _sid, _req, _tools):
+    return await catalog(chat)
+
+
+@_COMMAND_RPCS.handle("skills/list")
+async def _rpc_skills_list(_app, chat, _sid, _req, _tools):
+    return await skill_list(chat)
+
+
+@_COMMAND_RPCS.handle("icode/manual")
+async def _rpc_manual(_app, _chat, _sid, _req, _tools):
+    return {
+        "commands": await asyncio.to_thread(manuals, i18n.current_locale()),
+        "extra": {name: tuple(i18n.translate(part) for part in value) for name, value in EXTRA.items()},
+    }
+
+
+@_COMMAND_RPCS.handle("commands/execute")
+async def _rpc_execute(app, _chat, sid, req, tools):
+    try:
+        raw_attachments = req.get("submittedAttachments")
+        if raw_attachments is None:
+            raw_attachments = req.get("attachments") or ()
+        ui = await execute(app, app.chat(sid), req.get("line", ""), tools,
+                           raw_attachments, req.get("approved"))
+        result = {"kind": "success", "ui": {**ui, "sessionId": sid}}
+    except Exception as exc:
+        result = {"kind": "error", "text": i18n.translate(safe_err_message(exc))[:1000]}
+    return {"commandId": str(uuid4()), "result": result}
 
 
 async def command_rpc(app, method, args, tools):
     req = args.get("request", args)
     sid = args.get("agentId") or req.get("sessionId")
-    chat = app.chats.get(sid)
-    if method == "commands/list":
-        return await catalog(chat)
-    if method == "skills/list":
-        return await skill_list(chat)
-    if method == "icode/manual":
-        return {"commands": await asyncio.to_thread(manuals, i18n.current_locale()), "extra": {name: tuple(i18n.translate(part) for part in value) for name, value in EXTRA.items()}}
-    if method == "commands/execute":
-        try:
-            ui = await execute(app, app.chat(sid), req["line"], tools,
-                               req.get("submittedAttachments", req.get("attachments", ())), req.get("approved"))
-            result = {"kind": "success", "ui": {**ui, "sessionId": sid}}
-        except Exception as exc:
-            result = {"kind": "error", "text": i18n.translate(str(exc))[:1000]}
-        return {"commandId": str(uuid4()), "result": result}
-    raise ValueError("未知 iCode 命令")
+    return await _COMMAND_RPCS.dispatch(method, app, app.chats.get(sid), sid, req, tools)

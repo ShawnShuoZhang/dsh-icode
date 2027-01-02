@@ -113,7 +113,8 @@
         return stack(small(path),pre(listing.entries.slice(0,80).map(r=>r.name+(r.type==='directory'?'/':'')).join('\n')),
           listing.entries.length>80||listing.truncated?small(tr('k0233')):null)
       }
-      const ext=path.split('.').at(-1).toLowerCase()
+      const dot=path.lastIndexOf('.'),slash=Math.max(path.lastIndexOf('/'),path.lastIndexOf('\\'))
+      const ext=dot>slash?path.slice(dot+1).toLowerCase():''
       if(['png','jpg','jpeg','gif','webp'].includes(ext)){
         const files=api.workspaceFiles
         if(!files)throw new Error(tr('k0234'))
@@ -126,8 +127,9 @@
         return stack(small(path),e('img',{class:'di-reference-image',src:url,alt:it.label}))
       }
       const file=await request('workspaceFiles/read',{...args,range:{limit:160}})
-      return stack(small(path),pre(file.text.slice(0,32768)),
-        !file.eof||file.text.length>32768?small(tr('k0235')):null)
+      const body=typeof file?.text==='string'?file.text:String(file?.content??'')
+      return stack(small(path),pre(body.slice(0,32768)),
+        !file?.eof||body.length>32768?small(tr('k0235')):null)
     }
     if(it.appearance==='session'||/dsh-(session|plugin):/.test(it.ref)){
       // The byte cap is shared by all session mentions in one submission.
@@ -192,8 +194,7 @@
       close()
       target.focus()
     })
-    const keymap=await api.panel.editorKeys({text,slots,save,update,call,signal,live})
-    if(!live())return
+    const keymapSlot=row()
     const find=input(tr('k0256'))
     const next=()=>{
       if(!find.value)return
@@ -204,7 +205,8 @@
       text.setSelectionRange(start,start+find.value.length)
     }
     find.onkeydown=ev=>{if(ev.key==='Enter'&&!ev.isComposing){ev.preventDefault();next()}}
-    show(row(find,action('chevron-down',tr('k0258'),next),filler(),count),keymap,text,
+    // Mount the textarea before editorKeys reads its clientHeight/lineHeight.
+    show(row(find,action('chevron-down',tr('k0258'),next),filler(),count),keymapSlot,text,
       row(save,button(tr('k0259'),close),choose,file,copyButton(tr('k0260'),()=>text.value),
         small(tr('k0261'))),
       slots.length?card(small(tr('k0262')),
@@ -221,6 +223,9 @@
           }
           return toggle
         })):null)
+    const keymap=await api.panel.editorKeys({text,slots,save,update,call,signal,live})
+    if(!live())return
+    keymapSlot.replaceWith(keymap)
     text.focus()
   }
 
@@ -276,7 +281,9 @@
     const term=raw.slice(1).toLowerCase()
     loading=true
     catalog=cached||request('icode/picker',{sessionId:id,agents:agent})
-    const {items:rows,current:now}=await catalog
+    let rows,now
+    try{({items:rows,current:now}=await catalog)}
+    catch(err){if(stamp===epoch){dismiss();error(err)}return}
     if(stamp!==epoch)return
     loading=false
     if(node!==document.activeElement||node.textContent!==raw||current()!==id)return dismiss()
@@ -297,12 +304,14 @@
   const field=ev=>ev.target?.closest?.('[data-composer-input]')
   const refresh=ev=>{
     const node=field(ev)
-    if(node&&!ev.isComposing)queueMicrotask(()=>update(node).catch(err=>{dismiss();error(err)}))
+    if(node&&!ev.isComposing)queueMicrotask(()=>update(node).catch(error))
   }
   for(const name of ['input','keyup','compositionend'])window.addEventListener(name,ev=>{
     if(name!=='keyup'||!['Escape','Enter','Tab'].includes(ev.key))refresh(ev)
   },true)
-  window.addEventListener('focusout',ev=>{if(source===ev.target)dismiss()},true)
+  window.addEventListener('focusout',ev=>{
+    if(source&&source===ev.target&&(!ev.relatedTarget||!source.contains(ev.relatedTarget)))dismiss()
+  },true)
   window.addEventListener('resize',position)
   window.addEventListener('keydown',ev=>{
     const node=field(ev)
@@ -328,7 +337,7 @@
       }
       return
     }
-    if((ev.key==='!'||ev.key==='\uFF01')&&!node.textContent&&!composer()?.draftSnapshot.text){
+    if((ev.key==='!'||ev.key==='\uFF01')&&!node.textContent&&!composer()?.draftSnapshot?.text){
       const sidebar=service('sidebarRight')
       const target=sidebar?.commandTarget(node)
       if(target){

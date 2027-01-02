@@ -13,29 +13,30 @@ html[data-di-icode] [data-dockkit-tab]:has(.di-tab-title) {flex-shrink:0}
 .di-branch svg {display:inline-block;vertical-align:-2px;margin-right:4px}
 /* DSH's guide artwork has a wider inset than the product icons. */
 [data-sidebar-right-guide-entry^="icode-"] svg {transform:scale(.8)}
-[data-sidebar-right-guide-entry="icode-btw"] svg {color:var(--dsw-alias-brand-primary,currentColor)}
-[data-sidebar-right-guide-entry="icode-diff"] svg {color:var(--dsw-alias-state-success-primary,currentColor)}
+[data-sidebar-right-guide-entry="icode-btw"] svg {color:var(--dsw-alias-state-done-primary,light-dark(#8061cd,#b59aff))}
+[data-sidebar-right-guide-entry="icode-diff"] svg {color:var(--dsw-alias-state-success-primary,light-dark(#15956b,#55d6a7))}
 .di-state {display:flex;align-items:center;min-width:0;gap:3px;white-space:nowrap}
 .di-hook-live,.di-shield {border:none;display:inline-flex;align-items:center;gap:4px;cursor:pointer;padding:4px;
   border-radius:var(--dsw-radius-sm,6px);line-height:1;background:transparent;color:inherit;font-size:12px}
 .di-shield svg {width:16px;height:16px}
 .di-shield[data-state=off] {opacity:.6}
-.di-shield[data-state=active] {color:var(--dsw-alias-state-success-primary,currentColor)}
-.di-shield[data-state=warning] {color:var(--dsw-alias-state-warn-label,currentColor);background:var(--dsw-alias-state-warn-tertiary,color-mix(in srgb,currentColor 10%,transparent))}
-.di-hook-live {color:var(--dsw-alias-brand-primary,currentColor);background:var(--dsw-alias-button-ghost-active-fill,color-mix(in srgb,currentColor 10%,transparent))}
-.di-hook-live:hover,.di-shield:hover {background:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,currentColor 8%,transparent));opacity:1}
+.di-shield[data-state=active] {color:var(--dsw-alias-state-success-primary,light-dark(#177451,#77dcb6))}
+.di-shield[data-state=warning] {color:var(--dsw-alias-state-warn-label,light-dark(#a84906,#ffb470));background:var(--dsw-alias-state-warn-tertiary,color-mix(in srgb,var(--dsw-alias-state-warn-primary,#f59e0b) 12%,transparent))}
+.di-hook-live {color:var(--dsw-alias-brand-primary,light-dark(#2153b2,#95b6ff));background:var(--dsw-alias-button-ghost-active-fill,color-mix(in srgb,var(--dsw-alias-brand-primary,#4488ff) 12%,transparent))}
+.di-hook-live:hover,.di-shield:hover {background:var(--dsw-alias-interactive-bg-hover,#8882);opacity:1}
 @media(max-width:640px){
   .di-state .di-status {max-width:clamp(42px,calc(100vw - 252px),122px)}
   .di-state .di-branch,.di-shield span {display:none}
   .di-state:has(.di-hook-live) .di-status {max-width:48px}
 }
-.di-model-action:hover,.di-revert:hover {background:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,currentColor 8%,transparent))}
+.di-model-action:hover,.di-revert:hover {background:var(--dsw-alias-interactive-bg-hover,#8882)}
 
 /* Paint outside the input in DSH's overlay. Never size or shift its card. */
 .di-pet {position:fixed;top:0;left:0;z-index:10;display:grid;place-items:center;visibility:hidden;transform-origin:top left;
-  width:42px;height:42px;border:0;border-radius:var(--dsw-radius-lg,12px);padding:0;touch-action:none;user-select:none;
+  width:42px;height:42px;border:0;border-radius:12px;padding:0;touch-action:none;user-select:none;
   background:transparent;color:var(--dsw-alias-label-secondary,GrayText);cursor:grab;pointer-events:auto}
-.di-pet:hover,.di-pet:focus-visible {background:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,currentColor 8%,transparent))}
+.di-pet:hover,.di-pet:focus-visible {background:var(--dsw-alias-interactive-bg-hover,#8882)}
+.di-pet:focus-visible {outline:2px solid var(--dsw-alias-label-link,#427bfc);outline-offset:2px}
 .di-pet[data-dragging] {cursor:grabbing}
 .di-pet svg {width:24px;height:24px}
 .di-pet .di-portrait {width:100%;height:100%;object-fit:contain;pointer-events:none}
@@ -55,9 +56,9 @@ html[data-di-icode] [data-slot="conversation.input.model"] button[aria-haspopup=
 .di-model-action,.di-revert {
   cursor:pointer;border:0;background:transparent;color:inherit;font:inherit;
   border-radius:7px;text-align:left;min-width:0;overflow-wrap:anywhere}
-.di-model-actions {margin-top:4px;padding-top:4px;border-top:0.5px solid var(--dsw-alias-border-l2,color-mix(in srgb,currentColor 12%,transparent))}
+.di-model-actions {margin-top:4px;padding-top:4px;border-top:1px solid var(--dsw-alias-border-l2,#8882)}
 .di-model-action {display:flex;width:100%;align-items:center;padding:9px 12px;gap:9px;font-size:14px}
-.di-model-action kbd {margin-left:auto;font-size:12px;font-family:var(--dsw-font-family,system-ui,sans-serif);color:var(--dsw-alias-label-secondary,GrayText)}
+.di-model-action kbd {margin-left:auto;font:12px system-ui;color:var(--dsw-alias-label-secondary,GrayText)}
 .di-revert {display:inline-flex;align-items:center;justify-content:center;padding:6px;color:var(--dsw-alias-label-tertiary,GrayText);
   width:calc(28px + var(--dsh-content-font-delta,0px));height:calc(28px + var(--dsh-content-font-delta,0px))}
 .di-revert svg {width:16px;height:16px}

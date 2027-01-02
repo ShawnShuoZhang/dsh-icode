@@ -3,9 +3,8 @@
   const api=window.dshIcode
   if(!api?.isIcode)return
   const {pages,small,row,stack,card,title,pre,more,field,input,area,select,button,action,backTo,primary,danger,
-    jump,notify,code,name,filler,choice,empty,warn,download,pick,check,control,columns,jsonValue}=api.panel
-  const print=value=>JSON.stringify(value,null,2)
-  const resultBox=(label,value)=>card(row(name(label),filler(),action('download',tr('k0497'),()=>download('icode.json',print(value)))),pre(value))
+    jump,notify,code,name,filler,choice,empty,warn,download,pick,check,control,columns,jsonValue,print}=api.panel
+  const resultBox=(label,value)=>card(row(name(label),filler(),action('download',tr('k0497'),()=>download('icode.json',print(value),'application/json'))),pre(value))
   const getScopes=()=>[['workdir',tr('k0498')],['user',tr('k0499')]]
   const list=v=>v.split(/[\r\n,]+/).map(s=>s.trim()).filter(Boolean)
 
@@ -23,7 +22,7 @@
     const editor=more(tr('k0501'),stack(small(tr('k0502')),
       row(command,button(tr('k0503'),submit)),pre('list --scope user\nshow example/demo\nconfigure example/demo --scope workdir --consumer Code --attach mcp=mcp/demo\ntest example/demo extension/demo')))
     if(args||argv){
-      const verb=argv?.[0]||args.split(/\s+/)[0]
+      const verb=argv?.[0]||String(args||'').trim().split(/\s+/)[0]
       const output=['pack','export'].includes(verb)
       if(output&&!confirm(tr('k0504')+(args||print(argv))))return back()
       const data=await request({args,argv,confirm:output})
@@ -34,7 +33,7 @@
           if(!confirm(data.purpose==='test'?tr('k0505'):tr('k0506')))return
           const r=await request({handle:data.handle,digest:data.digest,confirm:true})
           if(r.job)return watch(ctx,r.job)
-          show(row(backButton(),button(tr('k0453'),()=>run('/reload'))),resultBox(tr('k0507'),r.result))
+          show(row(backButton(),button(tr('k0453'),async()=>{await run('/reload');await back()})),resultBox(tr('k0507'),r.result))
         }
         show(row(backButton(),code(data.purpose),name(plan.plugin_id||verb)),
           small(data.cwd),warn(tr('k0508')),
@@ -61,7 +60,9 @@
       const test=input(tr('k0525'))
       const invoke=(op,...parts)=>change([op,id,'--scope',scope,...parts])
       const options=()=>{
-        const values=Object.entries(jsonValue(settings.value,tr('k0526'),{})).flatMap(([k,v])=>['--set',k+'='+print(v)])
+        const parsed=jsonValue(settings.value,tr('k0526'),{})
+        if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new Error(tr('k0526')+tr('k0289'))
+        const values=Object.entries(parsed).flatMap(([k,v])=>['--set',k+'='+JSON.stringify(v)])
         return invoke('configure',...values,...consumer.value?['--consumer',consumer.value]:[],
           ...list(attach.value).flatMap(v=>['--attach',v]),...list(detach.value).flatMap(v=>['--detach',v]))
       }
@@ -73,7 +74,7 @@
           row(primary(tr('k0534'),options),button(tr('k0535'),()=>invoke('configure','--reset-settings'))),
           row(test,button(tr('k0536'),()=>change(['test',id,test.value.trim()]))))),more(tr('k0537'),pre(item)))
     }
-    show(row(chooser,filler(),button(tr('k0538'),()=>change(['scopes'])),button(tr('k0453'),()=>run('/reload'))),
+    show(row(chooser,filler(),button(tr('k0538'),()=>change(['scopes'])),button(tr('k0453'),async()=>{await run('/reload');await back()})),
       card(title(tr('k0539')),row(path,pick(path)),more(tr('k0540'),stack(ref,subdir,roots,inactive.node)),
         row(primary(tr('k0541'),install),button(tr('k0542'),()=>change(['inspect',...sourceArgs()])),
           button(tr('k0543'),()=>change(['validate',...sourceArgs()])))),editor,
@@ -82,15 +83,19 @@
   }
 
   async function watch(ctx,job){
-    const {show,call,tick,go}=ctx
+    const {show,call,tick,go,live}=ctx
     const destination=ctx.name
-    let ended=false
+    const backOpts={}
+    if(ctx.scope)backOpts.scope=ctx.scope
+    if(ctx.area)backOpts.area=ctx.area
+    let ended=false,seq=0
     const read=async()=>{
       if(ended)return
+      const id=++seq
       const data=await call('manage/poll',{job})
-      if(data.active)return
+      if(ended||!live()||id!==seq||data.active)return
       ended=true
-      show(row(backTo(tr('k0547'),()=>go(destination))),data.cancelled?empty(tr('k0548')):resultBox(tr('k0549'),data.result))
+      show(row(backTo(tr('k0547'),()=>go(destination,backOpts))),data.cancelled?empty(tr('k0548')):resultBox(tr('k0549'),data.result))
     }
     show(card(title(tr('k0550')),small(tr('k0551')),
       row(danger(tr('k0552'),async()=>{
@@ -99,7 +104,7 @@
         await read()
       }))))
     await read()
-    tick(read,900)
+    if(!ended)tick(()=>!ended&&read(),900)
   }
   const jobs=async(ctx,area)=>{
     const entries=(await ctx.call('manage/jobs')).filter(j=>j.area===area)
@@ -116,6 +121,19 @@
       run('grants').catch(()=>[]),
       call('backend/info'),
     ])
+    const sandboxStateLabel=st=>({
+      active:tr('k1787'),
+      inactive:tr('k1788'),
+      disabled:tr('k0077'),
+      degraded:tr('k1799'),
+    })[String(st||'').toLowerCase()]||st||tr('k1788')
+    const sandboxDetailText=raw=>{
+      const text=String(raw||'').trim()
+      if(!text)return ''
+      if(text.toLowerCase()==='confinement works')return tr('k1797')
+      if(text==='Not checked; the selected Shell backend starts on its first command.')return tr('k1798')
+      return text
+    }
     const sandbox=info?.sandbox||{state:'inactive',requested:false,mechanism:'',reasons:[]}
     const grantList=Array.isArray(grants)?grants:[]
     const eventList=Array.isArray(data?.events)?data.events:[]
@@ -136,27 +154,10 @@
       notify(enable?tr('k1780')+chosen+tr('k1781'):tr('k1782'))
       await go('sandbox')
     }
-    const localizeSandboxState=raw=>{
-      const key=String(raw||'').trim().toLowerCase()
-      if(key==='active')return tr('k1787')
-      if(key==='inactive')return tr('k1788')
-      if(key==='disabled'||key==='off')return tr('k1794')
-      if(key==='degraded'||key==='partial')return tr('k1795')
-      return raw||tr('k1788')
-    }
-    const localizeSandboxDetail=raw=>{
-      const text=String(raw||'').trim()
-      if(!text)return ''
-      const lower=text.toLowerCase()
-      if(lower==='confinement works')return tr('k1796')
-      if(lower==='not checked; the selected shell backend starts on its first command.')return tr('k1797')
-      if(lower==='not checked')return tr('k1798')
-      return text
-    }
     const restartBackend=async()=>{
       if(!confirm(tr('k1783')))return
       const res=await call('bridge/restartWorker',{})
-      const st=localizeSandboxState(res?.sandbox?.state||'inactive')
+      const st=sandboxStateLabel(res?.sandbox?.state||'inactive')
       notify(tr('k1784')+st)
       await go('sandbox')
     }
@@ -165,13 +166,12 @@
       const r=await run('probe',{confirm:true,background:true})
       await go('sandbox',{job:r.job})
     }
-    show(row(name(tr('k0557')),code(localizeSandboxState(sandbox.state)),small(sandbox.mechanism||''),filler(),jump('settings',tr('k0558'),{filter:'sandbox.'})),
+    show(row(name(tr('k0557')),code(sandboxStateLabel(sandbox.state)),small(sandboxDetailText(sandbox.mechanism)),filler(),jump('settings',tr('k0558'),{filter:'sandbox.'})),
       sandbox.requested&&sandbox.state!=='active'?warn(tr('k0559')):null,
       needsRestart?warn(tr('k1785')):null,
-      (sandbox.reasons||[]).map(reason=>small(reason)),small(tr('k0560')),
+      (sandbox.reasons||[]).map(reason=>small(sandboxDetailText(reason))),small(tr('k0560')),
       card(
-        row(name(tr('k1786')),filler(),
-          code(activeNow?tr('k1787'):tr('k1788'))),
+        row(name(tr('k1786')),filler(),code(activeNow?tr('k1787'):tr('k1788'))),
         row(backendPicker,
           enabledNext
             ?danger(tr('k1789'),()=>applyToggle(false))
@@ -181,7 +181,7 @@
             :button(tr('k1792'),restartBackend))),
       row(name(tr('k0561')),code(data?.selected_backend||tr('k0562'))),
       Object.entries(backends).map(([key,r])=>card(row(name(key),code(r.supported?tr('k0563'):tr('k0564'))),
-        small(localizeSandboxDetail(r.live_check||r.mechanism)))),more(tr('k0565'),pre(data)),
+        small(sandboxDetailText(r.live_check||r.mechanism)))),more(tr('k0565'),pre(data)),
       row(button(tr('k0566'),probe),jump('approval')),await jobs(ctx,'sandbox'),
       eventList.length?card(title(tr('k1793')),pre(eventList)):null,
       title(tr('k0567')),grantList.length?grantList.map(g=>card(row(code(g.kind),name(g.path),filler(),

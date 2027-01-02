@@ -2,7 +2,7 @@
   const tr=globalThis.__DSH_ICODE_I18N__.t
   const api=window.dshIcode
   if(!api?.isIcode)return
-  const {pages,service,close,copyButton,action,backTo,pauseButton,download,notify,e,p,small,row,stack,card,title,pre,more,field,
+  const {pages,service,copyButton,action,backTo,pauseButton,download,notify,error,e,p,small,row,stack,card,title,pre,more,field,
     input,select,button,primary,danger,jump,empty,warn,code,name,filler,choice,tiles,stat,form,table,fmt,when}=api.panel
   const groups=(object)=>stack(Object.entries(object).map(([key,items])=>row(name(key),items.map(code))))
   const details=(label,items)=>items&&(Array.isArray(items)?items.length:Object.keys(items).length)?
@@ -80,12 +80,14 @@
     show(row(query,count,pause),list)
     draw()
   }
-  pages.tasks=async({show,session,tick,go,jobId,from,tab})=>{
+  pages.tasks=async({show,session,tick,live,go,jobId,from,tab})=>{
     if(jobId){
       const log=pre(''),info=row(),actions=row()
-      let latest
+      let latest,seq=0
       const reload=async()=>{
+        const id=++seq
         const {job,text,logPath,from:offset,next}=await session('jobLog',{jobId,from})
+        if(!live()||id!==seq)return
         const total=job.output.total
         if(latest===job.status+total)return
         latest=job.status+total
@@ -99,7 +101,10 @@
         if(offset)actions.append(action('chevron-left',tr('k0736'),()=>jumpTo(Math.max(0,offset-131072))))
         if(next<total)actions.append(action('chevron-right',tr('k0737'),()=>jumpTo(next)))
         if(from!==undefined)actions.append(button(tr('k0738'),()=>jumpTo()))
-        if(job.status==='running')actions.append(danger(tr('k0739'),()=>session('controlAction',{action:'stopJob',id:jobId})))
+        if(job.status==='running')actions.append(danger(tr('k0739'),async()=>{
+          await session('controlAction',{action:'stopJob',id:jobId})
+          await reload()
+        }))
       }
       show(info,log,actions)
       await reload()
@@ -109,13 +114,16 @@
     const controls=stack(), history=stack()
     const filter=select([['key',tr('k0740')],['all',tr('k0741')],['tool',tr('k0390')],['sub',tr('k0362')],['issue',tr('k0742')],['compact',tr('k0743')]])
     filter.setAttribute('aria-label',tr('k0744'))
-    let key=''
+    let key='',seq=0
     const control=async(action,id)=>{
       await session('controlAction',{action,id})
       notify(tr('k0745'))
+      await refresh()
     }
     const refresh=async()=>{
+      const id=++seq
       const status=await session('monitor')
+      if(!live()||id!==seq)return
       const next=JSON.stringify([filter.value,status.running,status.events.at(-1),status.jobs,status.hiddenJobs,status.injections,status.hooks,status.retry,status.paused,status.todos,status.background,status.sleepIds,status.waitId,status.agent,status.modelName,status.stats.turns,status.stats.steps])
       if(next===key)return
       key=next
@@ -162,7 +170,7 @@
         status.jobs.map(t=>row(code(phase(t.status)),t.label,
         button(tr('k0770'),()=>go('tasks',{jobId:t.id})),
         t.status==='running'&&action('stop-fill',tr('k0771'),()=>control('stopJob',t.id))))))
-      const agents=Object.groupBy(events.filter(x=>x.origin==='sub_agent'),x=>x.invocation)
+      const agents=Object.groupBy(events.filter(x=>x.origin==='sub_agent'&&x.invocation),x=>x.invocation)
       const tree=(id,depth=0)=>{
         const rows=agents[id],first=rows.at(-1)
         const parentId=rows.find(r=>r.parent_call_id)?.parent_call_id
@@ -186,7 +194,7 @@
         return box
       }),...(!selected.length?[empty(tr('k0775'))]:[]))
     }
-    filter.onchange=refresh
+    filter.onchange=()=>refresh().catch(err=>{if(live())error(err)})
     show(controls,row(title(tr('k0776')),filter,!tab&&[filler(),jump('requests'),jump('hookLog'),jump('trajectory')]),history)
     await refresh()
     tick(refresh,900)
@@ -216,9 +224,12 @@
     const percent=measured?Math.round(used/capacity*1000)/10:null
     const rows=page.records.map(r=>r.event)
     const calls=rows.filter(r=>r.type==='tool/call')
+    const results=new Map(rows.filter(r=>r.type==='tool/result'&&r.data?.message?.toolCallId).map(r=>[r.data.message.toolCallId,r]))
     const boxes=calls.map(r=>{
-      const result=rows.find(other=>other.type==='tool/result'&&other.data.message.toolCallId===r.data.callId)
-      return more(r.data.name,pre(r.data.arguments),pre(result?.data.message.content||tr('k0785')))
+      const result=results.get(r.data.callId)
+      const content=result?.data?.message?.content
+      const emptyContent=content==null||content===''||(Array.isArray(content)&&!content.length)
+      return more(r.data.name,pre(r.data.arguments),pre(emptyContent?tr('k0785'):content))
     })
     show(row(title(tr('k0786')),filler(),measured&&name(percent===0&&used>0?'< 0.1%':percent+'%')),
       measured?stack(e('progress',{class:'di-context-bar',value:used,max:capacity,'aria-label':tr('k0786')}),
@@ -317,10 +328,13 @@
         if(value)cell.style.setProperty('--amount',(12+Math.round(Math.sqrt(value/max)*38))+'%')
         grid.append(cell)
         if((day+pad)%7===0||day===total){
+          const rem=(day+pad)%7
+          if(rem)for(let i=0;i<7-rem;i++)grid.append(e('span'))
           const a=monday(key),b=dayAt(a,6)
           const sum=bucket(data.days,a,7)
           const label=tr('k0824')+a+tr('k0813')+b+' · '+fmt(sum)+tr('k0815')
-          const week=button(sum.toLocaleString('zh-CN',{notation:'compact',maximumFractionDigits:1}),
+          const loc=globalThis.__DSH_ICODE_I18N__?.active==='zh'?'zh-CN':'en-US'
+          const week=button(sum.toLocaleString(loc,{notation:'compact',maximumFractionDigits:1}),
             ()=>query(a,b),'di-week',label)
           week.setAttribute('aria-label',label)
           grid.append(week)
@@ -344,6 +358,7 @@
         bar.style.setProperty('--amount',100*n/max+'%')
         bar.setAttribute('aria-label',label(i))
         bar.addEventListener('mouseenter',()=>{detail.textContent=label(i)})
+        bar.addEventListener('focus',()=>{detail.textContent=label(i)})
         return bar
       })),row(small('00'),filler(),small('06'),filler(),small('12'),filler(),small('18'),filler(),small('23')),
       small(tr('k0832')))
@@ -386,16 +401,16 @@
       copyButton(tr('k0865'),markdown),jump('trajectory')),
       p(tr('k0866')),pre(markdown))
   }
-  pages.man=async({call,show,args,run})=>{
+  pages.man=async({call,show,args})=>{
     const {commands,extra}=await call('icode/manual')
     const query=input(tr('k0867'),args.replace(/^\//,''))
     const list=stack()
+    const all=[...commands,...Object.entries(extra).map(([name,[description,hint]])=>({name,description,usage:'/'+name+' '+hint}))]
     const draw=()=>{
       const term=query.value.toLowerCase()
-      const all=[...commands,...Object.entries(extra).map(([name,[description,hint]])=>({name,description,usage:'/'+name+' '+hint}))]
-      const result=all.filter(c=>[c.name,c.description,...(c.aliases||[])].some(k=>k.toLowerCase().includes(term)))
+      const result=all.filter(c=>[c.name,c.description,...(c.aliases||[])].some(k=>String(k||'').toLowerCase().includes(term)))
       list.replaceChildren(...result.map(c=>{
-        const block=more([code('/'+c.name),tr('k0263'),c.description],stack(name(c.usage),
+        const block=more([code('/'+c.name),tr('k0263'),c.description||''],stack(name(c.usage),
           c.aliases?.length?small(tr('k0868')+c.aliases.join(tr('k0869'))):null,c.body?pre(c.body):null))
         block.open=result.length===1
         return block
@@ -488,7 +503,7 @@
         d.xp_for_level?d.xp_into_level+' / '+d.xp_for_level+' XP':tr('k0961')),xpInfo)
     }
     update(data)
-    window.addEventListener('icode:buddy',ev=>{if(ev.detail.name)update(ev.detail)},{signal})
+    window.addEventListener('icode:buddy',ev=>{if(ev.detail?.name)update(ev.detail)},{signal})
     api.buddyFloat.bindReply(sessionId,answer,data.persona,signal)
     const ask=async()=>{
       gain.hidden=true
@@ -504,30 +519,40 @@
       row(pet,mute,reset,filler(),small(data.hatched+tr('k0963'))),note,
       form(tr('k0964'),text,()=>go('buddy',{args:'name '+text.value})))
     api.buddyFloat.animate(portrait,data,signal)
-    if(requestPet)await api.buddyFloat.pet(sessionId)
+    if(requestPet){
+      const result=await api.buddyFloat.pet(sessionId,data)
+      if(live()&&result)update(result)
+    }
   }
   pages.theme=async({show,args,go})=>{
     const themes=service('theme')
-    const apply=id=>{themes.setTheme(id);notify(tr('k0965'))}
+    if(!themes)return show(empty(tr('k0969')))
+    const apply=async id=>{await themes.setTheme(id);notify(tr('k0965'))}
     const options=[['system',tr('k0966')],['light',tr('k0967')],['dark',tr('k0968')]]
-    if(options.some(([id])=>id===args))apply(args)
+    if(options.some(([id])=>id===args))await apply(args)
     else if(args)return go('palette',{selected:args})
     show(p(tr('k0969')),row(options.map(([id,label])=>button(label,()=>apply(id)))),
       title(tr('k0970')),['text','code','terminal'].map((role,i)=>{
         const size=input(tr('k0971'),themes.getTheme().fontSizes?.[role]||14,'number')
-        return row([tr('k0972'),tr('k0973'),tr('k0974')][i],size,button(tr('k0975'),()=>themes.setFontSize(role,Number(size.value))))
+        size.min='8';size.max='48'
+        return row([tr('k0972'),tr('k0973'),tr('k0974')][i],size,button(tr('k0975'),async()=>{
+          const n=Number(size.value)
+          if(!Number.isFinite(n)||n<8||n>48)throw new Error(tr('k0971'))
+          await themes.setFontSize(role,n)
+        }))
       }),card(title(tr('k0976')),p(tr('k0977')),jump('palette',tr('k0978'))))
   }
   pages.language=async({show,args})=>{
     const locale=service('locale')
+    if(!locale)return show(empty(tr('k0981')))
     const options=locale.getSnapshot().available||locale.getSnapshot().locales||[{id:'zh',label:tr('k0979')},{id:'en',label:'English'}]
     const apply=async id=>{
-      try{await api.panel.applyLanguage(id);notify(tr('k0980'))}
-      catch(err){api.panel.error?.(err)}
+      await api.panel.applyLanguage(id)
+      notify(tr('k0980'))
     }
     if(args)await apply(args.split('-')[0])
     show(p(tr('k0981')),
-      row(options.map(o=>button(o.label||o.name||o.id||o,()=>{void apply(o.id||o)}))),
+      row(options.map(o=>button(o.label||o.name||o.id||o,()=>apply(o.id||o)))),
       jump('settings',tr('k0982'),{filter:'ui.locale'}))
   }
 })()

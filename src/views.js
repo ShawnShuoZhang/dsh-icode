@@ -40,12 +40,14 @@
   function recentDirectories(target){
     const box=stack()
     const toggle=more(tr('k1373'),box)
+    let seq=0
     toggle.ontoggle=async()=>{
       if(!toggle.open)return
+      const token=++seq
       box.replaceChildren(small(tr('k1374')))
       try{
         const {favorites,recent,limit}=await api.request('workspace/recentDirectories')
-        if(!toggle.isConnected)return
+        if(!toggle.isConnected||!toggle.open||token!==seq)return
         const render=([label,path])=>choice(label,path,()=>{
           target.value=path
           target.dispatchEvent(new Event('input',{bubbles:true}))
@@ -54,7 +56,7 @@
         },tr('k1375'))
         box.replaceChildren(...favorites.map(render),small(limit?tr('k1376'):tr('k1377')),
           ...recent.map(render),...(limit&&!recent.length?[small(tr('k1378'))]:[]))
-      }catch(err){box.replaceChildren(small(err.message))}
+      }catch(err){if(toggle.isConnected&&token===seq)box.replaceChildren(small(err.message))}
     }
     return toggle
   }
@@ -75,7 +77,7 @@
     const fields={title:tr('k1382'),prompt:tr('k0020'),response:tr('k0778'),'tool-call':tr('k0583'),'tool-result':tr('k0691')}
     let search
     const snippet=hit=>{
-      const span=hit.highlights[0],text=hit.snippet
+      const span=hit.highlights?.[0],text=hit.snippet||''
       return p(small(fields[hit.field]),span?[text.slice(0,span.start),e('mark',{},text.slice(span.start,span.end)),
         text.slice(span.end)]:text)
     }
@@ -144,9 +146,10 @@
               if(c)list.append(entry(c,hit))
             }
           }else{
-            status.replaceChildren(small(tr('k1400')+list.childElementCount+tr('k1150')+(frame.complete?'':tr('k1401'))))
+            const matches=list.querySelectorAll('[data-icode-session]').length
+            status.replaceChildren(small(tr('k1400')+matches+tr('k1150')+(frame.complete?'':tr('k1401'))))
             if(frame.hasMore)status.append(button(tr('k1402'),()=>lookup(seen)))
-            if(!list.childElementCount)list.append(empty(tr('k1403')))
+            if(!matches)list.replaceChildren(empty(tr('k1403')))
           }
         }
       }catch(err){if(!cancel.aborted){reset();throw err}}
@@ -213,13 +216,15 @@
       identityCard(info,session),row(button(tr('k1434'),()=>pick(previous)),terminal,
         filler(),primary(tr('k1435'),()=>pick(sessionId))))
   }
-  pages.rename=async({session,show,afterSave})=>{
+  pages.rename=async({session,show,afterSave,live})=>{
     const info=await session('identity')
+    if(!live())return
     const text=input(tr('k1436'),info.custom||'')
     text.placeholder=info.automatic||tr('k1437')
     text.maxLength=140
     const save=async value=>{
       await session('rename',{title:value})
+      if(!live())return
       close()
       if(afterSave)await afterSave()
       notify(value.trim()?tr('k1438'):tr('k1439'))
@@ -228,14 +233,16 @@
       info.custom&&button(tr('k1443'),()=>save(''))),identityCard(info,session))
     text.focus()
   }
-  pages.clear=async({session,sessionId,show,remove,subject,go})=>{
+  pages.clear=async({session,sessionId,show,remove,subject,go,live})=>{
     const {values}=await session('projections')
+    if(!live())return
     const action=remove?tr('k1444'):tr('k1445')
     show(title(subject||values.title||tr('k1385')),
       warn(tr('k1446')),
       row(danger(action,async()=>{
         const replace=!remove||sessionId===api.panel.current()
         const result=await session(replace?'clear':'delete',{confirm:true})
+        if(!live())return
         if(!replace)await go('sessions',{sessionId:api.panel.current()})
         else await choose(result.sessionId)
       }),button(tr('k0259'),close)))
@@ -249,15 +256,18 @@
       result.value=(await session('copy',{args:role.value+' '+(count.value||'all')})).text
     })),result,row(primary(tr('k1450'),()=>copy(result.value)),button(tr('k1451'),()=>result.select())))
   }
-  pages.chdir=async({args,show,session})=>{
+  pages.chdir=async({args,show,session,live})=>{
     const path=input(tr('k1452'),args||(await session('monitor')).cwd)
+    if(!live())return
     show(p(tr('k1453')),row(path,pick(path)),
       recentDirectories(path),
       primary(tr('k1454'),async()=>{const result=await session('chdir',{cwd:path.value,confirm:true})
+        if(!live())return
         await choose(result.sessionId);notify(tr('k0423')+result.cwd)}))
   }
-  pages.workspace=async({args,call,session,show,go,expanded})=>{
+  pages.workspace=async({args,call,session,show,go,expanded,live})=>{
     const {workspaces,current}=await call('workspace/catalog')
+    if(!live())return
     const [op,...tail]=args.trim().split(/\s+/)
     const value=tail.join(' ')
     const active=workspaces.find(w=>w.workspaceId===current)
@@ -266,8 +276,9 @@
     const path=input(tr('k1456'))
     const create=card(title(tr('k1457')),row(fresh,path,pick(path)),recentDirectories(path),primary(tr('k1458'), async()=>{
       const result=await call('workspace/create',{path:path.value,title:fresh.value})
+      if(!live())return
       await service('uiWorkspace').openWorkspace(result.workspace.workspaceId)
-      close()
+      if(live())close()
     }))
     const rows=workspaces.map(w=>{
       const workspaceId=w.workspaceId
@@ -292,17 +303,18 @@
         }))))
       details.open=w.path===expanded||target&&['rename','add-folder','remove-folder','delete','switch'].includes(op)
       return card(row(name(w.title),here&&code(tr('k0270')),!w.native&&small(tr('k1468')),filler(),
-        button(tr('k1384'),async()=>{await service('uiWorkspace').openWorkspace(workspaceId);close()}),
+        button(tr('k1384'),async()=>{await service('uiWorkspace').openWorkspace(workspaceId);if(live())close()}),
         !here&&w.native&&button(tr('k1469'),async()=>{
           if(window.confirm(tr('k1470')+w.path+tr('k0432'))){
-            const out=await session('chdir',{workspaceId,confirm:true});await choose(out.sessionId)
+            const out=await session('chdir',{workspaceId,confirm:true});if(live())await choose(out.sessionId)
           }
         })),p(w.path),details)
     })
     show(row(jump('chdir'),small(tr('k1471'))),create,rows)
   }
-  pages.approval=async({args,session,show,call,refresh})=>{
+  pages.approval=async({args,session,show,call,refresh,live})=>{
     const [state,defaults]=await Promise.all([session('monitor'),call('icode/defaultApproval')])
+    if(!live())return
     const modes=[['manual',tr('k0798'),tr('k1472')],['auto',tr('k0799'),tr('k1473')],
       ['bypass',tr('k0357'),tr('k1474')]]
     show(p(tr('k1475')),
@@ -313,13 +325,14 @@
       choice(label,desc,async()=>{
         if(value!=='manual'&&!window.confirm(tr('k1479')+label+tr('k1480')+desc))return
         await session('approval',{mode:value})
-        close();notify('iCode · '+label)
+        if(live()){close();notify('iCode · '+label)}
       },state.mode===value?tr('k0270'):args===value?tr('k1481'):tr('k1482'))),
       card(title(tr('k1483')),p(tr('k1484')+defaults.newChat+tr('k1485')+defaults.configured+tr('k1486')),
         row(jump('settings',tr('k1487'),{filter:'approval.default_mode'}),
           defaults.configured!=='manual'?button(defaults.newChat==='manual'?tr('k1488'):tr('k1489'),async()=>{
             const mode=defaults.newChat==='manual'?defaults.configured:'manual'
-            if(!confirm(tr('k1490')+mode+tr('k1491')+modes.find(m=>m[0]===mode)[2]))return
+            const desc=modes.find(m=>m[0]===mode)?.[2]||mode
+            if(!confirm(tr('k1490')+mode+tr('k1491')+desc))return
             await call('icode/defaultApproval',{mode,confirm:true})
             await refresh()
           }):null)))
@@ -451,6 +464,7 @@
     const read=quote=>flow?call('workflow/diff',{id:flow,period,quote}):session('diff',{period,quote})
     const data=await read()
     if(!live())return
+    period=data.period
     let commenting=false,anchor
     const refresh=()=>go('diff',{period,flow,split})
     if(!flow){
@@ -539,7 +553,10 @@
               patch.append(e('div',{class:'di-split'},part(old,tr('k1579')),part(current,tr('k1580'))))
             }
           }
-          flush()
+          // Only flush remaining paired +/- lines when the change block ends,
+          // so split-diff chunks across the 1000-line boundary stay aligned.
+          const nextSign=lines[index]?.[0]
+          if(!split||index>=lines.length||(nextSign!=='+'&&nextSign!=='-'))flush()
           if(index<lines.length)patch.append(button(tr('k1581'),ev=>{ev.currentTarget.remove();draw()}))
         }
         draw()
@@ -557,14 +574,14 @@
           copyButton(tr('k1588'),saved.text),button(tr('k1589'),()=>{reviews.delete(key);return refresh()}))))
     }
   }
-  for(const id of ['inject','steer','retry'])pages[id]=async({show,session})=>{
+  for(const id of ['inject','steer','retry'])pages[id]=async({show,session,live})=>{
     const text=area(titles[id])
     show(p({inject:tr('k1590'),steer:tr('k1591'),
       retry:tr('k1592')}[id]),
       form(titles[id],text,async()=>{
         if(id==='retry')await session('retry',{text:text.value})
         else await session('inject',{text:text.value,steer:id==='steer'})
-        close()
+        if(live())close()
       }))
   }
 })()

@@ -9,9 +9,11 @@
   const emacs=new Set(('ctrl+b ctrl+f ctrl+p ctrl+n ctrl+a ctrl+e alt+b alt+f alt+< alt+> ctrl+v alt+v '+
     'ctrl+/ ctrl+_ ctrl+space ctrl+@ ctrl+g ctrl+h ctrl+d alt+d alt+w ctrl+w ctrl+k ctrl+y backspace').split(' '))
   const names={ArrowLeft:'left',ArrowRight:'right',ArrowDown:'down',ArrowUp:'up',' ':'space'}
+  const NAMED_KEY=/^[A-Z][a-zA-Z0-9]+$/
   function stroke(ev){
-    const printable=Array.from(ev.key).length===1&&!ev.ctrlKey&&!ev.altKey&&!ev.metaKey
-    const key=printable?ev.key:(ev.ctrlKey?'ctrl+':ev.altKey?'alt+':'')+(names[ev.key]||ev.key.toLowerCase())
+    const printable=!!ev.key&&!NAMED_KEY.test(ev.key)&&!ev.ctrlKey&&!ev.altKey&&!ev.metaKey
+    const prefix=(ev.ctrlKey?'ctrl+':'')+(ev.altKey?'alt+':'')
+    const key=printable?ev.key:prefix+(names[ev.key]||ev.key.toLowerCase())
     return [key==='ctrl+_'?'ctrl+underscore':key,printable?ev.key:null]
   }
 
@@ -51,7 +53,8 @@
           block={cursor,end:cursor+width}
           text.setSelectionRange(cursor,block.end)
         }else text.setSelectionRange(Math.min(cursor,anchor),Math.max(cursor,anchor),cursor<anchor?'backward':'forward')
-        const y=(text.value.slice(0,cursor).split('\n').length-1)*parseFloat(getComputedStyle(text).lineHeight)
+        const lineHeight=parseFloat(getComputedStyle(text).lineHeight)||22
+        const y=(text.value.slice(0,cursor).split('\n').length-1)*lineHeight
         if(y<text.scrollTop||y+25>text.scrollTop+text.clientHeight)text.scrollTop=Math.max(0,y-text.clientHeight/2)
       }
     }
@@ -130,10 +133,13 @@
         return
       }
       const [key,char]=stroke(ev)
+      if(ev.metaKey||ev.key==='Tab')return
       if(!processing){
-        if(state.mode==='standard'||ev.metaKey||ev.key==='Tab')return
+        if(state.mode==='standard')return
         if(state.mode==='emacs'&&!emacs.has(key))return
-        if(state.mode==='vim'&&(state.acceptsText&&key!=='escape'||key==='ctrl+c'&&text.selectionStart!==text.selectionEnd))return
+        const hasRealSelection=text.selectionStart!==text.selectionEnd&&
+          !(block&&text.selectionStart===block.cursor&&text.selectionEnd===block.end)
+        if(state.mode==='vim'&&(state.acceptsText&&key!=='escape'||key==='ctrl+c'&&hasRealSelection))return
       }
       ev.preventDefault()
       push([key,char])

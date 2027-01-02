@@ -6,6 +6,8 @@ from time import sleep
 from uuid import uuid4
 
 from chrys.service.state.session_migration import plan_session_migration, run_session_migration
+from helpers import safe_err_message
+import i18n
 
 
 def path_for(value):
@@ -79,7 +81,7 @@ class Migration:
             if report.copied and current.destination_dir == self.app.store.sessions_root.resolve():
                 await self.app.refresh()
         except Exception as exc:
-            self.status["error"] = str(exc)
+            self.status["error"] = i18n.translate(safe_err_message(exc))
         finally:
             self.status["running"] = False
 
@@ -110,5 +112,8 @@ class Migration:
         return self.status
 
     async def shutdown(self):
-        if self.task:
-            await self.task
+        if self.task and not self.task.done():
+            await asyncio.wait({self.task}, timeout=5.0)
+            if not self.task.done():
+                self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)

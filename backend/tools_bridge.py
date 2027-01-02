@@ -1,20 +1,19 @@
 """Session-local iCode FunctionTools. No TCP server and no profile changes."""
 import asyncio
 import base64
-from contextvars import ContextVar
-from functools import wraps
 import hashlib
 import importlib
 import re
+from contextvars import ContextVar
+from functools import wraps
 from pathlib import Path
 from urllib.parse import urlparse
 from uuid import uuid4
 
 from chrys.foundation.tool_approval import declare_requires_approval
-from chrys.kernel import FunctionTool, Content, Message, FunctionInvocationContext
+from chrys.kernel import Content, FunctionInvocationContext, FunctionTool, Message
 from chrys.kernel.sessions import ContextProvider
 from chrys.service.tools.result_metadata import tool_result_metadata
-
 
 workflow_tools = ContextVar("dsh_workflow_tools", default=None)
 child_tools = ContextVar("dsh_child_tools", default=None)
@@ -44,7 +43,12 @@ def register_provider(builder, scope):
             cwd = rest[0] if rest else None
             session_id = rest[1] if len(rest) > 1 else None
             occupied = {getattr(tool, "name", None) for tool in shared.tools}
-            provider = DshProvider(bridge, [s for s in schemas if public_name(s["name"]) not in occupied], cwd=cwd, session_id=session_id)
+            provider = DshProvider(
+                bridge,
+                [s for s in schemas if public_name(s["name"]) not in occupied],
+                cwd=cwd,
+                session_id=session_id,
+            )
             if provider.tools:
                 runtime.agent.context_providers.append(provider)
         return runtime
@@ -77,7 +81,7 @@ def _model_visible_error(message):
     """
     try:
         cls = importlib.import_module("chrys.kernel.exceptions").ModelVisibleToolError
-    except Exception:
+    except (ImportError, AttributeError):
         return RuntimeError(message)
     return cls(str(message))
 
@@ -101,9 +105,11 @@ class ToolBridge:
                     "args": args,
                 })
             else:
-                self.send(kind="tool", id=uid, name=name, args=args,
-                          **({"sessionId": session_id} if session_id else {}),
-                          **({"cwd": cwd} if cwd else {}))
+                self.send(
+                    kind="tool", id=uid, name=name, args=args,
+                    **({"sessionId": session_id} if session_id else {}),
+                    **({"cwd": cwd} if cwd else {}),
+                )
             async with asyncio.timeout(300):
                 return await future
         finally:
@@ -128,6 +134,12 @@ class ToolBridge:
                 fut.set_exception(exc)
             else:
                 fut.set_result(message.get("result", ""))
+
+    def close(self, reason="iCode worker shut down"):
+        for fut in list(self.pending.values()):
+            if not fut.done():
+                fut.set_exception(RuntimeError(reason))
+        self.pending.clear()
 
 
 def _normalize_instructions(instructions):
@@ -163,6 +175,23 @@ class DshProvider(ContextProvider):
         if isinstance(metadata, dict):
             metadata["dsh_icode_meta"] = meta
 
+    def _resolve_local_sidebar_target(self, raw, title):
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            path = Path(self.cwd or ".") / path
+        try:
+            resolved = path.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise ValueError("sidebar_open target not found: " + raw) from exc
+        target = str(resolved)
+        if resolved.is_dir():
+            kind = "folder"
+        elif resolved.is_file():
+            kind = "file"
+        else:
+            raise ValueError("sidebar_open target is not a file or folder: " + raw)
+        return kind, target, title or resolved.name or target
+
     def sidebar_open(self, args):
         raw = args.get("target")
         if not isinstance(raw, str) or not raw.strip():
@@ -175,84 +204,80 @@ class DshProvider(ContextProvider):
             if not parsed.hostname:
                 raise ValueError("sidebar_open URL needs a host")
             kind, target = "url", raw
-            if not title:
-                title = parsed.hostname
+            title = title or parsed.hostname
         elif parsed.scheme and not (len(parsed.scheme) == 1 and parsed.scheme.isalpha()):
             # Windows drive letters parse as a one-letter URL scheme (C:\...);
             # they are local paths, not unsupported URL schemes.
             raise ValueError("sidebar_open accepts only local paths or http(s) URLs")
         else:
-            path = Path(raw).expanduser()
-            if not path.is_absolute():
-                path = Path(self.cwd or ".") / path
-            try:
-                target = str(path.resolve(strict=True))
-            except (OSError, RuntimeError) as exc:
-                raise ValueError("sidebar_open target not found: " + raw) from exc
-            if path.is_dir():
-                kind = "folder"
-            elif path.is_file():
-                kind = "file"
-            else:
-                raise ValueError("sidebar_open target is not a file or folder: " + raw)
-            if not title:
-                title = path.name or target
+            kind, target, title = self._resolve_local_sidebar_target(raw, title)
         meta = {"kind": kind, "target": target, "title": title, "delivered": True}
         text = (f'Dispatched the sidebar request to open {kind} "{title}" '
                 f'({target}). Tab visibility is unconfirmed.')
         return {"content": [{"type": "text", "text": text}], "meta": meta}
+
+    @staticmethod
+    def _extract_call_id(context):
+        meta = getattr(context, "metadata", None)
+        return (
+            (meta.get("call_id") if isinstance(meta, dict) else None)
+            or getattr(context, "call_id", None)
+            or getattr(context, "invocation_id", None)
+        )
+
+    async def _invoke_tool(self, name, context, kwargs):
+        if self.native_mode:
+            return await self.bridge.call(
+                name,
+                kwargs,
+                session_id=self.session_id,
+                cwd=self.cwd,
+                native_emit=self.native_emit,
+                call_id=self._extract_call_id(context),
+            )
+        if name == "sidebar_open":
+            # sidebar_open is in better-sidebar, whose native execution needs
+            # a DSH Agent/session. Its wire request is already a pure data
+            # record, so resolve and emit it here for the active iCode cwd and
+            # let the iCode client toolview open the real better-sidebar tab.
+            try:
+                return self.sidebar_open(kwargs)
+            except ValueError as exc:
+                raise _model_visible_error(str(exc)) from exc
+        return await self.bridge.call(name, kwargs, session_id=self.session_id, cwd=self.cwd)
+
+    async def _format_tool_result(self, result):
+        if not isinstance(result, dict):
+            return result
+        if result.get("isError"):
+            metadata = tool_result_metadata.get(None)
+            if isinstance(metadata, dict):
+                metadata["failed"] = True
+        if result.get("meta") is not None:
+            self.attach_meta(result["meta"])
+        items = []
+        for part in result.get("content", []):
+            ptype = part["type"]
+            if ptype == "text":
+                items.append(Content.from_text(part["text"]))
+            elif ptype == "file" and self.media is not None:
+                uploaded = await asyncio.to_thread(self.media.stage, part)
+                _, info, path = self.media.staged.pop(uploaded["receiptId"])
+                items.append(Content.from_text(f"{info['name']} · {info['bytes']} bytes · {path}"))
+            elif ptype in ("image", "file"):
+                items.append(Content.from_data(
+                    data=base64.b64decode(part["data"], validate=True),
+                    media_type=part.get("mediaType", "application/octet-stream"),
+                ))
+        return items
 
     def wrap(self, schema, exposed_name=None):
         name = schema["name"]
         tool_name = exposed_name or public_name(name)
 
         async def invoke(context: FunctionInvocationContext, **kwargs):
-            if self.native_mode:
-                meta = getattr(context, "metadata", None)
-                call_id = (
-                    (meta.get("call_id") if isinstance(meta, dict) else None)
-                    or getattr(context, "call_id", None)
-                    or getattr(context, "invocation_id", None)
-                )
-                result = await self.bridge.call(
-                    name,
-                    kwargs,
-                    session_id=self.session_id,
-                    cwd=self.cwd,
-                    native_emit=self.native_emit,
-                    call_id=call_id,
-                )
-            elif name == "sidebar_open":
-                # sidebar_open is in better-sidebar, whose native execution needs
-                # a DSH Agent/session. Its wire request is already a pure data
-                # record, so resolve and emit it here for the active iCode cwd and
-                # let the iCode client toolview open the real better-sidebar tab.
-                try:
-                    result = self.sidebar_open(kwargs)
-                except ValueError as exc:
-                    raise _model_visible_error(str(exc)) from exc
-            else:
-                result = await self.bridge.call(name, kwargs, session_id=self.session_id, cwd=self.cwd)
-            if not isinstance(result, dict):
-                return result
-            if result.get("isError"):
-                metadata = tool_result_metadata.get(None)
-                if isinstance(metadata, dict):
-                    metadata["failed"] = True
-            if "meta" in result and result["meta"] is not None:
-                self.attach_meta(result["meta"])
-            items = []
-            for part in result.get("content", []):
-                if part["type"] == "text":
-                    items.append(Content.from_text(part["text"]))
-                elif part["type"] == "file" and self.media is not None:
-                    uploaded = await asyncio.to_thread(self.media.stage, part)
-                    _, info, path = self.media.staged.pop(uploaded["receiptId"])
-                    items.append(Content.from_text(f"{info['name']} · {info['bytes']} bytes · {path}"))
-                elif part["type"] in ("image", "file"):
-                    items.append(Content.from_data(data=base64.b64decode(part["data"], validate=True),
-                                 media_type=part.get("mediaType", "application/octet-stream")))
-            return items
+            result = await self._invoke_tool(name, context, kwargs)
+            return await self._format_tool_result(result)
 
         description = schema.get("description", name)
         if not self.native_mode:
@@ -264,6 +289,8 @@ class DshProvider(ContextProvider):
             input_model=parameters,
             func=invoke,
         )
+        # In Mode 1 native bridge, DSH's ReactLoopAgent -> ctx.tools.execute()
+        # enforces DSH approval and dsh-ops guards, so skip duplicate iCode approval.
         if not self.native_mode:
             declare_requires_approval(tool)
         return tool
@@ -295,10 +322,9 @@ class DshProvider(ContextProvider):
                 taken.add(exposed)
                 built.append(self.wrap(schema, exposed_name=exposed))
             self.tools = built
-            self.exposed_names = {tool.name for tool in self.tools}
         else:
             self.tools = [tool for tool in self.tools if tool.name not in occupied]
-            self.exposed_names = {tool.name for tool in self.tools}
+        self.exposed_names = {tool.name for tool in self.tools}
         providers = agent.context_providers
         providers[:] = [p for p in providers if not isinstance(p, DshProvider)]
         if self.tools or self.references or self.instructions or self.runtime_context:

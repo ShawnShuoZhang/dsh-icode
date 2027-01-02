@@ -2,10 +2,8 @@
   const tr=globalThis.__DSH_ICODE_I18N__.t
   const api=window.dshIcode
   if(!api?.isIcode)return
-  const {pages,e,p,small,row,stack,card,title,code,name,filler,choice,empty,warn,field,input,area,select,
-    check,button,action,backTo,primary,danger,more,pre,jump,notify,download,close,pick}=api.panel
-  const print=value=>JSON.stringify(value,null,2)
-  const ask=text=>{if(!confirm(text))throw new Error(tr('k0003'))}
+  const {pages,e,small,row,stack,card,title,code,name,filler,choice,empty,warn,field,input,area,select,
+    check,button,action,backTo,primary,danger,more,pre,jump,notify,pick,print}=api.panel
   function jsonValue(raw,label,empty=null){
     if(!raw.trim())return empty
     try{return JSON.parse(raw)}catch{throw new Error(label+tr('k0289'))}
@@ -29,9 +27,18 @@
       if(kept){
         element.placeholder=tr('k0290')
         forget=check(tr('k0291'))
+        if(disabled)forget.box.disabled=true
+        forget.box.addEventListener('change',()=>{
+          if(forget.box.checked){element.value='';element.disabled=true}
+          else if(!disabled)element.disabled=false
+        })
+        element.addEventListener('input',()=>{
+          if(element.value&&forget.box.checked)forget.box.checked=false
+        })
       }
       if(number)element.step=options.step||'any'
-      node=field(label,stack(element,forget?.node))
+      // Avoid nesting forget's <label> inside field()'s <label>.
+      node=forget?e('div',{class:'di-field'},e('span',{},label),stack(element,forget.node)):field(label,stack(element))
       read=()=>{
         const raw=element.value
         if(kept&&forget.box.checked)return json?options.empty??null:''
@@ -44,7 +51,7 @@
       }
     }
     if(disabled)element.disabled=true
-    return {element,node,read}
+    return {element,node,read,forget:forget?.box}
   }
   Object.assign(api.panel,{control,columns,jsonValue})
 
@@ -84,7 +91,7 @@
         list:catalog[kind],disabled:k==='id'&&!!key,multi:kind==='jsonText'?5:0,marker})
       return c.node
     })),label===tr('k0293')?row(button(tr('k0324'),async()=>{
-      ask(tr('k0325'))
+      if(!confirm(tr('k0325')))return
       const response=await discover(read())
       const choices=select(response.items)
       found.replaceChildren(response.items.length?row(choices,button(tr('k0326'),()=>{
@@ -116,11 +123,15 @@
       }
       kind.element.onchange=render
       render()
-      const read=()=>({
-        ...advanced.read(),name:label.read(),transport:kind.read(),enabled:enabled.read(),
-        ...kind.read()==='http'?{url:endpoint.read(),headers:headers.read()}:
-          {command:cmd.read(),args:args.read(),cwd:cwd.read(),env:env.read()},
-      })
+      const read=()=>{
+        const extra=advanced.read()
+        if(!extra||typeof extra!=='object'||Array.isArray(extra))throw new Error(tr('k0338')+tr('k0289'))
+        return {
+          ...extra,name:label.read(),transport:kind.read(),enabled:enabled.read(),
+          ...kind.read()==='http'?{url:endpoint.read(),headers:headers.read()}:
+            {command:cmd.read(),args:args.read(),cwd:cwd.read(),env:env.read()},
+        }
+      }
       const node=card(row(label.node,kind.node),enabled.node,stdio,http,
         more(tr('k0339'),advanced.node,small(tr('k0340'))),
         row(testControl(test,label.read),danger(tr('k0341'),()=>{node.remove();forms.splice(forms.indexOf(read),1)})))
@@ -292,7 +303,7 @@
         const form=agent?agentEditor(rec,info,section,test):modelEditor(rec,info,discover,test)
         const save=async use=>{
           const data=form.read()
-          ask(tr('k0424')+label+tr('k0425'))
+          if(!confirm(tr('k0424')+label+tr('k0425')))return
           const addPromptCache=!agent&&(await call('config/promptCache',{...base,data})).offer&&
             confirm(tr('k0426'))
           const result=await call('config/saveProfile',{...base,data,addPromptCache})
@@ -301,7 +312,7 @@
           notify(tr('k0427')+result.key+tr('k0428'))
         }
         const remove=async()=>{
-          ask(rec.builtin?tr('k0429'):tr('k0430')+label+tr('k0431')+rec.key+tr('k0432'))
+          if(!confirm(rec.builtin?tr('k0429'):tr('k0430')+label+tr('k0431')+rec.key+tr('k0432')))return
           await call('config/removeProfile',{...base,reset:rec.builtin})
           await open()
         }
@@ -328,25 +339,28 @@
       query.oninput=draw
       draw()
       show(row(query,primary(tr('k0434')+label,()=>open({edit:''}))),row(action('settings',tr('k0452'),()=>go('settings',{args:'models'}),{showLabel:true}),
-        action('refresh',tr('k0453'),()=>run('/reload'),{showLabel:true})),rows)
+        action('refresh',tr('k0453'),async()=>{await run('/reload');await open()},{showLabel:true})),rows)
     }
   }
   pages.agents=profilePage('agent')
   pages.models=profilePage('model')
-  pages.mcp=async({call,go,show})=>{
+  pages.mcp=async({call,go,show,live})=>{
     const {agent,agents}=await call('config/profiles')
     const {sources}=await call('config/mcpImportPreview')
     const source=select(sources),target=select(agents.map(a=>[a.key,a.name]),agent)
     const list=stack()
+    let seq=0
     const preview=async()=>{
       if(!confirm(tr('k0454')))return
+      const id=++seq
       const values={source:source.value,key:target.value,confirm:true}
       const r=await call('config/mcpImportPreview',values)
+      if(id!==seq||!live())return
       const boxes=r.items.map(item=>check(item.name))
       const write=async()=>{
         const selected=r.items.filter((item,i)=>boxes[i].box.checked).map(item=>item.id)
         if(!selected.length)throw new Error(tr('k0455'))
-        ask(tr('k0456')+selected.length+tr('k0457')+values.key+tr('k0458'))
+        if(!confirm(tr('k0456')+selected.length+tr('k0457')+values.key+tr('k0458')))return
         await call('config/mcpImport',{...values,revision:r.revision,selected})
         await go('agents',{edit:values.key,section:'mcp'})
         notify(tr('k0459'))
@@ -359,7 +373,7 @@
             small(item.source),item.warnings.map(warn),item.preview&&more(tr('k0463'),pre(item.preview)))
         }),r.items.length?primary(tr('k0464'),write):null))
     }
-    source.onchange=target.onchange=()=>list.replaceChildren()
+    source.onchange=target.onchange=()=>{seq++;list.replaceChildren()}
     show(small(tr('k0465')),
       card(title(tr('k0466')),row(field(tr('k0467'),source),field(tr('k0468'),target),button(tr('k0469'),preview)),list),
       agents.map(a=>choice(a.name+(a.key===agent?tr('k0470'):''),a.mcp.join(' · ')||tr('k0471'),

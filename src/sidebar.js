@@ -7,18 +7,20 @@
   // DSH owns the session panel, per-session selection and background jobs.
   // Only publish native todos and paused children, and only while observed.
   const listeners=new Set()
+  const ACTIVITY_KINDS=new Set(['TodoListUpdated','InvocationPaused','InvocationResumed','InvocationAborted','InvocationCascadeAborted','TurnStarted'])
   function observe(sessionId){
     let rows=[],snapshot='',timer,pending=false,dirty=false
     const subs=new Set()
     const action={kind:'goto',onClick:()=>open('tasks',{sessionId})}
+    const isActiveForSession=()=>api.isIcodeSession?api.isIcodeSession(sessionId):api.selected()
     const sync=async()=>{
       timer=null
-      if(!subs.size||document.hidden||!api.selected())return
+      if(!subs.size||document.hidden||!isActiveForSession())return
       if(pending){dirty=true;return}
       pending=true
       try{
         const data=await request('session/sidebar',{sessionId,tab:'tasks'})
-        if(!subs.size||!api.selected())return
+        if(!subs.size||!isActiveForSession())return
         const {todos=[],paused=[]}=data
         const next=JSON.stringify([todos,paused])
         if(next===snapshot)return
@@ -27,7 +29,7 @@
         rows=todos.map((t,i)=>({id:'todo-'+i,text:t.content,status:states[t.status]||'waiting',
           time:null,action,details:{statusText:t.status==='in_progress'?t.active_form:undefined}}))
         if(paused.length)rows.unshift({id:'paused',text:paused.length+tr('k1125'),status:'attention',time:null,action})
-        for(const fn of subs)fn()
+        for(const fn of [...subs]){try{fn()}catch{}}
       }catch{ /* A closing draft or connection may have gone away. */ }
       finally{
         pending=false
@@ -35,15 +37,17 @@
       }
     }
     const refresh=()=>{
-      if(!timer&&subs.size)timer=setTimeout(sync,80)
+      if(!timer&&subs.size&&!document.hidden)timer=setTimeout(sync,80)
     }
     const changed=id=>{if(id===sessionId)refresh()}
-    const status=event=>{if(event.detail.text==='')changed(event.detail.id)}
+    const status=event=>{if(event.detail?.text==='')changed(event.detail.id)}
+    const reset=event=>{if(event.detail?.id===sessionId)refresh()}
     return {getSnapshot:()=>rows,subscribe:fn=>{
       subs.add(fn)
       if(subs.size===1){
         listeners.add(changed)
         window.addEventListener('icode:status',status)
+        window.addEventListener('icode:history-reset',reset)
         window.addEventListener('icode:show',refresh)
         document.addEventListener('visibilitychange',refresh)
         refresh()
@@ -53,6 +57,7 @@
         if(subs.size)return
         listeners.delete(changed)
         window.removeEventListener('icode:status',status)
+        window.removeEventListener('icode:history-reset',reset)
         window.removeEventListener('icode:show',refresh)
         document.removeEventListener('visibilitychange',refresh)
         clearTimeout(timer)
@@ -61,7 +66,7 @@
     }}
   }
   api.sidebar={observe,changed:(id,kind)=>{
-    if(['TodoListUpdated','InvocationPaused','InvocationResumed','InvocationAborted','InvocationCascadeAborted','TurnStarted'].includes(kind)){
+    if(ACTIVITY_KINDS.has(kind)){
       for(const fn of listeners)fn(id)
     }
   }}

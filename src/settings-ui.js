@@ -5,21 +5,7 @@
   const api=window.dshIcode
   if(!api?.isIcode)return
   const {pages,e,small,row,stack,code,input,select,control,check,button,primary,empty,
-    pick,warn,notify,service,icon}=api.panel
-  const lazyMap=resolvers=>new Proxy(resolvers,{
-    get(o,k){
-      if(typeof k!=='string'||!Object.hasOwn(o,k))return undefined
-      const v=o[k]
-      return typeof v==='function'?v():v
-    },
-    has(o,k){return Object.hasOwn(o,k)},
-    ownKeys(o){return Reflect.ownKeys(o)},
-    getOwnPropertyDescriptor(o,k){
-      if(typeof k!=='string'||!Object.hasOwn(o,k))return undefined
-      const v=o[k]
-      return {configurable:true,enumerable:true,value:typeof v==='function'?v():v}
-    },
-  })
+    pick,warn,notify,error,service,icon,print}=api.panel
   const getTabs=()=>[
     ['general',tr('k1054'),['app','ui','log','otel','workspace','history'],'settings'],
     ['models',tr('k1055'),['agent','model','llm','context'],'agent-preset'],
@@ -28,47 +14,62 @@
     ['tools',tr('k0390'),['tools'],'cordis-plugin'],
     ['notifications',tr('k1058'),['notifications'],'mail-unread'],
   ]
-  const groupNames=lazyMap({
-    ui:()=>tr('k0976'),app:()=>tr('k0975'),workspace:()=>tr('k0624'),history:()=>tr('k1059'),log:()=>tr('k0120'),otel:()=>tr('k1060'),
-    model:()=>tr('k0860'),agent:()=>tr('k1061'),context:()=>tr('k0743'),llm:()=>tr('k1062'),
-    approval:()=>tr('k0631'),workdir:()=>tr('k0862'),sandbox:()=>tr('k0632'),session:()=>tr('k1063'),trajectory:()=>tr('k0630'),
-    storage:()=>tr('k1064'),rollback:()=>tr('k0628'),mutations:()=>tr('k0627'),tools:()=>tr('k1065'),notifications:()=>tr('k1066'),
-    'notifications.events':()=>tr('k1067'),'notifications.delivery':()=>tr('k1068'),'tools.web_search':()=>tr('k0349'),
-    'tools.web_fetch':()=>tr('k1069'),'tools.web_egress':()=>tr('k1070'),'tools.ask_user':()=>tr('k0020'),'sandbox.files':()=>tr('k1071'),
+  const getGroupNames=()=>({
+    ui:tr('k0976'),app:tr('k0975'),workspace:tr('k0624'),history:tr('k1059'),log:tr('k0120'),otel:tr('k1060'),
+    model:tr('k0860'),agent:tr('k1061'),context:tr('k0743'),llm:tr('k1062'),
+    approval:tr('k0631'),workdir:tr('k0862'),sandbox:tr('k0632'),session:tr('k1063'),trajectory:tr('k0630'),
+    storage:tr('k1064'),rollback:tr('k0628'),mutations:tr('k0627'),tools:tr('k1065'),notifications:tr('k1066'),
+    'notifications.events':tr('k1067'),'notifications.delivery':tr('k1068'),'tools.web_search':tr('k0349'),
+    'tools.web_fetch':tr('k1069'),'tools.web_egress':tr('k1070'),'tools.ask_user':tr('k0020'),'sandbox.files':tr('k1071'),
   })
-  const source=lazyMap({DEFAULT:()=>tr('k0443'),USER:()=>tr('k1072'),WORKDIR:()=>tr('k0862'),ENV:()=>tr('k1073'),CLI:()=>tr('k1074'),SESSION:()=>tr('k1057')})
-  const applies=lazyMap({LIVE:()=>tr('k1075'),RELOAD:()=>tr('k1076'),RESTART:()=>tr('k1077')})
-  const labels=lazyMap({'approval.baseline_learning_interval_replies':()=>tr('k1078'),'model.role.buddy':()=>tr('k1079')})
-  const choices=lazyMap({system:()=>tr('k0966'),'zh-Hans':()=>tr('k0979'),en:'English',standard:()=>tr('k0473'),manual:()=>tr('k0798'),auto:()=>tr('k1080'),
-    bypass:()=>tr('k0357'),off:()=>tr('k0077'),on:()=>tr('k1081'),local:()=>tr('k1082'),remote:()=>tr('k1083'),refuse:()=>tr('k1084'),warn:()=>tr('k1085'),
-    guarded:()=>tr('k1086'),host:()=>tr('k1087'),offline:()=>tr('k1088')})
-  const print=value=>JSON.stringify(value,null,2)
-  const ask=text=>confirm(text)
+  const getSource=()=>({DEFAULT:tr('k0443'),USER:tr('k1072'),WORKDIR:tr('k0862'),ENV:tr('k1073'),CLI:tr('k1074'),SESSION:tr('k1057')})
+  const getApplies=()=>({LIVE:tr('k1075'),RELOAD:tr('k1076'),RESTART:tr('k1077')})
+  const getLabels=()=>({'approval.baseline_learning_interval_replies':tr('k1078'),'model.role.buddy':tr('k1079')})
+  const getChoices=()=>({system:tr('k0966'),'zh-Hans':tr('k0979'),en:'English',standard:tr('k0473'),manual:tr('k0798'),auto:tr('k1080'),
+    bypass:tr('k0357'),off:tr('k0077'),on:tr('k1081'),local:tr('k1082'),remote:tr('k1083'),refuse:tr('k1084'),warn:tr('k1085'),
+    guarded:tr('k1086'),host:tr('k1087'),offline:tr('k1088')})
   function group(title,nodes){
     return e('section',{class:'di-pref-group'},e('h4',{},title),e('div',{class:'di-pref-list'},nodes))
   }
-  function webPreferences(){
+  function webPreferences(onLocaleChanged){
     const theme=service('theme'),locale=service('locale')
     if(!theme||!locale)return null
     const snapshot=locale.getSnapshot()
     const languages=snapshot.available||snapshot.locales||[{id:'zh',label:tr('k0979')},{id:'en',label:'English'}]
-    const language=select(languages.map(o=>[o.id||o,o.label||o.name||o]),snapshot.active,async()=>{
-      try{await api.panel.applyLanguage(language.value);notify(tr('k0980'))}
-      catch(err){api.panel.error?.(err)}
+    let activeLang=snapshot.active
+    const language=select(languages.map(o=>[o.id||o,o.label||o.name||o]),activeLang,async()=>{
+      const next=language.value
+      language.disabled=true
+      try{
+        await api.panel.applyLanguage(next)
+        activeLang=next
+        notify(tr('k0980'))
+        await onLocaleChanged?.()
+      }catch(err){
+        language.value=activeLang
+        error(err)
+      }finally{language.disabled=false}
     })
     language.setAttribute('aria-label',tr('k1089'))
-    const modes=e('div',{class:'di-appearance'})
-    const render=()=>{
-      const items=[['light',tr('k0967'),'light'],['dark',tr('k0968'),'dark'],['system',tr('k0966'),'followsystem']]
-      modes.replaceChildren(...items.map(([id,label,glyph])=>{
-        const item=button([icon(glyph),label],async()=>{await theme.setTheme(id);render()})
-        item.setAttribute('aria-pressed',String(theme.getTheme().preference===id))
-        return item
-      }))
+    const items=[['light',tr('k0967'),'light'],['dark',tr('k0968'),'dark'],['system',tr('k0966'),'followsystem']]
+    const buttons=items.map(([id,label,glyph])=>{
+      const item=button([icon(glyph),label],async()=>{
+        await theme.setTheme(id)
+        syncAppearance()
+      })
+      item.dataset.mode=id
+      return item
+    })
+    const syncAppearance=()=>{
+      const pref=theme.getTheme().preference
+      for(const item of buttons)item.setAttribute('aria-pressed',String(pref===item.dataset.mode))
     }
-    render()
-    const size=select(Array.from({length:13},(_,i)=>[i+10,i+10+' px']),theme.getTheme().fontSizes?.text||14,
-      ()=>theme.setFontSize('text',Number(size.value)))
+    syncAppearance()
+    const modes=e('div',{class:'di-appearance'},buttons)
+    const size=select(Array.from({length:13},(_,i)=>[i+10,i+10+' px']),theme.getTheme().fontSizes?.text||14,async()=>{
+      try{await theme.setFontSize('text',Number(size.value))}
+      catch(err){error(err)}
+    })
     size.setAttribute('aria-label',tr('k1090'))
     return group(tr('k1091'),[
       e('label',{class:'di-pref-row'},tr('k0637'),language),
@@ -76,13 +77,13 @@
       e('label',{class:'di-pref-row'},stack(tr('k1093'),small(tr('k1094'))),size),
     ])
   }
-  pages.settings=async({args,show,call,go,filter,actions,onDirty,live,contents,scrollTop=0})=>{
+  pages.settings=async({args,show,call,go,filter,actions,onDirty,live,frame,signal,scrollTop=0})=>{
     const data=await call('config/settings')
     if(!live())return
+    const tabs=getTabs(),groupNames=getGroupNames(),source=getSource(),applies=getApplies(),labels=getLabels(),choices=getChoices()
     const query=input(tr('k1095'),filter||'','search')
     const summary=small(),list=e('div',{class:'di-pref-scroll'})
     const navigation=e('nav',{'aria-label':tr('k1096'),class:'di-setting-tabs'})
-    const tabs=getTabs()
     let tab=tabs.some(t=>t[0]===args)?args:'general'
     const models=api.panel.modelOptions(data.models)
     const defaultName=models.find(([id])=>id===data.defaultModel)?.[1]
@@ -97,11 +98,16 @@
         const fallback=active?defaultName:sessionName
         options=[['',fallback?(active?tr('k1097'):tr('k1098'))+fallback:tr('k0443')],...models]
       }
-      if(options&&!options.some(([key])=>key===s.value))options.unshift([s.value,s.value||tr('k0443')])
+      if(options&&s.value!=null&&!options.some(([key])=>key===s.value))options.unshift([s.value,s.value||tr('k0443')])
       const editor=control(label,s.value,{list:options,marker:data.marker,secret:s.private,
         optional:s.kind==='OPTIONAL_INT',number:['FLOAT','INT','OPTIONAL_INT'].includes(s.kind)})
       const reset=check(tr('k1099'))
-      reset.box.onchange=()=>{editor.element.disabled=reset.box.checked;count()}
+      reset.box.onchange=()=>{
+        const off=reset.box.checked
+        editor.element.disabled=off||!!editor.forget?.checked
+        if(editor.forget)editor.forget.disabled=off
+        count()
+      }
       const changed=()=>{
         if(reset.box.checked)return true
         try{return editor.read()!==s.value}catch{return true}
@@ -132,10 +138,10 @@
         s.key==='approval.allow_git_writes'?small(tr('k1107')):null,
         s.key==='approval.default_mode'?small(tr('k1108')):null,
         s.risk==='DANGEROUS'?small(tr('k1109')):null,details)
-      const group=s.key.split('.').slice(0,2).join('.')
+      const subGroup=s.key.split('.').slice(0,2).join('.')
       const category=tabs.find(t=>t[2].includes(s.group))?.[0]||'general'
       view.addEventListener('input',()=>count())
-      return {s,editor,reset,changed,view,category,group:Object.hasOwn(groupNames,group)?group:s.group,
+      return {s,editor,reset,changed,view,category,group:Object.hasOwn(groupNames,subGroup)?subGroup:s.group,
         search:[s.key,label,s.searchLabel,s.group,groupNames[s.group],model?editor.element.title:''].join(' ').toLowerCase()}
     })
     const isDirty=()=>rows.some(item=>item.changed())
@@ -147,27 +153,32 @@
       submit.disabled=!n
       submit.classList.toggle('di-primary',!!n)
     }
+    const reloadRevision=async()=>{
+      if(!live())return
+      const fresh=await call('config/settings')
+      if(live()&&fresh?.revision)data.revision=fresh.revision
+    }
     const draw=()=>{
-      const filter=query.value.trim().toLowerCase()
+      const term=query.value.trim().toLowerCase()
       const groups=new Map()
       for(const item of rows){
-        if(filter?!item.search.includes(filter):item.category!==tab)continue
+        if(term?!item.search.includes(term):item.category!==tab)continue
         if(!groups.has(item.group))groups.set(item.group,[])
         groups.get(item.group).push(item.view)
       }
       for(const item of navigation.children){
-        if(item.dataset.tab===tab&&!filter)item.setAttribute('aria-current','page')
+        if(item.dataset.tab===tab&&!term)item.setAttribute('aria-current','page')
         else item.removeAttribute('aria-current')
       }
-      const web=tab==='general'&&!filter
-      const heading=filter?tr('k1112'):tabs.find(t=>t[0]===tab)[1]
+      const web=tab==='general'&&!term
+      const heading=term?tr('k1112'):tabs.find(t=>t[0]===tab)[1]
       const nodes=[e('h3',{},heading)]
-      if(!data.models.length&&!filter&&(tab==='general'||tab==='models'))nodes.push(
+      if(!data.models.length&&!term&&(tab==='general'||tab==='models'))nodes.push(
         row(warn(tr('k1113')),primary(tr('k1114'),()=>go('models',{edit:''}))))
-      if(web)nodes.push(webPreferences())
+      if(web)nodes.push(webPreferences(reloadRevision))
       if(!groups.size)nodes.push(empty(tr('k1115')))
       for(const [key,items] of groups)nodes.push(group(groupNames[key]||key,items))
-      if(!filter)nodes.push(small(tr('k1116')),
+      if(!term)nodes.push(small(tr('k1116')),
         e('small',{title:data.path},tr('k1117')+rows.length+tr('k1111')))
       list.replaceChildren(...nodes.filter(Boolean))
       list.scrollTop=0
@@ -193,14 +204,15 @@
       const keys=[...Object.keys(updates),...remove]
       if(!keys.length)return notify(tr('k1118'))
       if(updates['approval.allow_git_writes']===true||['auto','bypass'].includes(updates['approval.default_mode'])||
-        rows.some(({s})=>s.risk==='DANGEROUS'&&updates[s.key]===true))
-        if(!ask(tr('k1119')))return
-      if(!ask(tr('k1120')+keys.join('\n')))return
-      const save=cleanup=>call('config/saveSettings',{updates,remove,revision:data.revision,confirm:true,cleanup})
-      const result=await save()
+        rows.some(({s})=>s.risk==='DANGEROUS'&&Object.hasOwn(updates,s.key)&&updates[s.key]!==s.default&&updates[s.key]!==false)){
+        if(!confirm(tr('k1119')))return
+      }
+      if(!confirm(tr('k1120')+keys.join('\n')))return
+      const submitSettings=cleanup=>call('config/saveSettings',{updates,remove,revision:data.revision,confirm:true,cleanup})
+      const result=await submitSettings()
       if(result.cleanup){
-        if(!ask(tr('k1121')+print(result.cleanup)))return
-        const checked=await save(result.cleanup)
+        if(!confirm(tr('k1121')+print(result.cleanup)))return
+        const checked=await submitSettings(result.cleanup)
         if(checked.cleanup)throw new Error(tr('k1122'))
       }
       if(!live())return
@@ -219,11 +231,11 @@
       active.focus({preventScroll:true})
       active.scrollIntoView({block:'nearest',inline:'nearest'})
     }
-    contents.addEventListener('keydown',ev=>{
+    frame.addEventListener('keydown',ev=>{
       if((ev.ctrlKey||ev.metaKey)&&ev.code==='KeyF'){
         ev.preventDefault()
         query.select()
       }
-    })
+    },{signal})
   }
 })()

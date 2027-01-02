@@ -1798,11 +1798,12 @@
     "k1791": "重启后端立即生效",
     "k1792": "重启 iCode 后端",
     "k1793": "最近沙箱拦截/审计事件",
-    "k1794": "已关闭",
-    "k1795": "部分降级",
-    "k1796": "隔离验证通过",
-    "k1797": "尚未检查；所选 Shell 后端将在首次执行命令时启动。",
-    "k1798": "未检查",
+    "k1794": "EventSource API 不可用；实时 iCode 事件推送已停用。",
+    "k1795": "无法打开 /icode/events：",
+    "k1796": "无法流式读取 /icode/events：",
+    "k1797": "隔离检测通过",
+    "k1798": "未预检；所选 Shell 后端将在首次执行命令时启动。",
+    "k1799": "已降级",
     "t0001": "请在 DSH 标签使用{p0}（iCode 标签未提供 {p1}；DSH 原标签不受影响）",
     "t0002": "{p0} (bundled 解包): {p1}",
   }
@@ -3598,18 +3599,22 @@
     "k1791": "Restart backend now",
     "k1792": "Restart iCode backend",
     "k1793": "Recent sandbox events",
-    "k1794": "Disabled",
-    "k1795": "Degraded",
-    "k1796": "Confinement works",
-    "k1797": "Not checked; the selected Shell backend starts on its first command.",
-    "k1798": "Not checked",
+    "k1794": "EventSource API unavailable; live iCode event updates disabled.",
+    "k1795": "Failed to open /icode/events: ",
+    "k1796": "Failed to stream /icode/events: ",
+    "k1797": "Confinement works",
+    "k1798": "Not checked; the selected Shell backend starts on its first command.",
+    "k1799": "Degraded",
     "t0001": "Use the DSH tab for {p0} (the iCode tab does not provide {p1}; the original DSH tab is unaffected)",
     "t0002": "{p0} (bundled unpacked): {p1}",
   }
   let active='zh',rendered='zh',bound=null
   let rawSession=null,rawLocal=null
-  try{rawSession=root.sessionStorage}catch{}
-  try{rawLocal=root.localStorage}catch{}
+  const isBrowser=!!(root.window&&root.document&&typeof root.window==='object'&&typeof root.document==='object')
+  if(isBrowser){
+    try{rawSession=root.sessionStorage}catch{}
+    try{rawLocal=root.localStorage}catch{}
+  }
   function normalize(value){
     const id=String(value??'').trim().toLowerCase().replace(/_/g,'-')
     if(id==='zh'||id==='zh-hans'||id==='zh-cn'||id.startsWith('zh-'))return 'zh'
@@ -3619,16 +3624,14 @@
   }
   function nativeLocale(value){return normalize(value)==='zh'?'zh-Hans':'en'}
   function detect(){
-    try{const hint=rawSession?.getItem(HINT);if(hint)return normalize(hint)}catch{}
-    try{const hint=rawLocal?.getItem(HINT);if(hint)return normalize(hint)}catch{}
     // Node 24 exposes a built-in navigator.language (en-US on Linux CI) even
     // though there is no browser document. Only a real browser-shaped global
     // (both window and document objects) may derive a provisional locale from
-    // documentElement.lang/navigator. Pure Node/module callers keep the
-    // conservative Chinese baseline until a Host or caller explicitly selects
-    // another locale through bindOfficial()/setActive() or storage hints.
-    const browser=!!(root.window&&root.document&&typeof root.window==='object'&&typeof root.document==='object')
-    if(browser){
+    // storage hints or documentElement.lang/navigator. Pure Node/module callers
+    // keep the conservative Chinese baseline until explicitly bound/set.
+    if(isBrowser){
+      try{const hint=rawSession?.getItem(HINT);if(hint)return normalize(hint)}catch{}
+      try{const hint=rawLocal?.getItem(HINT);if(hint)return normalize(hint)}catch{}
       try{const lang=root.document.documentElement?.lang;if(lang)return normalize(lang)}catch{}
       try{const nav=root.navigator?.languages?.[0]||root.navigator?.language;if(nav)return normalize(nav)}catch{}
     }
@@ -3637,7 +3640,7 @@
   active=detect()
   rendered=active
   function interpolate(template,params){
-    if(!params)return template
+    if(!params||typeof params!=='object')return template
     return template.replace(/\{(\w+)\}/g,(match,name)=>Object.hasOwn(params,name)?String(params[name]):match)
   }
   function translate(locale,key,params){
@@ -3652,32 +3655,33 @@
       // `rendered` only records the provisional dictionary the document was
       // built with and decides whether its module-level tables need a rebuild;
       // it must never override the official active locale at runtime.
-      try{return bound(key,params)}catch{}
+      try{
+        const out=bound(key,params)
+        if(out!==undefined&&out!==null)return out
+      }catch{}
     }
     return translate(active,key,params)
   }
   function remember(id){
-    const norm=normalize(id)
-    try{rawSession?.setItem(HINT,norm)}catch{}
-    try{rawLocal?.setItem(HINT,norm)}catch{}
+    const normalized=normalize(id)
+    try{rawSession?.setItem(HINT,normalized)}catch{}
+    try{rawLocal?.setItem(HINT,normalized)}catch{}
+  }
+  function emitLocaleChange(changed){
+    if(changed&&typeof root.dispatchEvent==='function'&&typeof root.CustomEvent==='function'){
+      try{root.dispatchEvent(new root.CustomEvent('icode:locale',{detail:{active,native:nativeLocale(active)}}))}catch{}
+    }
+    return changed
   }
   function bindOfficial(translator,locale){
     const previous=active
     active=normalize(locale);bound=typeof translator==='function'?translator:null
     remember(active)
-    const changed=previous!==active
-    if(changed&&typeof root.dispatchEvent==='function'&&typeof root.CustomEvent==='function'){
-      try{root.dispatchEvent(new root.CustomEvent('icode:locale',{detail:{active,native:nativeLocale(active)}}))}catch{}
-    }
-    return changed
+    return emitLocaleChange(previous!==active)
   }
   function setActive(locale){
     const previous=active;active=normalize(locale)
-    const changed=previous!==active
-    if(changed&&typeof root.dispatchEvent==='function'&&typeof root.CustomEvent==='function'){
-      try{root.dispatchEvent(new root.CustomEvent('icode:locale',{detail:{active,native:nativeLocale(active)}}))}catch{}
-    }
-    return changed
+    return emitLocaleChange(previous!==active)
   }
   const api={NS,ZH,EN,normalize,nativeLocale,translate,t,bindOfficial,setActive,rememberLocale:remember,get active(){return active},get rendered(){return rendered},get native(){return nativeLocale(active)},get bound(){return !!bound}}
   try{Object.defineProperty(root,'__DSH_ICODE_I18N__',{value:api,configurable:true,enumerable:false,writable:false})}catch{root.__DSH_ICODE_I18N__=api}

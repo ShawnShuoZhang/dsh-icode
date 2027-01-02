@@ -184,7 +184,6 @@ def buddy_reply_ui(entry, render):
 def buddy(args, quiet=False):
     from chrys.app.features.buddy.actions import current_buddy, record_pet
     from chrys.app.features.buddy.commands import handle_buddy_command, buddy_card, split_command
-    import i18n
     render = i18n.render
     # The native sidebar still counts a pat when notifications are muted.
     # The slash command has a distinct refusal in that case.
@@ -230,7 +229,8 @@ async def buddy_answer(chat, buddy):
     engine = chat.host.engine if chat.host else None
     if engine is not None and get_current_engine() is engine:
         # pet_reply reads the foreground engine before its first await.
-        return await replies.pet_reply(buddy)
+        async with asyncio.timeout(30):
+            return await replies.pet_reply(buddy)
 
     # A background chat or released history must not borrow the process's
     # foreground conversation. Use the same iCode route explicitly scoped
@@ -249,7 +249,7 @@ async def buddy_answer(chat, buddy):
     profile = profile or chat.app.models.get(chat.model)
     settings = engine.settings if engine else chat.app.settings
     registry = engine.model_registry if engine else chat.app.model_registry
-    if settings.buddy_model_profile:
+    if settings and settings.buddy_model_profile and registry:
         profile = resolve_selectable_profile(registry, settings.buddy_model_profile) or profile
     if isinstance(profile, BoundModelProfile) and engine is not None:
         from chrys.foundation.events.types import Warning
@@ -259,7 +259,7 @@ async def buddy_answer(chat, buddy):
     if not profile or isinstance(profile, BoundModelProfile):
         return ""
     sid = engine.session_id if engine else None
-    history = replies._recent_conversation(engine)
+    history = replies._recent_conversation(engine) if engine is not None else ""
     if not engine and chat.native_id:
         stored = await chat.app.store.load_session_transcript(chat.native_id)
         if stored:
@@ -270,12 +270,13 @@ async def buddy_answer(chat, buddy):
     if history:
         question = f"The conversation so far:\n{history}\n\n{question}"
     route = derive_llm_route_session_id(sid, route_kind="buddy-reply", model_profile=profile) if sid else None
-    async with scoped_client(profile, request_role=RequestRole.PET, session_id=route,
-                             parent_session_id=sid, session_dir=engine.session_dir if engine else None) as client:
-        answer = await get_final_response(
-            client, [Message(role="system", contents=[prompt]), Message(role="user", contents=[question])],
-            stream=profile.stream, options={"model": profile.model_id, **(effective_chat_options(profile) or {})},
-            timeout=profile.http_read_timeout)
+    async with asyncio.timeout(30):
+        async with scoped_client(profile, request_role=RequestRole.PET, session_id=route,
+                                 parent_session_id=sid, session_dir=engine.session_dir if engine else None) as client:
+            answer = await get_final_response(
+                client, [Message(role="system", contents=[prompt]), Message(role="user", contents=[question])],
+                stream=profile.stream, options={"model": profile.model_id, **(effective_chat_options(profile) or {})},
+                timeout=profile.http_read_timeout)
     text = (answer.text or "").strip()
     return replies._REPLY_MARK + " " + text if text else ""
 
@@ -284,27 +285,18 @@ async def interact_buddy(app, req):
     from chrys.app.features.buddy.actions import current_buddy
     from chrys.app.features.buddy.commands import split_command
     from chrys.app.features.buddy.replies import reply_gate
-    import i18n
+    from helpers import resolve_chat_or_fallback
 
-    args = req.get("args", "")
+    raw_args = req.get("args")
+    args = raw_args if isinstance(raw_args, str) else ""
     pet = split_command(args)[0] == "pet"
     quiet = pet and req.get("quiet") is True
     chat = None
     if pet:
-        if callable(getattr(app, "resolve_chat_or_global", None)):
-            chat = await app.resolve_chat_or_global(req)
-        else:
-            sid = str(req.get("sessionId") or "").strip() if isinstance(req, dict) else ""
-            chats = getattr(app, "chats", None)
-            if sid and isinstance(chats, dict) and sid in chats:
-                chat = chats[sid]
-            elif sid and getattr(app, "native_bridge", None) is not None:
-                chat = await app.native_bridge.resolve_chat(sid)
-            elif not isinstance(chats, dict) and sid and callable(getattr(app, "chat", None)):
-                try:
-                    chat = app.chat(sid)
-                except (KeyError, ValueError):
-                    chat = None
+        try:
+            chat = await resolve_chat_or_fallback(app, req)
+        except (KeyError, ValueError):
+            chat = None
     if pet and not reply_gate.acquire(blocking=False):
         raise ValueError("伙伴正在想怎么回答，请稍等。")
     reply = None
@@ -325,7 +317,7 @@ async def interact_buddy(app, req):
             app.publish("$events", {"type": "emit", "event": "icode/buddy", "args": [status]})
         if data["petted"] and quiet:
             return {**data, "source": "muted"}
-        if reply is not None:
+        if reply is not None and data["petted"]:
             data["source"] = "local"
             try:
                 answer = await reply
@@ -338,11 +330,13 @@ async def interact_buddy(app, req):
                 app.debug("Buddy local reply", type(exc).__name__)
         return data
     finally:
-        if reply is not None and not reply.done():
-            reply.cancel()
-            await asyncio.gather(reply, return_exceptions=True)
-        if pet:
-            reply_gate.release()
+        try:
+            if reply is not None and not reply.done():
+                reply.cancel()
+                await asyncio.gather(reply, return_exceptions=True)
+        finally:
+            if pet:
+                reply_gate.release()
 
 
 async def runtime(chat, tools):
@@ -350,7 +344,8 @@ async def runtime(chat, tools):
     from tools_bridge import public_name
     await chat.start()
     details = asdict(chat.host.engine.runtime_details)
-    details["model"].pop("base_url", None)
+    if isinstance(details.get("model"), dict):
+        details["model"].pop("base_url", None)
     return {"session": chat.native_id, "agent": chat.preset, "cwd": chat.cwd,
             "approval": chat.mode, "limit": chat.host.image_send_limit_bytes,
             "dsh_tools": [public_name(t["name"]) for t in chat.selected_tools(tools)],

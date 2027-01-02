@@ -24,8 +24,8 @@ from pathlib import Path
 
 EXPECTED_VERSION = "0.43.0"
 SUPPORTED_VERSIONS = (EXPECTED_VERSION,)
-BASELINE_IMPORT_STATEMENTS = 184
-BASELINE_IMPORT_NAMES = 269
+BASELINE_IMPORT_STATEMENTS = 186
+BASELINE_IMPORT_NAMES = 268
 
 
 class IncompatibleIcode(RuntimeError):
@@ -123,6 +123,10 @@ RUNTIME_EXPORTS = (
     ("chrys.service.mutations.rollback_preview", ("plan_for_target",)),
     ("chrys.service.mutations.diff_entries", ("filter_and_dedupe_entries",)),
     ("chrys.kernel.exceptions", ("ModelVisibleToolError",)),
+    ("chrys.service.profiles.models.options", ("effective_chat_options",)),
+    ("chrys.service.llm.clients", ("scoped_client",)),
+    ("chrys.foundation.util.chrys_headers", ("RequestRole",)),
+    ("chrys.service.llm.one_shot", ("cleanup_response_stream",)),
 )
 
 # Dataclass fields that the plugin reads or writes.  Checked as a subset: a
@@ -245,16 +249,18 @@ def probe_runtime_exports(importer=None):
     return checks
 
 
-def _event_types(events=None):
+def _event_types(events=None, importer=None):
     if events is not None:
         return events
-    return importlib.import_module("chrys.foundation.events.types")
+    load = importer or importlib.import_module
+    return load("chrys.foundation.events.types")
 
 
-def probe_events(events=None):
+def probe_events(events=None, importer=None):
     """Check constructors/fields for approval, hook and question events."""
+    load = importer or importlib.import_module
     try:
-        ev = _event_types(events)
+        ev = _event_types(events, load)
     except Exception as exc:
         return [{"name": "events:chrys.foundation.events.types", "ok": False,
                  "expectedVersion": EXPECTED_VERSION, "detail": f"{type(exc).__name__}: {str(exc)[:180]}"}]
@@ -281,7 +287,7 @@ def probe_events(events=None):
         add(f"fields:{name}", check_fields)
 
     def approval_modes():
-        policy = importlib.import_module("chrys.service.approval.policy")
+        policy = load("chrys.service.approval.policy")
         cls = getattr(policy, "ApprovalMode")
         values = [a.value for a in cls]
         missing = [v for v in ("manual", "auto", "bypass") if v not in values]
@@ -353,7 +359,6 @@ def probe_return_shapes(importer=None):
     add("return:filter_and_dedupe_entries", filter_empty)
 
     def hunks_empty():
-        fn = get_helper("rollback.entries_for_target", load)  # helper available; real check below
         compute = load("chrys.app.tui.widgets.diff_view.compute")
         result = compute.hunks_between([], [])
         if not isinstance(result, (list, tuple)) or result:
@@ -362,7 +367,6 @@ def probe_return_shapes(importer=None):
     add("return:hunks_between", hunks_empty)
 
     def flat_entries():
-        fn = get_helper("rollback.filter_and_dedupe_entries", load)
         entries = load("chrys.service.mutations.diff_entries").DiffFileEntry
         if not dataclasses.is_dataclass(entries):
             raise TypeError("DiffFileEntry is not a dataclass")
@@ -428,7 +432,7 @@ def evaluate(version=None, importer=None, events=None):
     checks.extend(probe_literal_imports(load))
     checks.extend(probe_helpers(load))
     checks.extend(probe_runtime_exports(load))
-    checks.extend(probe_events(events if events is not None else None))
+    checks.extend(probe_events(events if events is not None else None, load))
     checks.extend(probe_return_shapes(load))
     return report_for(version, checks)
 

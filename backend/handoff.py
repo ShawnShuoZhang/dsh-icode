@@ -99,6 +99,8 @@ async def session_action(chat, method, req):
         return {"opened": uid}
     if method != "openTerminal" or not resumable or not can_open_new_chrys_window():
         raise ValueError("当前环境无法打开新终端，可复制恢复命令。")
+    if hasattr(chat, "require_releasable"):
+        chat.require_releasable()
     if chat.host:
         await chat.release()
     if await asyncio.to_thread(occupied, chat):

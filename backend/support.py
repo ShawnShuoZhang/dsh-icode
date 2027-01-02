@@ -58,9 +58,7 @@ def guide_library(locale):
 
 def guide(req):
     raw = req.get("locale") if isinstance(req.get("locale"), str) else None
-    locale = i18n.normalize_locale(raw) if raw else i18n.current_locale()
-    if locale not in ("en", "zh-Hans"):
-        locale = "en"
+    locale = i18n.target_locale(raw)
     library = guide_library(locale)
     if uid := req.get("id"):
         for topic in library["items"]:
@@ -100,7 +98,7 @@ def mermaid_sources(chat):
                 if match := re.match(r"^ {0,3}([`]{3,}|~{3,})\s*([^\s]*)", line):
                     fence = match[1]
                     lines = [] if match[2].casefold() == "mermaid" else None
-            elif line.strip().startswith(fence) and line.strip().strip(fence[0]) == "":
+            elif re.match(rf"^ {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}\s*$", line):
                 if lines:
                     source = "\n".join(lines)
                     size += len(source)
@@ -161,6 +159,8 @@ def logs(req):
                     r"authorization|cookie|http_headers|\b(?:request|response) (?:body|options)\b|api[_-]?key|"
                     r"""['"](?:messages|instructions|prompt|headers|input|credentials|env|result)['"]\s*[:=]|"""
                     r"[?&]\w+=|(?:https?://[^/ ]*@)|\benviron(?:ment)?\s*[:=]", line, re.I):
-                line = key + " · 已隐藏可能含私密字段的日志"
+                stamp_match = re.match(r"^(\d{4}-\d{2}-\d{2}[T ][0-9:.,+-]+Z?\s+)", line)
+                prefix = stamp_match.group(1) if stamp_match else ""
+                line = prefix + key + " · " + i18n.translate("已隐藏可能含私密字段的日志")
             rows.append(line[:2500])
     return {"modules": modules, "cursor": cursor, "lines": sorted(rows)[-450:]}

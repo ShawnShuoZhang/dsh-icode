@@ -43,6 +43,7 @@ function versionFromPackageFile(cli) {
 function probeWrapperVersion(cli) {
   const windows = process.platform === 'win32'
   const env = {...process.env}
+  delete env.ELECTRON_RUN_AS_NODE
   let result
   if (windows) {
     env.DSH_ICODE_CLI_PROBE = cli
@@ -54,7 +55,8 @@ function probeWrapperVersion(cli) {
   }
   if (result.error || result.status !== 0) return null
   const text = `${result.stdout || ''}\n${result.stderr || ''}`
-  const match = /\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/.exec(text)
+  // Reject IPv4 addresses such as 127.0.0.1 by forbidding adjacent dot/digit characters.
+  const match = /(?<![.\d])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)(?![.\d])/.exec(text)
   return match?.[1] || null
 }
 
@@ -75,7 +77,9 @@ function* bundledCandidates() {
   const names = new Set()
   const add = exe => {
     if (!exe) return
-    const resources = join(resolve(exe), '..', 'resources')
+    const resources = process.platform === 'darwin'
+      ? join(resolve(exe), '..', '..', 'Resources')
+      : join(resolve(exe), '..', 'resources')
     names.add(join(resources, 'runtime', 'cli', 'bin', process.platform === 'win32' ? 'dsh.cmd' : 'dsh'))
   }
   add(env.DSH_DESKTOP_EXE)
@@ -117,7 +121,11 @@ export function findCliInfo() {
   }
   const cache = npm_config_cache || (LOCALAPPDATA ? join(LOCALAPPDATA, 'npm-cache') : join(homedir(), '.npm'))
   const npx = join(cache, '_npx')
-  for (const dir of existsSync(npx) ? readdirSync(npx) : []) {
+  let npxEntries = []
+  if (existsSync(npx)) {
+    try { npxEntries = readdirSync(npx) } catch { /* unreadable cache dir */ }
+  }
+  for (const dir of npxEntries) {
     const cli = join(npx, dir, 'node_modules', entry)
     if (existsSync(cli)) { try { return inspectCli(cli) } catch (e) { remember(e) } }
   }
@@ -161,5 +169,8 @@ export function profileFile(name) {
 
 export function isInstalled(name='web') {
   const path = profileFile(name)
-  return existsSync(path) && !!JSON.parse(readFileSync(path, 'utf8')).dsh?.profile?.bundles?.includes('dsh-icode')
+  if (!existsSync(path)) return false
+  const parsed = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''))
+  const bundles = parsed?.dsh?.profile?.bundles
+  return Array.isArray(bundles) && bundles.includes('dsh-icode')
 }

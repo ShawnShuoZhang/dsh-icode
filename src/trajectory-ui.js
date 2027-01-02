@@ -5,8 +5,7 @@
   const api=window.dshIcode
   if(!api?.isIcode)return
   const {pages,action,copyButton,download,notify,e,p,small,row,stack,card,title,pre,more,input,
-    button,primary,empty,warn,code,name,filler,tiles,stat,table,fmt}=api.panel
-  const lazyMap=map=>new Proxy(map,{get:(o,k)=>Object.hasOwn(o,k)?(typeof o[k]==='function'?o[k]():o[k]):undefined})
+    button,primary,empty,warn,code,name,filler,tiles,stat,table,fmt,lazyMap}=api.panel
   const buckets=lazyMap({model:()=>tr('k0266'),tools:()=>tr('k0390'),wait:()=>tr('k1286'),idle:()=>tr('k0746')})
   const rules=lazyMap({'unverified-change':()=>tr('k1287'),'repeated-read':()=>tr('k1288'),
     'failed-attempt-critical-path':()=>tr('k1289'),'retry-token-amplification':()=>tr('k1290'),
@@ -18,7 +17,10 @@
   const coverage=value=>({exact:tr('k1303'),estimated:tr('k1304'),missing:tr('k1305'),unresolved:tr('k1306')})[value]||value
   function findingMetric([key,value],precision){
     if(key==='percentage')return small(tr('k1307')+fmt(value)+'%')
-    if(key==='duration_ms')return small(tr('k1308'),duration({value:value*1e6,precision}))
+    if(key==='duration_ms'){
+      const valid=value!=null&&Number.isFinite(value)&&value>=0
+      return small(tr('k1308'),duration(valid?{value:value*1e6,precision}:{value:null,precision:'missing'}))
+    }
     if(key.endsWith('_ns'))return small(key+' ',duration({value,precision}))
     return small((labels[key]||key)+' '+fmt(value))
   }
@@ -35,7 +37,8 @@
     const keys=row()
     for(const [bucket,label] of Object.entries(buckets)){
       const value=m.wall_time_ns?.[bucket]
-      if(value?.value>0)bar.append(e('span',{'data-bucket':bucket,style:'flex:'+value.value}))
+      if(value?.value>0&&!['unresolved','missing'].includes(value.precision))
+        bar.append(e('span',{'data-bucket':bucket,style:'flex:'+value.value}))
       keys.append(small(e('i',{'data-bucket':bucket}),label+' ',duration(value)))
     }
     return stack(bar,keys)
@@ -101,6 +104,8 @@
     async function reveal(){
       if(!confirm(tr('k1339')))return
       const {id}=await ctx.session('identity')
+      if(!ctx.live())return
+      const pathLine=small()
       const query=input(tr('k1340'),'','search')
       const panel=pre('','di-session-data')
       const actions=row(),status=small()
@@ -114,6 +119,7 @@
         page=result.page
         after=result.after
         const {content,mark,pages,path}=result
+        pathLine.textContent=path
         panel.textContent=content
         panel.scrollTop=0
         status.textContent=tr('k0777')+(page+1)+' / '+pages+tr('k1341')+fmt(result.bytes)+tr('k0731')
@@ -122,9 +128,8 @@
           page+1<pages&&action('chevron-right',tr('k0737'),()=>read({page:page+1})),
           copyButton(tr('k1342'),path,{help:tr('k1343')+path}),action('close',tr('k1344'),()=>{seq++;hide()}),
         ].filter(Boolean))
-        host.replaceChildren(title(tr('k1345')),small(path),row(query,search),row(status,filler(),actions),panel)
         host.hidden=false
-        if(mark>=0){
+        if(mark>=0&&params.search){
           const hit=e('mark',{},params.search)
           panel.replaceChildren(content.slice(0,mark),hit,content.slice(mark+params.search.length))
           hit.scrollIntoView({block:'center'})
@@ -133,6 +138,7 @@
       const search=primary(tr('k1346'),()=>query.value&&read({search:query.value,after}))
       query.oninput=()=>{after=0}
       query.onkeydown=ev=>{if(ev.key==='Enter'&&!ev.isComposing){ev.preventDefault();search.click()}}
+      host.replaceChildren(title(tr('k1345')),pathLine,row(query,search),row(status,filler(),actions),panel)
       await read({page:0})
     }
     hide()
@@ -186,7 +192,9 @@
     if(!flow)formats.push(['turns',tr('k1355')],['csv',tr('k1356')],['findings-csv',tr('k1357')])
     const exportFile=async format=>{
       const file=await fetchData(format)
-      download('icode-'+(flow||sessionId)+'-'+format+(format.endsWith('csv')?'.csv':'.json'),file.content)
+      const csv=format.endsWith('csv')
+      download('icode-'+(flow||sessionId)+'-'+format+(csv?'.csv':'.json'),file.content,
+        csv?'text/csv;charset=utf-8':'application/json')
       if(file.incomplete)notify(tr('k1358'))
     }
     let data,problem
@@ -214,7 +222,7 @@
     if(!ctx.live())return
     const original=!flow&&result.sessionId?archive(ctx):null
     const toolbar=row(row(name(flow?tr('k1361'):tr('k1362')),!flow&&small(list.length+tr('k1328'))),filler(),
-      traceMenus(ctx,original,result.available?formats:[],exportFile))
+      traceMenus?traceMenus(ctx,original,result.available?formats:[],exportFile):null)
     toolbar.classList.add('di-trace-toolbar')
     show(toolbar,original?.host,
       !result.available?empty(tr('k1363')):null,problem&&warn(problem),

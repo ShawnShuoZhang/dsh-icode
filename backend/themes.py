@@ -61,7 +61,12 @@ def _command(req, cwd):
 
 
 def command(req, cwd):
+    import i18n
     try:
         return _command(req, cwd)
     except ThemeStoreError as exc:
-        raise ValueError(exc.display.definition.fallback) from exc
+        try:
+            text = i18n.native_render(exc.display)
+        except Exception:
+            text = exc.display.definition.fallback
+        raise ValueError(text) from exc

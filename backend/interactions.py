@@ -24,6 +24,7 @@ class ApprovalInbox:
         self.deciding = set()
         self.reviews = {}
         self.timers = {}
+        self.expire_tasks = {}
 
     async def subscribe(self):
         for kind in (ev.ApprovalRequest, ev.ApprovalReviewed, ev.ApprovalCancelled):
@@ -42,6 +43,9 @@ class ApprovalInbox:
         handle = self.timers.pop(uid, None)
         if handle:
             handle.cancel()
+        task = self.expire_tasks.pop(uid, None)
+        if task and not task.done():
+            task.cancel()
         if uid in self.visible:
             self.visible.remove(uid)
             self.hide(uid)
@@ -49,6 +53,13 @@ class ApprovalInbox:
     def reset(self):
         for uid in list(self.active):
             self.drop(uid)
+
+    def _schedule_expire(self, uid, request):
+        if uid not in self.active or self.active.get(uid) is not request:
+            return
+        task = asyncio.create_task(self.expire(request))
+        self.expire_tasks[uid] = task
+        task.add_done_callback(lambda t, k=uid: self.expire_tasks.pop(k, None) if self.expire_tasks.get(k) is t else None)
 
     async def receive(self, event):
         uid = event.request_id
@@ -75,23 +86,41 @@ class ApprovalInbox:
         self.visible.add(uid)
         self.show(request)
         seconds = settings.approval_timeout_seconds
-        if seconds and uid not in self.timers and (not request.judging or uid in self.reviews):
+        if seconds and seconds > 0 and (not request.judging or uid in self.reviews):
+            if old := self.timers.pop(uid, None):
+                old.cancel()
             self.timers[uid] = asyncio.get_running_loop().call_later(
-                seconds, lambda: asyncio.create_task(self.expire(request)))
+                seconds, self._schedule_expire, uid, request)
 
     async def expire(self, event):
         if self.active.get(event.request_id) is event:
-            await self.reply(ev.ApprovalResponse(session_id=event.session_id, request_id=event.request_id,
-                             outcome="timeout", approved=False, reason="Human approval request timed out."))
+            try:
+                await self.reply(ev.ApprovalResponse(session_id=event.session_id, request_id=event.request_id,
+                                 outcome="timeout", approved=False, reason="Human approval request timed out."))
+            except Exception:
+                self.drop(event.request_id)
 
     async def reply(self, answer):
         uid = answer.request_id
         if uid not in self.active:
             raise ValueError("审批已结束。")
+        saved_event = self.active[uid]
+        saved_review = self.reviews.get(uid)
+        was_visible = uid in self.visible
         self.deciding.add(uid)
         self.drop(uid)
         try:
             await self.host.event_bus.publish(answer, raise_handler_errors=True)
+        except Exception:
+            # Restore pending approval if publish failed so the user is not deadlocked.
+            if uid not in self.active:
+                self.active[uid] = saved_event
+                if saved_review is not None:
+                    self.reviews[uid] = saved_review
+                if was_visible:
+                    self.visible.add(uid)
+                    self.show(saved_event)
+            raise
         finally:
             self.deciding.discard(uid)
 
@@ -124,24 +153,30 @@ async def file_preview(event):
     from chrys.service.tools.builtins.filesystem import FileToolPreviewError, plan_edit_file, plan_write_file
     if not isinstance(event, ev.ApprovalRequest) or not prompt_details(event)["preview"]:
         raise ValueError("未找到待审批的文件操作")
-    args = event.args
+    args = event.args if isinstance(event.args, dict) else {}
     if event.tool_name == "write_file":
+        if "path" not in args or "content" not in args:
+            raise ValueError("待审批的文件写入参数不完整")
         values = (plan_write_file, args["path"], args["content"], args.get("overwrite", False))
     else:
+        if "path" not in args or "old_string" not in args or "new_string" not in args:
+            raise ValueError("待审批的文件编辑参数不完整")
         values = (plan_edit_file, args["path"], args["old_string"], args["new_string"], args.get("replace_all", False))
     plan = await _plan(*values, workspace_cwd=event.workspace_cwd, file_referent=event.file_referent)
     if isinstance(plan, FileToolPreviewError):
         return {"error": plan.kind}
     if event.tool_name == "write_file":
         if plan.content_only_reason:
-            return {"path": str(plan.resolved_path), "content": plan.display_content}
-        before, after = plan.before_display_content, plan.display_content
+            return {"path": str(plan.resolved_path), "content": (plan.display_content or "")[:500000]}
+        before, after = plan.before_display_content or "", plan.display_content or ""
     else:
-        before, after = plan.before_text, plan.after_text
+        before, after = plan.before_text or "", plan.after_text or ""
     path = str(plan.resolved_path)
 
     def diff():
-        return "\n".join(unified_diff(before.splitlines(), after.splitlines(), path, path, lineterm=""))
+        if len(before) + len(after) > 2_000_000:
+            return ""
+        return "\n".join(unified_diff(before.splitlines(), after.splitlines(), path, path, lineterm=""))[:500000]
     return {"path": path, "patch": await asyncio.to_thread(diff)}
 
 
@@ -152,7 +187,8 @@ def approval_reply(event, req):
         return ev.HookConfirmationResponse(**ids, answer="approved" if approved else "declined")
     if not isinstance(event, ev.ApprovalRequest):
         raise ValueError("此请求不属于工具审批")
-    choice = req.get("remember", "") if approved else ""
+    raw_choice = req.get("remember")
+    choice = raw_choice if approved and isinstance(raw_choice, str) else ""
     if choice and choice not in reuse_choices(event.reuse_offer):
         raise ValueError("iCode 没有为此操作提供该授权范围")
     modified = None
@@ -160,7 +196,9 @@ def approval_reply(event, req):
         if not isinstance(req["prompt"], str) or not req["prompt"].strip():
             raise ValueError("子 Agent 指令不能为空")
         modified = {"prompt": req["prompt"]}
-    return ev.ApprovalResponse(**ids, approved=approved, reason=str(req.get("reason", "")),
+    raw_reason = req.get("reason")
+    reason = "" if raw_reason is None else str(raw_reason)
+    return ev.ApprovalResponse(**ids, approved=approved, reason=reason,
                                modified_args=modified, remember_choice=choice)
 
 

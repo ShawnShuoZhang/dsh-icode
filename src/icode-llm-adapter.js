@@ -2,9 +2,18 @@
 //
 // Advertises iCode's configured model profiles to DSH's model selector and
 // serves pure LLM streaming completions (such as auxiliary session-title or
-// direct provider: 'icode' calls) via `bridge/models` and `bridge/llm-stream`.
+// direct provider: 'icode' calls on standard sessions) via `bridge/models` and
+// `bridge/llm-stream`.
 
 import { randomUUID } from 'node:crypto'
+import {
+  AsyncEventQueue,
+  abortedFinish,
+  errorFinish,
+  normalizeUsage,
+  positiveInt,
+  safeCall,
+} from './bridge-utils.js'
 
 const STREAM_CHUNK_TYPES = new Set([
   'block-start',
@@ -15,85 +24,6 @@ const STREAM_CHUNK_TYPES = new Set([
   'usage',
   'finish',
 ])
-
-class AsyncEventQueue {
-  constructor() {
-    this.items = []
-    this.waiters = []
-    this.closed = false
-  }
-
-  push(value) {
-    if (this.closed) return
-    if (this.waiters.length > 0) {
-      const waiter = this.waiters.shift()
-      waiter.settle({ kind: 'item', value })
-      return
-    }
-    this.items.push(value)
-  }
-
-  close() {
-    if (this.closed) return
-    this.closed = true
-    while (this.waiters.length > 0) {
-      const waiter = this.waiters.shift()
-      waiter.settle({ kind: 'closed' })
-    }
-  }
-
-  next(signal) {
-    if (signal?.aborted) return Promise.resolve({ kind: 'aborted' })
-    if (this.items.length > 0) return Promise.resolve({ kind: 'item', value: this.items.shift() })
-    if (this.closed) return Promise.resolve({ kind: 'closed' })
-    return new Promise(resolve => {
-      const waiter = {
-        settled: false,
-        settle(result) {
-          if (this.settled) return
-          this.settled = true
-          signal?.removeEventListener('abort', onAbort)
-          resolve(result)
-        },
-      }
-      const onAbort = () => {
-        const index = this.waiters.indexOf(waiter)
-        if (index >= 0) this.waiters.splice(index, 1)
-        waiter.settle({ kind: 'aborted' })
-      }
-      signal?.addEventListener('abort', onAbort, { once: true })
-      this.waiters.push(waiter)
-    })
-  }
-}
-
-function nonNegativeInt(value) {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) return undefined
-  return Object.is(value, -0) ? 0 : value
-}
-
-function positiveInt(value) {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) return undefined
-  return value
-}
-
-function normalizeUsage(raw) {
-  if (!raw || typeof raw !== 'object') return null
-  const inputTokens = nonNegativeInt(raw.inputTokens ?? raw.input_tokens) ?? 0
-  const outputTokens = nonNegativeInt(raw.outputTokens ?? raw.output_tokens) ?? 0
-  const totalTokens = nonNegativeInt(raw.totalTokens ?? raw.total_tokens)
-  const cacheReadTokens = nonNegativeInt(raw.cacheReadTokens ?? raw.cache_read_tokens)
-  const cacheWriteTokens = nonNegativeInt(raw.cacheWriteTokens ?? raw.cache_write_tokens)
-  const reasoningTokens = nonNegativeInt(raw.reasoningTokens ?? raw.reasoning_tokens)
-  return {
-    inputTokens,
-    outputTokens,
-    ...(totalTokens !== undefined ? { totalTokens } : {}),
-    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
-    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
-    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
-  }
-}
 
 function normalizeCatalogEntry(raw) {
   if (!raw || typeof raw !== 'object') return null
@@ -171,8 +101,7 @@ async function serializeMessages(messages, attachments, signal) {
         }
         blocks.push({ type: 'text', text: `[Image: ${block.attachment?.name || 'image'}]` })
       } else if (block.type === 'file') {
-        let path
-        try { path = block.attachment ? attachments?.fileHostPath?.(block.attachment) : undefined } catch {}
+        const path = block.attachment ? safeCall(() => attachments?.fileHostPath?.(block.attachment)) : undefined
         const label = [block.attachment?.name || 'file', path].filter(Boolean).join(' · ')
         blocks.push({ type: 'text', text: `[File: ${label}]` })
       }
@@ -187,18 +116,28 @@ async function serializeMessages(messages, attachments, signal) {
   return serialized
 }
 
-function abortedFinish(message = 'Aborted') {
-  return {
-    type: 'finish',
-    reason: { kind: 'aborted', failure: { code: 'ABORTED', message } },
+function parseCatalogReply(reply) {
+  const rawList = Array.isArray(reply)
+    ? reply
+    : Array.isArray(reply?.models)
+      ? reply.models
+      : Array.isArray(reply?.items)
+        ? reply.items
+        : []
+  const entries = new Map()
+  const order = []
+  for (const raw of rawList) {
+    const normalized = normalizeCatalogEntry(raw)
+    if (!normalized || entries.has(normalized.id)) continue
+    entries.set(normalized.id, normalized)
+    order.push(normalized)
   }
-}
-
-function errorFinish(message, code = 'ICODE') {
-  return {
-    type: 'finish',
-    reason: { kind: 'error', failure: { code: code || 'ICODE', message: message || 'iCode LLM stream failed' } },
-  }
+  const defaultId = typeof reply?.defaultModel === 'string'
+    ? reply.defaultModel
+    : typeof reply?.default_model === 'string'
+      ? reply.default_model
+      : ''
+  return { entries, order, defaultModel: defaultId || order[0]?.id || '' }
 }
 
 export class IcodeLlmAdapter {
@@ -212,6 +151,7 @@ export class IcodeLlmAdapter {
     this._defaultModel = ''
     this._loaded = false
     this._inflight = null
+    this._refreshing = null
   }
 
   providerInfo(provider) {
@@ -239,6 +179,15 @@ export class IcodeLlmAdapter {
     return this._defaultModel || ''
   }
 
+  async _fetchAndApplyCatalog(signal) {
+    const reply = await this.worker.call('bridge/models', {}, signal)
+    const { entries, order, defaultModel } = parseCatalogReply(reply)
+    this._entries = entries
+    this._order = order
+    this._defaultModel = defaultModel
+    this._loaded = true
+  }
+
   async _loadCatalog(signal, force = false) {
     signal?.throwIfAborted()
     if (this._loaded && !force) return this._order
@@ -249,35 +198,10 @@ export class IcodeLlmAdapter {
     }
     const load = (async () => {
       try {
-        const reply = await this.worker.call('bridge/models', {}, signal)
-        const rawList = Array.isArray(reply)
-          ? reply
-          : Array.isArray(reply?.models)
-            ? reply.models
-            : Array.isArray(reply?.items)
-              ? reply.items
-              : []
-        const entries = new Map()
-        const order = []
-        for (const raw of rawList) {
-          const normalized = normalizeCatalogEntry(raw)
-          if (!normalized || entries.has(normalized.id)) continue
-          entries.set(normalized.id, normalized)
-          order.push(normalized)
-        }
-        const defaultId = typeof reply?.defaultModel === 'string'
-          ? reply.defaultModel
-          : typeof reply?.default_model === 'string'
-            ? reply.default_model
-            : ''
-        this._entries = entries
-        this._order = order
-        this._defaultModel = defaultId || order[0]?.id || ''
-        this._loaded = true
+        await this._fetchAndApplyCatalog(signal)
       } catch (error) {
         if (signal?.aborted) throw error
         this.logger?.warn?.('[dsh-icode] failed to load iCode model catalog: ' + (error?.message || String(error)))
-        this._loaded = false
       }
     })()
     this._inflight = load
@@ -341,39 +265,32 @@ export class IcodeLlmAdapter {
   }
 
   async refresh(ctx) {
-    this._loaded = false
-    this._entries.clear()
-    this._order = []
-    await this._loadCatalog(undefined, true)
+    if (this._refreshing) return this._refreshing
+    const run = (async () => {
+      let ok = false
+      try {
+        await this._fetchAndApplyCatalog(undefined)
+        ok = true
+      } catch (error) {
+        this.logger?.warn?.('[dsh-icode] failed to load iCode model catalog: ' + (error?.message || String(error)))
+      }
+      if (!ok) return
+      try {
+        ctx?.emit?.('llm/models-updated', this.providerId)
+      } catch (error) {
+        this.logger?.warn?.('[dsh-icode] llm/models-updated emit failed: ' + (error?.message || String(error)))
+      }
+    })()
+    this._refreshing = run
     try {
-      ctx?.emit?.('llm/models-updated', this.providerId)
-    } catch (error) {
-      this.logger?.warn?.('[dsh-icode] llm/models-updated emit failed: ' + (error?.message || String(error)))
+      await run
+    } finally {
+      if (this._refreshing === run) this._refreshing = null
     }
   }
 
-  async *stream(options) {
-    const signal = options?.signal
-    if (signal?.aborted) {
-      yield abortedFinish('Aborted')
-      return
-    }
-    let messages
-    try {
-      messages = await serializeMessages(options?.messages, this.attachments, signal)
-    } catch (error) {
-      if (signal?.aborted) yield abortedFinish('Aborted')
-      else yield errorFinish(error?.message || String(error))
-      return
-    }
-    if (signal?.aborted) {
-      yield abortedFinish('Aborted')
-      return
-    }
-
-    const queue = new AsyncEventQueue()
-    let closeStream = null
-    const requestPayload = {
+  _buildStreamRequest(options, messages) {
+    return {
       model: options.model,
       messages,
       ...(options.system !== undefined ? { system: options.system } : {}),
@@ -390,18 +307,163 @@ export class IcodeLlmAdapter {
       ...(options.reasoningEffort !== undefined ? { reasoningEffort: options.reasoningEffort } : {}),
       ...(options.purpose !== undefined ? { purpose: options.purpose } : {}),
     }
+  }
 
+  _flushBlock(state) {
+    if (!state.openBlock) return null
+    const { index, type, text } = state.openBlock
+    state.openBlock = null
+    return { type: 'block-end', index, block: { type, text } }
+  }
+
+  *_translatePassthroughChunk(state, event) {
+    if (event.type === 'usage') {
+      const normalized = normalizeUsage(event)
+      if (normalized) state.lastUsage = normalized
+      return
+    }
+    if (event.type === 'block-start' && typeof event.index === 'number') {
+      state.nextIndex = Math.max(state.nextIndex, event.index + 1)
+    }
+    if (event.type === 'tool-call-delta') state.emittedToolCalls = true
+    if (event.type === 'finish') {
+      const ended = this._flushBlock(state)
+      if (ended) yield ended
+      if (state.lastUsage) {
+        yield { type: 'usage', usage: state.lastUsage }
+        state.lastUsage = null
+      }
+      state.emittedFinish = true
+      state.stopLoop = true
+    }
+    yield event
+  }
+
+  *_translateDelta(state, event) {
+    const text = typeof event.text === 'string' ? event.text : ''
+    if (!text) return
+    const blockType = event.channel === 'reasoning' || event.channel === 'thinking' ? 'reasoning' : 'text'
+    if (state.openBlock && state.openBlock.type !== blockType) {
+      const ended = this._flushBlock(state)
+      if (ended) yield ended
+    }
+    if (!state.openBlock) {
+      const index = state.nextIndex++
+      state.openBlock = { index, type: blockType, text: '' }
+      yield { type: 'block-start', index, blockType }
+    }
+    state.openBlock.text += text
+    yield {
+      type: blockType === 'reasoning' ? 'reasoning-delta' : 'text-delta',
+      index: state.openBlock.index,
+      text,
+    }
+  }
+
+  *_translateStreamEvent(state, event) {
+    if (STREAM_CHUNK_TYPES.has(event.type)) {
+      yield* this._translatePassthroughChunk(state, event)
+      return
+    }
+    if (event.type === 'delta') {
+      yield* this._translateDelta(state, event)
+      return
+    }
+    if (event.type === 'tool-call') {
+      const ended = this._flushBlock(state)
+      if (ended) yield ended
+      const index = state.nextIndex++
+      const id = String(event.id || event.callId || randomUUID())
+      const name = String(event.name || '')
+      const rawArgs = event.arguments !== undefined ? event.arguments : event.args
+      const argsJson = typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs ?? {})
+      state.emittedToolCalls = true
+      yield { type: 'block-start', index, blockType: 'tool-call' }
+      yield { type: 'tool-call-delta', index, id, name, argumentsDelta: argsJson }
+      yield { type: 'block-end', index, block: { type: 'tool-call', id, name, arguments: argsJson } }
+      return
+    }
+    if (event.type === 'error') {
+      const ended = this._flushBlock(state)
+      if (ended) yield ended
+      state.emittedFinish = true
+      state.stopLoop = true
+      yield errorFinish(event.message || event.error || 'iCode LLM stream failed', event.code)
+      return
+    }
+    if (event.type === 'done' || event.type === 'complete' || event.type === 'turn-end') {
+      if (event.usage) {
+        const normalized = normalizeUsage(event.usage)
+        if (normalized) state.lastUsage = normalized
+      }
+      if (typeof event.finishReason === 'string' && event.finishReason) {
+        state.finishReasonHint = event.finishReason
+      }
+      state.stopLoop = true
+      if (event.status === 'error') {
+        const ended = this._flushBlock(state)
+        if (ended) yield ended
+        state.emittedFinish = true
+        yield errorFinish(event.error || event.message || 'iCode LLM stream failed', event.code)
+      } else if (event.status === 'cancelled') {
+        state.emittedFinish = true
+        yield abortedFinish(event.error || 'Cancelled')
+      }
+    }
+  }
+
+  *_emitFinish(state) {
+    if (state.emittedFinish) return
+    const ended = this._flushBlock(state)
+    if (ended) yield ended
+    if (state.lastUsage) {
+      yield { type: 'usage', usage: state.lastUsage }
+      state.lastUsage = null
+    }
+    const isMaxTokens = state.finishReasonHint === 'length'
+      || state.finishReasonHint === 'max_tokens'
+      || state.finishReasonHint === 'max-tokens'
+    state.emittedFinish = true
+    yield {
+      type: 'finish',
+      reason: isMaxTokens ? { kind: 'max-tokens' } : { kind: state.emittedToolCalls ? 'tool-calls' : 'stop' },
+    }
+  }
+
+  async _openLlmStream(options, signal) {
+    if (signal?.aborted) return { finish: abortedFinish('Aborted') }
+    let messages
     try {
-      closeStream = this.worker.open('bridge/llm-stream', requestPayload, {
+      messages = await serializeMessages(options?.messages, this.attachments, signal)
+    } catch (error) {
+      return { finish: signal?.aborted ? abortedFinish('Aborted') : errorFinish(error?.message || String(error)) }
+    }
+    if (signal?.aborted) return { finish: abortedFinish('Aborted') }
+
+    const queue = new AsyncEventQueue()
+    try {
+      const closeStream = this.worker.open('bridge/llm-stream', this._buildStreamRequest(options, messages), {
         send: value => queue.push({ kind: 'event', value }),
         end: () => queue.push({ kind: 'end' }),
         fail: error => queue.push({ kind: 'fail', error }),
       })
+      return { queue, closeStream }
     } catch (error) {
-      yield errorFinish(error?.message || String(error))
+      queue.close()
+      return { finish: errorFinish(error?.message || String(error)) }
+    }
+  }
+
+  async *stream(options) {
+    const signal = options?.signal
+    const opened = await this._openLlmStream(options, signal)
+    if (opened.finish) {
+      yield opened.finish
       return
     }
 
+    const { queue } = opened
+    let closeStream = opened.closeStream
     const onAbort = () => {
       try { closeStream?.() } catch {}
       closeStream = null
@@ -409,159 +471,42 @@ export class IcodeLlmAdapter {
     }
     signal?.addEventListener('abort', onAbort, { once: true })
 
-    let nextIndex = 0
-    let openBlock = null
-    let lastUsage = null
-    let emittedFinish = false
-    let emittedToolCalls = false
-    let finishReasonHint = null
-
-    const closeOpenBlock = () => {
-      if (!openBlock) return null
-      const block = { type: openBlock.type, text: openBlock.text }
-      const chunk = { type: 'block-end', index: openBlock.index, block }
-      openBlock = null
-      return chunk
+    const state = {
+      nextIndex: 0,
+      openBlock: null,
+      lastUsage: null,
+      emittedFinish: false,
+      emittedToolCalls: false,
+      finishReasonHint: null,
+      stopLoop: false,
     }
 
     try {
-      while (true) {
+      while (!state.stopLoop) {
         const next = await queue.next(signal)
         if (next.kind === 'aborted') {
+          state.emittedFinish = true
           yield abortedFinish('Aborted')
-          emittedFinish = true
           return
         }
-        if (next.kind === 'closed') {
-          break
-        }
+        if (next.kind === 'closed') break
+
         const envelope = next.value
         if (envelope.kind === 'fail') {
-          if (signal?.aborted) {
-            yield abortedFinish('Aborted')
-          } else {
-            yield errorFinish(envelope.error?.message || String(envelope.error))
-          }
-          emittedFinish = true
+          state.emittedFinish = true
+          yield signal?.aborted
+            ? abortedFinish('Aborted')
+            : errorFinish(envelope.error?.message || String(envelope.error))
           return
         }
-        if (envelope.kind === 'end') {
-          break
-        }
+        if (envelope.kind === 'end') break
 
         const event = envelope.value
         if (!event || typeof event !== 'object') continue
-
-        // Direct DSH StreamChunk passthrough.
-        if (STREAM_CHUNK_TYPES.has(event.type)) {
-          if (event.type === 'usage') {
-            const normalized = normalizeUsage(event.usage ?? event)
-            if (normalized) lastUsage = normalized
-            continue
-          }
-          if (event.type === 'block-start' && typeof event.index === 'number') {
-            nextIndex = Math.max(nextIndex, event.index + 1)
-          }
-          if (event.type === 'tool-call-delta') emittedToolCalls = true
-          if (event.type === 'finish') {
-            const ended = closeOpenBlock()
-            if (ended) yield ended
-            if (lastUsage) {
-              yield { type: 'usage', usage: lastUsage }
-              lastUsage = null
-            }
-            emittedFinish = true
-            yield event
-            return
-          }
-          yield event
-          continue
-        }
-
-        // Simplified bridge event translation.
-        if (event.type === 'delta') {
-          const text = typeof event.text === 'string' ? event.text : ''
-          if (!text) continue
-          const blockType = event.channel === 'reasoning' || event.channel === 'thinking' ? 'reasoning' : 'text'
-          if (openBlock && openBlock.type !== blockType) {
-            const ended = closeOpenBlock()
-            if (ended) yield ended
-          }
-          if (!openBlock) {
-            const index = nextIndex++
-            openBlock = { index, type: blockType, text: '' }
-            yield { type: 'block-start', index, blockType }
-          }
-          openBlock.text += text
-          yield {
-            type: blockType === 'reasoning' ? 'reasoning-delta' : 'text-delta',
-            index: openBlock.index,
-            text,
-          }
-          continue
-        }
-
-        if (event.type === 'tool-call') {
-          const ended = closeOpenBlock()
-          if (ended) yield ended
-          const index = nextIndex++
-          const id = String(event.id || event.callId || randomUUID())
-          const name = String(event.name || '')
-          const rawArgs = event.arguments !== undefined ? event.arguments : event.args
-          const argsJson = typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs ?? {})
-          emittedToolCalls = true
-          yield { type: 'block-start', index, blockType: 'tool-call' }
-          yield { type: 'tool-call-delta', index, id, name, argumentsDelta: argsJson }
-          yield { type: 'block-end', index, block: { type: 'tool-call', id, name, arguments: argsJson } }
-          continue
-        }
-
-        if (event.type === 'error') {
-          const ended = closeOpenBlock()
-          if (ended) yield ended
-          emittedFinish = true
-          yield errorFinish(event.message || event.error || 'iCode LLM stream failed', event.code)
-          return
-        }
-
-        if (event.type === 'done' || event.type === 'complete' || event.type === 'turn-end') {
-          if (event.usage) {
-            const normalized = normalizeUsage(event.usage)
-            if (normalized) lastUsage = normalized
-          }
-          if (typeof event.finishReason === 'string' && event.finishReason) {
-            finishReasonHint = event.finishReason
-          }
-          if (event.status === 'error') {
-            const ended = closeOpenBlock()
-            if (ended) yield ended
-            emittedFinish = true
-            yield errorFinish(event.error || event.message || 'iCode LLM stream failed', event.code)
-            return
-          }
-          if (event.status === 'cancelled') {
-            emittedFinish = true
-            yield abortedFinish(event.error || 'Cancelled')
-            return
-          }
-          break
-        }
+        yield* this._translateStreamEvent(state, event)
       }
 
-      if (!emittedFinish) {
-        const ended = closeOpenBlock()
-        if (ended) yield ended
-        if (lastUsage) {
-          yield { type: 'usage', usage: lastUsage }
-        }
-        const isMaxTokens = finishReasonHint === 'length'
-          || finishReasonHint === 'max_tokens'
-          || finishReasonHint === 'max-tokens'
-        const reason = isMaxTokens
-          ? { kind: 'max-tokens' }
-          : { kind: emittedToolCalls ? 'tool-calls' : 'stop' }
-        yield { type: 'finish', reason }
-      }
+      yield* this._emitFinish(state)
     } finally {
       signal?.removeEventListener('abort', onAbort)
       try { closeStream?.() } catch {}

@@ -33,11 +33,7 @@
   }
   function isIcodeSession(sessionId) {
     if (!sessionPresetResolver) return false
-    try {
-      return Boolean(sessionPresetResolver(sessionId))
-    } catch {
-      return false
-    }
+    try { return Boolean(sessionPresetResolver(sessionId)) } catch { return false }
   }
 
   const LONG_RPC = /^(?:workflow\/(?:preview|validate|start|rollback)|manage\/(?:run|plugin)|config\/(?:discoverModels|checkConnection)|icode\/migration)$/
@@ -70,9 +66,9 @@
       ? crypto.randomUUID()
       : String(Date.now()) + '-' + Math.random().toString(36).slice(2)
     const url = new URL('icode/rpc', document.baseURI)
-    let response
+    let body
     try {
-      response = await transportFetch(url.href, {
+      const response = await transportFetch(url.href, {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
@@ -84,27 +80,47 @@
         }),
         signal,
       })
+      if (!response.ok) {
+        let detail = ''
+        try {
+          const errBody = await response.json()
+          detail = errBody?.result?.error?.message || errBody?.error?.message || ''
+        } catch {}
+        throw new Error(detail || tr('k0075'))
+      }
+      body = await response.json()
     } catch (err) {
       if (err?.name === 'TimeoutError') throw new Error(tr('k0074'))
       throw err
     }
-    if (!response.ok) {
-      let detail = ''
-      try {
-        const body = await response.json()
-        detail = body?.result?.error?.message || body?.error?.message || ''
-      } catch {}
-      throw new Error(detail || tr('k0075'))
-    }
-    const body = await response.json()
     const result = body?.result
     if (!result?.ok) throw new Error(result?.error?.message || tr('k0076'))
     return result.value
   }
 
+  let noticeStack = null
+  function ensureNoticeStack() {
+    if (noticeStack?.isConnected) return noticeStack
+    const existing = typeof document?.querySelector === 'function'
+      ? document.querySelector('.di-notice-stack[data-dsh-plugin="dsh-icode"]')
+      : null
+    if (existing) {
+      noticeStack = existing
+      return noticeStack
+    }
+    const stack = document.createElement('div')
+    stack.className = 'di-notice-stack'
+    stack.setAttribute('data-dsh-plugin', 'dsh-icode')
+    stack.setAttribute('data-dsh-part', 'toast-stack')
+    document.body?.append(stack)
+    noticeStack = stack
+    return stack
+  }
+
   function notice(message, positive = false) {
-    if (positive && typeof document?.querySelectorAll === 'function') {
-      for (const prev of document.querySelectorAll('.di-notice-positive:not(.di-buddy-notice)')) {
+    const stack = ensureNoticeStack()
+    if (positive && typeof stack?.querySelectorAll === 'function') {
+      for (const prev of stack.querySelectorAll('.di-notice-positive:not(.di-buddy-notice)')) {
         try { prev.remove() } catch {}
       }
     }
@@ -119,31 +135,70 @@
       close.onclick = () => box.remove()
       box.append(close)
     }
-    let stack = typeof document?.querySelector === 'function'
-      ? document.querySelector('.di-notice-stack')
-      : null
-    if (!stack && document?.body && typeof document.createElement === 'function') {
-      stack = document.createElement('div')
-      stack.className = 'di-notice-stack'
-      stack.setAttribute('data-dsh-plugin', 'dsh-icode')
-      document.body.append(stack)
-    }
-    ;(stack || document.body)?.append(box)
+    stack.append(box)
     return box
   }
 
-  // Clean SSE event channel (/icode/events) over fetch streaming (works uniformly on
-  // Desktop dsh-app://, __DSH_TRANSPORT__.fetch, and Web http://) with EventSource fallback.
-  let eventAbort = null
-  let eventSource = null
-  let reconnectTimer = null
-  let reconnectAttempt = 0
-  let eventConsumers = 0
+  // Declarative server-event dispatcher.
+  const readSid = args => (typeof args[0] === 'string' ? args[0] : (args[0]?.sessionId || args[0]?.id || ''))
+  const emitCustom = (type, detail) => window.dispatchEvent(new CustomEvent(type, { detail }))
 
-  function dispatchServerEvent(rawName, rawData) {
+  const SERVER_EVENT_HANDLERS = {
+    'icode:buddy': args => emitCustom('icode:buddy', args[0]),
+    'icode:workflow': args => {
+      const item = args[0]
+      if (item && typeof item === 'object' && item.key) {
+        if (item.active) flows.set(item.key, item)
+        else flows.delete(item.key)
+      }
+      emitCustom('icode:workflow', item)
+    },
+    'icode:activity': (args, api) => {
+      const sid = readSid(args)
+      const row = typeof args[0] === 'string' ? args[1] : (args[0]?.event ?? args[0]?.row ?? args[0])
+      if (sid && row) api?.panel?.activity?.(sid, row)
+      emitCustom('icode:activity', { sessionId: sid, event: row })
+    },
+    'icode:notification': (args, api) => {
+      const info = args[0]
+      if (info) api?.panel?.alert?.(info)
+      emitCustom('icode:notification', info)
+    },
+    'icode:pending': args => {
+      const sid = readSid(args)
+      const count = typeof args[0] === 'string' ? Number(args[1] || 0) : Number(args[0]?.count || 0)
+      if (sid) {
+        if (count > 0) pending.set(sid, count)
+        else pending.delete(sid)
+      }
+      emitCustom('icode:pending', { sessionId: sid, count })
+    },
+    'icode:history-reset': args => {
+      const sid = readSid(args)
+      if (sid) emitCustom('icode:history-reset', { id: sid, sessionId: sid })
+    },
+    'icode:models-updated': args => emitCustom('icode:models-updated', args[0] ?? null),
+    'llm:models-updated': args => emitCustom('icode:models-updated', args[0] ?? null),
+    'icode:bridge-state': args => emitCustom('icode:bridge-state', args[0] ?? null),
+    'bridge:state': args => emitCustom('icode:bridge-state', args[0] ?? null),
+    'icode:engine-changed': args => emitCustom('icode:engine-changed', args[0] ?? null),
+    'icode:default-engine': args => emitCustom('icode:default-engine', args[0] ?? null),
+    'api-session:status': (args, api) => {
+      const sid = readSid(args)
+      const isRunning = typeof args[0] === 'string' ? Boolean(args[1]) : Boolean(args[0]?.running)
+      if (sid) {
+        if (isRunning) running.add(sid)
+        else running.delete(sid)
+        api?.panel?.status?.(sid, isRunning ? tr('k0094') : '')
+      }
+    },
+  }
+  SERVER_EVENT_HANDLERS['icode:session-status'] = SERVER_EVENT_HANDLERS['api-session:status']
+
+  function decodeServerEvent(rawName, rawData) {
     let payload = rawData
     if (typeof rawData === 'string') {
-      if (!rawData.trim()) return
+      if (!rawData.trim()) return null
       try { payload = JSON.parse(rawData) } catch { payload = rawData }
     }
     let eventName = rawName || ''
@@ -165,77 +220,25 @@
     } else {
       args = payload !== undefined ? [payload] : []
     }
-    if (!eventName) return
-    const normalized = eventName.replace('/', ':')
-    const api = window.dshIcode
-
-    if (normalized === 'icode:buddy') {
-      window.dispatchEvent(new CustomEvent('icode:buddy', { detail: args[0] }))
-      return
-    }
-    if (normalized === 'icode:workflow') {
-      const item = args[0]
-      if (item && typeof item === 'object' && item.key) {
-        if (item.active) flows.set(item.key, item)
-        else flows.delete(item.key)
-      }
-      window.dispatchEvent(new CustomEvent('icode:workflow', { detail: item }))
-      return
-    }
-    if (normalized === 'icode:activity') {
-      const sid = typeof args[0] === 'string' ? args[0] : (args[0]?.sessionId || args[0]?.id || '')
-      const row = typeof args[0] === 'string' ? args[1] : (args[0]?.event ?? args[0]?.row ?? args[0])
-      if (sid && row) api?.panel?.activity?.(sid, row)
-      window.dispatchEvent(new CustomEvent('icode:activity', { detail: { sessionId: sid, event: row } }))
-      return
-    }
-    if (normalized === 'icode:notification') {
-      const info = args[0]
-      if (info) api?.panel?.alert?.(info)
-      window.dispatchEvent(new CustomEvent('icode:notification', { detail: info }))
-      return
-    }
-    if (normalized === 'icode:pending') {
-      const sid = typeof args[0] === 'string' ? args[0] : (args[0]?.sessionId || args[0]?.id || '')
-      const count = typeof args[0] === 'string' ? Number(args[1] || 0) : Number(args[0]?.count || 0)
-      if (sid) {
-        if (count > 0) pending.set(sid, count)
-        else pending.delete(sid)
-      }
-      window.dispatchEvent(new CustomEvent('icode:pending', { detail: { sessionId: sid, count } }))
-      return
-    }
-    if (normalized === 'icode:history-reset') {
-      const sid = typeof args[0] === 'string' ? args[0] : (args[0]?.sessionId || args[0]?.id || '')
-      if (sid) window.dispatchEvent(new CustomEvent('icode:history-reset', { detail: { id: sid, sessionId: sid } }))
-      return
-    }
-    if (normalized === 'icode:models-updated' || normalized === 'llm:models-updated') {
-      window.dispatchEvent(new CustomEvent('icode:models-updated', { detail: args[0] ?? null }))
-      return
-    }
-    if (normalized === 'icode:bridge-state' || normalized === 'bridge:state') {
-      window.dispatchEvent(new CustomEvent('icode:bridge-state', { detail: args[0] ?? null }))
-      return
-    }
-    if (normalized === 'icode:engine-changed') {
-      window.dispatchEvent(new CustomEvent('icode:engine-changed', { detail: args[0] ?? null }))
-      return
-    }
-    if (normalized === 'icode:default-engine') {
-      window.dispatchEvent(new CustomEvent('icode:default-engine', { detail: args[0] ?? null }))
-      return
-    }
-    if (normalized === 'api-session:status' || normalized === 'icode:session-status') {
-      const sid = typeof args[0] === 'string' ? args[0] : (args[0]?.sessionId || args[0]?.id || '')
-      const isRunning = typeof args[0] === 'string' ? Boolean(args[1]) : Boolean(args[0]?.running)
-      if (sid) {
-        if (isRunning) running.add(sid)
-        else running.delete(sid)
-        api?.panel?.status?.(sid, isRunning ? tr('k0094') : '')
-      }
-    }
+    return eventName ? { normalized: eventName.replace('/', ':'), args } : null
   }
+
+  function dispatchServerEvent(rawName, rawData) {
+    const decoded = decodeServerEvent(rawName, rawData)
+    if (!decoded) return
+    const handler = Object.hasOwn(SERVER_EVENT_HANDLERS, decoded.normalized)
+      ? SERVER_EVENT_HANDLERS[decoded.normalized]
+      : null
+    if (handler) handler(decoded.args, window.dshIcode)
+  }
+
+  // Clean SSE event channel (/icode/events) over fetch streaming (works uniformly on
+  // Desktop dsh-app://, __DSH_TRANSPORT__.fetch, and Web http://) with EventSource fallback.
+  let eventAbort = null
+  let eventSource = null
+  let reconnectTimer = null
+  let reconnectAttempt = 0
+  let eventConsumers = 0
 
   const NAMED_SSE_EVENTS = [
     'icode:buddy', 'icode/buddy',
@@ -248,7 +251,7 @@
     'icode:bridge-state', 'icode/bridge-state', 'bridge/state',
     'icode:engine-changed', 'icode/engine-changed',
     'icode:default-engine', 'icode/default-engine',
-    'api-session/status',
+    'icode:session-status', 'icode/session-status', 'api-session/status',
   ]
 
   function closeEventSource() {
@@ -279,14 +282,14 @@
 
   function openFallbackEventSource(url) {
     if (typeof EventSource !== 'function') {
-      reportCapability('events.sse', 'EventSource API unavailable; live iCode event updates disabled.')
+      reportCapability('events.sse', tr('k1794'))
       return
     }
     let es
     try {
       es = new EventSource(url)
     } catch (error) {
-      reportCapability('events.sse', 'Failed to open /icode/events: ' + (error?.message || error))
+      reportCapability('events.sse', tr('k1795') + (error?.message || error))
       return
     }
     eventSource = es
@@ -314,9 +317,7 @@
       text = text.slice(idx + 1)
       if (line.endsWith('\r')) line = line.slice(0, -1)
       if (line === '') {
-        if (state.data.length > 0) {
-          dispatchServerEvent(state.event, state.data.join('\n'))
-        }
+        if (state.data.length > 0) dispatchServerEvent(state.event, state.data.join('\n'))
         state.event = ''
         state.data.length = 0
         continue
@@ -347,9 +348,7 @@
         signal: ac.signal,
       })
       if (eventAbort !== ac || ac.signal.aborted) return
-      if (!response.ok) {
-        throw new Error('HTTP ' + response.status)
-      }
+      if (!response.ok) throw new Error('HTTP ' + response.status)
       if (!response.body || typeof response.body.getReader !== 'function') {
         eventAbort = null
         openFallbackEventSource(url)
@@ -375,7 +374,7 @@
     } catch (error) {
       if (ac.signal.aborted || eventAbort !== ac) return
       if (reconnectAttempt >= 2) {
-        reportCapability('events.sse', 'Failed to stream /icode/events: ' + (error?.message || error))
+        reportCapability('events.sse', tr('k1796') + (error?.message || error))
       }
     } finally {
       if (eventAbort === ac) {
@@ -392,7 +391,7 @@
       url = new URL('icode/events', document.baseURI)
       url.searchParams.set('locale', backendLocale())
     } catch (error) {
-      reportCapability('events.sse', 'Failed to open /icode/events: ' + (error?.message || error))
+      reportCapability('events.sse', tr('k1795') + (error?.message || error))
       return
     }
     const useFetchStream = typeof globalThis.__DSH_TRANSPORT__?.fetch === 'function'
@@ -417,6 +416,13 @@
     }
   }
 
+  function triggerAnchorDownload(href, filename) {
+    const a = document.createElement('a')
+    a.href = href
+    a.download = filename || 'download'
+    a.click()
+  }
+
   async function downloadUrl(rawUrl, filename) {
     const href = typeof rawUrl === 'string' ? rawUrl : rawUrl?.href
     if (!href) return
@@ -426,19 +432,13 @@
       const blob = await res.blob()
       const objectUrl = URL.createObjectURL(blob)
       try {
-        const a = document.createElement('a')
-        a.href = objectUrl
-        a.download = filename || 'download'
-        a.click()
+        triggerAnchorDownload(objectUrl, filename)
       } finally {
-        setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 5000)
       }
       return
     }
-    const a = document.createElement('a')
-    a.href = href
-    a.download = filename || 'download'
-    a.click()
+    triggerAnchorDownload(href, filename)
   }
 
   function connectEvents() {

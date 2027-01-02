@@ -1,29 +1,36 @@
 """One iCode session host per active chat. iCode owns the complete turn."""
 import asyncio
-from collections import deque
-from functools import partial
 import json
+from collections import deque
+from contextlib import suppress
+from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
+import i18n
+import references
+from activity import Activity
 from chrys.foundation.config.settings_store import load_settings
 from chrys.foundation.config.spec import Source
 from chrys.foundation.events import types as ev
-from chrys.foundation.models.ask_user import AskUserAnswer
+from chrys.foundation.models.ask_user import AskUserAnswer  # noqa: F401 - compat baseline probe
 from chrys.foundation.models.session_surface import SessionSurface
 from chrys.orchestration import session_host
 from chrys.service.approval.policy import ApprovalMode
 from chrys.service.profiles.models.resolver import loaded_with_active_model_profile
-
-from journal import Journal, now, text_of, user_message, summary_text
-from tools_bridge import DshProvider, child_tools, register_child_provider
-from sessions import SessionActions
-from media import Attachments
-from activity import Activity
-from interactions import ApprovalInbox, approval_reply, question_answers, normalized_question_answers, file_preview, INVALID_ANSWERS
 from commands import RESERVED
-import i18n
-import references
+from interactions import (
+    INVALID_ANSWERS,
+    ApprovalInbox,
+    approval_reply,
+    file_preview,
+    normalized_question_answers,
+    question_answers,
+)
+from journal import Journal, now, summary_text, text_of, user_message
+from media import Attachments
+from sessions import SessionActions
+from tools_bridge import DshProvider, child_tools, register_child_provider
 from workspaces import record_directories
 
 
@@ -67,6 +74,7 @@ class Chat(SessionActions, Activity, Journal):
         self.seen_order = deque()
         self.pending = {}
         self.approvals = None
+        self.interaction_delegate = None
         self.custom_title = meta.custom_title if meta else ""
         if meta:
             self.title = meta.custom_title or meta.generated_title or summary_text(meta.title) or None
@@ -117,6 +125,8 @@ class Chat(SessionActions, Activity, Journal):
         )
         host.engine.pin_model_profile()
         host.engine.reserve_slash_names(RESERVED)
+        prev_native_id = self.native_id
+        alias_added = False
         try:
             await self.subscribe(host)
             self.approvals = ApprovalInbox(host, self.ask, self.dismiss_request)
@@ -129,6 +139,7 @@ class Chat(SessionActions, Activity, Journal):
                 if self.custom_title:
                     await self.app.store.update_session_titles(self.native_id, custom_title=self.custom_title)
                 spaces.aliases[self.native_id] = self.id
+                alias_added = True
                 spaces.save()
             elif host.session_id != self.native_id:
                 raise ValueError("iCode 返回了不同的会话 ID")
@@ -137,10 +148,15 @@ class Chat(SessionActions, Activity, Journal):
             record_directories(self.app, host.engine.workspace, self.native_id)
             self.host = host
         except BaseException:
+            if alias_added and self.native_id:
+                spaces.aliases.pop(self.native_id, None)
+            self.native_id = prev_native_id
+            self.clear_questions()
             if self.approvals:
                 self.approvals.reset()
                 self.approvals = None
-            await host.shutdown()
+            with suppress(Exception):
+                await host.shutdown()
             raise
 
     async def switch_host_model(self, host, model_id):
@@ -174,7 +190,9 @@ class Chat(SessionActions, Activity, Journal):
                     return {"accepted": False, "inUse": True}
                 raise
         if not req["content"]:
-            return await self.session_action("retry", {}, tools)
+            result = await self.session_action("retry", {}, tools)
+            self.remember_request(req["requestId"])
+            return result
         paths = req.get("imageMode") == "paths"
         if req.get("imageMode") == "ask":
             count = await asyncio.to_thread(self.media.image_count, req["content"], self.cwd)
@@ -184,10 +202,13 @@ class Chat(SessionActions, Activity, Journal):
                 return {"accepted": False, "imageChoice": {"count": count, "model": model.name,
                         "options": [] if self.running else options}}
         if paths:
+            if self.running and self.stopping:
+                raise ValueError("正在停止，请稍后再试。")
             blocks, refs = await asyncio.to_thread(self.media.admit, req["content"], vision=False,
                                                  paths=True, cwd=self.cwd)
             req = {**req, "content": blocks, "attachments": refs}
-        if self.running and req.get("mode") == "steer" and all(p["type"] == "text" for p in req["content"]):
+        if (self.running and req.get("mode") == "steer" and not req.get("attachments")
+                and all(p["type"] == "text" for p in req["content"])):
             result = await self.inject(text_of(req["content"]), True)
             self.remember_request(req["requestId"])
             return result
@@ -263,14 +284,16 @@ class Chat(SessionActions, Activity, Journal):
             self.project("inbox")
             try:
                 await self.inject(text_of(message["content"]), True, message["id"])
-            except Exception:
+            except (Exception, asyncio.CancelledError):
                 index = min(index, len(self.queue))
                 self.queue.insert(index, item)
                 self.event("agent/inbox/spliced", {"target": "next-turn", "start": index, "inserted": [message]})
                 self.project("inbox")
+                if not self.running:
+                    self.resume_queue()
                 raise
             return {"accepted": True}
-        elif action["kind"] == "remove":
+        if action["kind"] == "remove":
             self.queue.pop(index)
         elif (action["kind"] == "edit" and all(part.get("type") == "text" for part in action["content"])
               and text_of(action["content"]).strip()):
@@ -298,6 +321,9 @@ class Chat(SessionActions, Activity, Journal):
                         reason = CANCELLED
                     else:
                         reason = await self.run_turn(msg, item)
+                except asyncio.CancelledError:
+                    self.stopping = True
+                    reason = CANCELLED
                 except Exception as exc:
                     self.app.debug("turn failure", type(exc).__name__)
                     reason = failure(exc)
@@ -406,7 +432,7 @@ class Chat(SessionActions, Activity, Journal):
                     self.delta(event.text)
                 elif event.channel == "reasoning_summary":
                     self.delta(event.text, "reasoning")
-            elif isinstance(event, ev.InvocationContentAbandoned | ev.InvocationAnswerWithdrawn):
+            elif isinstance(event, ev.InvocationContentAbandoned | ev.InvocationAnswerWithdrawn) and event.origin.kind == "turn":
                 self.settle(discard=True)
                 answered = False
             elif isinstance(event, ev.InvocationToolCallStart) and event.origin.kind == "turn":
@@ -431,10 +457,12 @@ class Chat(SessionActions, Activity, Journal):
                 self.event("session/title", {"title": self.title, "source": {"kind": "fallback"}})
                 self.project("title")
         outcome = host.last_turn_outcome
-        if self.stopping or outcome.kind == "cancelled":
+        if self.stopping or (outcome is not None and outcome.kind == "cancelled"):
             return CANCELLED
+        if outcome is None:
+            return failure("iCode 未返回本轮结果")
         if outcome.kind != "end_turn":
-            return failure(outcome.error.message)
+            return failure(outcome.error.message if outcome.error else "iCode 执行失败")
         if not answered and outcome.final_text:
             self.delta(outcome.final_text)
         return {"kind": "completed"}
@@ -463,6 +491,9 @@ class Chat(SessionActions, Activity, Journal):
         return {**frame, "event": "user-questions/request", "request": {"questions": questions}}
 
     def ask(self, event):
+        if self.interaction_delegate is not None:
+            self.interaction_delegate.ask(self, event)
+            return
         # Replace a visible "judging" card when the reviewer needs a human.
         self.dismiss_request(event.request_id)
         key = str(uuid4())
@@ -474,11 +505,17 @@ class Chat(SessionActions, Activity, Journal):
                            sessionId=self.id)
 
     def dismiss_request(self, request_id):
+        if self.interaction_delegate is not None:
+            self.interaction_delegate.dismiss(self, request_id)
+            return
         for key, event in list(self.pending.items()):
             if event.request_id == request_id:
                 self.withdraw(key)
 
     def withdraw(self, key):
+        if self.interaction_delegate is not None:
+            self.interaction_delegate.withdraw(self, key)
+            return
         self.pending.pop(key, None)
         self.emit("$events", {"type": "cancel", "eventId": key})
         self.emit("$events", self.pending_frame())
@@ -488,10 +525,12 @@ class Chat(SessionActions, Activity, Journal):
 
     async def interactions(self, method, req):
         if method == "requests":
+            if not self.approvals:
+                return []
             return [{"key": key, **self.approvals.details(event)} for key, event in self.pending.items()]
         key = req["key"]
         event = self.pending.get(key)
-        if event is None:
+        if event is None or not self.host or not self.approvals:
             raise ValueError("当前请求已过期或已由其他窗口处理")
         if method == "preview":
             return await file_preview(event)
@@ -503,8 +542,9 @@ class Chat(SessionActions, Activity, Journal):
         if isinstance(reply, ev.ApprovalResponse):
             await self.approvals.reply(reply)
         else:
-            self.withdraw(key)
             await self.host.event_bus.publish(reply, raise_handler_errors=True)
+            self.withdraw(key)
+        self.app.mark_answered(key)
         return {"remaining": len(self.pending)}
 
     def clear_questions(self, turn_only=False):
@@ -516,7 +556,7 @@ class Chat(SessionActions, Activity, Journal):
             self.withdraw(key)
 
     async def answer(self, key, outcome):
-        if key not in self.pending:
+        if key not in self.pending or not self.host or not self.approvals:
             raise ValueError("当前请求已过期或已由其他窗口处理")
         if not isinstance(outcome, dict) or outcome.get("kind") != "result":
             raise ValueError("无效的交互答复格式。")
@@ -545,14 +585,15 @@ class Chat(SessionActions, Activity, Journal):
         if isinstance(reply, ev.ApprovalResponse):
             await self.approvals.reply(reply)
         else:
+            await self.host.event_bus.publish(reply, raise_handler_errors=True)
             self.withdraw(key)
-            await self.host.event_bus.publish(reply)
 
     async def cancel(self):
         self.stopping = True
         for key, pending in list(self.pending.items()):
             if isinstance(pending, ev.HookConfirmationRequest):
-                await self.answer(key, {"kind": "result", "value": "rejected"})
+                with suppress(ValueError):
+                    await self.answer(key, {"kind": "result", "value": "rejected"})
         self.clear_questions()
         if self.host and self.running:
             await self.host.cancel_current_turn()
@@ -560,12 +601,15 @@ class Chat(SessionActions, Activity, Journal):
 
     async def shutdown(self):
         task = self.task
-        if task:
-            await self.cancel()
-            await task
-        if self.host:
-            await self.host.shutdown()
-            self.host = None
+        try:
+            if task:
+                await self.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        finally:
             if self.approvals:
                 self.approvals.reset()
                 self.approvals = None
+            host = self.host
+            self.host = None
+            if host:
+                await host.shutdown()

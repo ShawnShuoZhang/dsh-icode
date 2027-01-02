@@ -1,5 +1,7 @@
 // Native DeepSeek Harness slash commands for iCode signature features.
 // Registers cleanly on ctx.commands without colliding with DSH built-ins.
+
+import { isIcodeSessionAgent, sessionCwdOf } from './bridge-utils.js'
 import { workingDirectory } from './worker.js'
 
 const APPROVAL_MODES = new Set(['manual', 'auto', 'bypass'])
@@ -7,11 +9,7 @@ const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const MAX_DIFF_PREVIEW_CHARS = 6000
 
 function safeWorkingDirectory() {
-  try {
-    return workingDirectory()
-  } catch {
-    return process.cwd()
-  }
+  try { return workingDirectory() } catch { return process.cwd() }
 }
 
 function fmtNum(value) {
@@ -23,21 +21,10 @@ function truncate(text, max) {
   return str.length > max ? str.slice(0, max - 1) + '…' : str
 }
 
-function defaultIsIcodeSession(ctx, agent) {
-  if (!agent) return false
-  const presets = ctx?.get?.('agentPresets')
-  if (presets?.composedPreset?.(agent.ctx) === 'icode') return true
-  if (presets?.presetForSession?.(agent.session) === 'icode') return true
-  if (agent.session?.header?.agentPreset === 'icode') return true
-  if (agent.model?.current?.()?.provider === 'icode') return true
-  if (agent.session?.requestHeader?.()?.config?.provider === 'icode') return true
-  return false
-}
-
 function checkIsIcode(ctx, helpers, agent) {
   if (typeof helpers?.isIcodeSession === 'function') return Boolean(helpers.isIcodeSession(agent))
   if (typeof helpers?.isIcodeAgent === 'function') return Boolean(helpers.isIcodeAgent(agent))
-  return defaultIsIcodeSession(ctx, agent)
+  return isIcodeSessionAgent(ctx, agent)
 }
 
 function resolveSessionId(agent) {
@@ -46,16 +33,7 @@ function resolveSessionId(agent) {
 
 function resolveCwd(ctx, helpers, agent, sessionId) {
   const meta = sessionId ? helpers?.getSessionMeta?.(sessionId) : undefined
-  let wdCwd = ''
-  if (agent?.session) {
-    try { wdCwd = ctx?.get?.('workingDirectory')?.get?.(agent.session) || '' } catch {}
-  }
-  return (
-    meta?.cwd ||
-    wdCwd ||
-    agent?.session?.header?.cwd ||
-    safeWorkingDirectory()
-  )
+  return meta?.cwd || sessionCwdOf(ctx, null, agent, sessionId) || safeWorkingDirectory()
 }
 
 function resolveModel(helpers, agent, sessionId) {
@@ -65,11 +43,13 @@ function resolveModel(helpers, agent, sessionId) {
   return meta?.model || undefined
 }
 
+const ok = text => ({ kind: 'success', text })
+const fail = text => ({ kind: 'error', text })
+
 function nonIcodeError(commandName) {
-  return {
-    kind: 'error',
-    text: `/${commandName} is only available in iCode sessions. Switch to or create a session using the "iCode" preset (or an iCode model) and try again.`,
-  }
+  return fail(
+    `/${commandName} is only available in iCode sessions. Switch to or create a session using the "iCode" preset (or an iCode model) and try again.`,
+  )
 }
 
 async function ensureBound(ctx, worker, helpers, agent, signal) {
@@ -177,9 +157,7 @@ function formatRollbackPlan(plan) {
     const marker = t.value === plan.target ? ' *' : ''
     lines.push(`- Turn ${t.value}${marker}: ${prompt}`)
   }
-  if (targets.length > 10) {
-    lines.push(`  … and ${targets.length - 10} more target(s)`)
-  }
+  if (targets.length > 10) lines.push(`  … and ${targets.length - 10} more target(s)`)
   const files = Array.isArray(plan.files) ? plan.files : []
   lines.push('')
   if (plan.blocked) {
@@ -191,9 +169,7 @@ function formatRollbackPlan(plan) {
     for (const file of files.slice(0, 25)) {
       lines.push(`- [${file.operation || 'modify'}] ${file.label || file.path}`)
     }
-    if (files.length > 25) {
-      lines.push(`  … and ${files.length - 25} more file(s)`)
-    }
+    if (files.length > 25) lines.push(`  … and ${files.length - 25} more file(s)`)
   }
   if (Array.isArray(plan.excluded) && plan.excluded.length > 0) {
     lines.push('', `Excluded (${plan.excluded.length}):`)
@@ -211,26 +187,20 @@ function formatRollbackPlan(plan) {
 }
 
 function formatSideResult(data, submittedQuestion) {
-  if (typeof data?.answer === 'string' && data.answer.trim()) {
-    return data.answer.trim()
-  }
+  if (typeof data?.answer === 'string' && data.answer.trim()) return data.answer.trim()
   const history = Array.isArray(data?.history) ? data.history : []
   const pending = Array.isArray(data?.pending) ? data.pending : []
 
   if (submittedQuestion) {
     const active = [...pending].reverse().find(item => item?.question === submittedQuestion)
     if (active) {
-      const lines = [
-        `Side question submitted (${active.state || 'running'}): ${submittedQuestion}`,
-      ]
+      const lines = [`Side question submitted (${active.state || 'running'}): ${submittedQuestion}`]
       if (active.answer) lines.push('', active.answer)
       else lines.push('Run /icode-btw (with no arguments) or open the iCode Side Questions panel to view the answer.')
       return lines.join('\n')
     }
     const answered = [...history].reverse().find(item => item?.question === submittedQuestion && item?.answer)
-    if (answered) {
-      return `Q: ${answered.question}\n\n${answered.answer}`
-    }
+    if (answered) return `Q: ${answered.question}\n\n${answered.answer}`
     return `Side question submitted: ${submittedQuestion}`
   }
 
@@ -335,9 +305,7 @@ function formatUsageResult(data, sessionMonitor) {
       )
     }
   }
-  if (data?.errors) {
-    lines.push('', `Note: ${data.errors} unreadable usage log(s) skipped.`)
-  }
+  if (data?.errors) lines.push('', `Note: ${data.errors} unreadable usage log(s) skipped.`)
   return lines.join('\n')
 }
 
@@ -371,9 +339,7 @@ function formatWorkflowList(data, fallbackCwd) {
   const lines = [`iCode Workflows${cwd ? ` (${cwd})` : ''}`]
   if (live.length > 0) {
     lines.push('', `Running (${live.length}):`)
-    for (const flow of live) {
-      lines.push(`- ${flow.title || flow.workflow || flow.id} [${flow.status || 'running'}]`)
-    }
+    for (const flow of live) lines.push(`- ${flow.title || flow.workflow || flow.id} [${flow.status || 'running'}]`)
   }
   if (items.length > 0) {
     lines.push('', `Available definitions (${items.length}):`)
@@ -401,15 +367,40 @@ function formatAccessStatus(info) {
     busy: 'Currently busy in another iCode client.',
   }
   const state = info?.state || 'unknown'
-  const lines = [
-    `iCode Session Access: ${state}`,
-    stateLabels[state] || 'Unknown handoff state.',
-  ]
+  const lines = [`iCode Session Access: ${state}`, stateLabels[state] || 'Unknown handoff state.']
   if (info?.id) lines.push(`Native session ID: ${info.id}`)
   if (info?.cwd) lines.push(`Working directory: ${info.cwd}`)
   if (state === 'here') lines.push('Use `/icode-access release` to release the session for iCode TUI.')
   else if (state === 'free' || state === 'offered') lines.push('Use `/icode-access connect` to attach this session here.')
   return lines.join('\n')
+}
+
+function formatAgentList(current, agents) {
+  const lines = [`Current iCode Agent: ${current || '(default)'}`]
+  if (agents.length > 0) {
+    lines.push('', 'Available iCode Agents:')
+    for (const item of agents) {
+      const id = typeof item === 'string' ? item : item?.id || item?.name || ''
+      const label = typeof item === 'string' ? item : item?.name || item?.displayName || id
+      const desc = typeof item === 'object' && item?.description ? ` — ${item.description}` : ''
+      const marker = id === current || label === current ? ' (active)' : ''
+      lines.push(`- ${label}${id && id !== label ? ` (${id})` : ''}${marker}${desc}`)
+    }
+  }
+  lines.push('', 'Usage: /icode-agent <agent-name>')
+  return lines.join('\n')
+}
+
+function parseUsageDateRange(rawInput) {
+  const tokens = rawInput.trim() ? rawInput.trim().split(/\s+/) : []
+  if (tokens.length === 0) return { req: {} }
+  if (tokens.length === 1 && ISO_DATE_RE.test(tokens[0])) {
+    return { req: { start: tokens[0], end: tokens[0] } }
+  }
+  if (tokens.length === 2 && ISO_DATE_RE.test(tokens[0]) && ISO_DATE_RE.test(tokens[1])) {
+    return { req: { start: tokens[0], end: tokens[1] } }
+  }
+  return { error: 'Usage: /icode-usage [YYYY-MM-DD [YYYY-MM-DD]]' }
 }
 
 function formatRuntimeDetails(data, backendInfo) {
@@ -429,38 +420,25 @@ function formatRuntimeDetails(data, backendInfo) {
   } else if (typeof sandbox === 'string') {
     lines.push(`- Sandbox: ${sandbox}`)
   }
-
+  const pushList = (label, list) => {
+    if (Array.isArray(list) && list.length > 0) lines.push(`- ${label} (${list.length}): ${list.join(', ')}`)
+  }
   const builtin = data?.builtin_tools && typeof data.builtin_tools === 'object' ? data.builtin_tools : {}
-  const builtinNames = Object.values(builtin).flat().filter(Boolean)
-  if (builtinNames.length > 0) {
-    lines.push(`- Native tools (${builtinNames.length}): ${builtinNames.join(', ')}`)
-  }
-  if (Array.isArray(data?.context_tools) && data.context_tools.length > 0) {
-    lines.push(`- Context tools (${data.context_tools.length}): ${data.context_tools.join(', ')}`)
-  }
-  if (Array.isArray(data?.sub_agent_tools) && data.sub_agent_tools.length > 0) {
-    lines.push(`- Sub-agent tools (${data.sub_agent_tools.length}): ${data.sub_agent_tools.join(', ')}`)
-  }
+  pushList('Native tools', Object.values(builtin).flat().filter(Boolean))
+  pushList('Context tools', data?.context_tools)
+  pushList('Sub-agent tools', data?.sub_agent_tools)
   const dshTools = Array.isArray(data?.dsh_tools) ? data.dsh_tools : []
   lines.push(`- DSH bridged tools (${dshTools.length}): ${dshTools.length ? dshTools.join(', ') : 'none'}`)
-  if (Array.isArray(data?.dsh_children) && data.dsh_children.length > 0) {
-    lines.push(`- DSH sub-agent tools (${data.dsh_children.length}): ${data.dsh_children.join(', ')}`)
-  }
+  pushList('DSH sub-agent tools', data?.dsh_children)
   const mcp = data?.mcp_tools && typeof data.mcp_tools === 'object' ? data.mcp_tools : {}
   const mcpServers = Object.keys(mcp)
   if (mcpServers.length > 0) {
     const mcpCount = Object.values(mcp).reduce((sum, list) => sum + (Array.isArray(list) ? list.length : 0), 0)
     lines.push(`- MCP servers (${mcpServers.length}, ${mcpCount} tools): ${mcpServers.join(', ')}`)
   }
-  if (Array.isArray(data?.hook_sources) && data.hook_sources.length > 0) {
-    lines.push(`- Hooks: ${data.hook_sources.length} source(s)`)
-  }
-  if (Array.isArray(data?.skill_details) && data.skill_details.length > 0) {
-    lines.push(`- Skills: ${data.skill_details.length}`)
-  }
-  if (Array.isArray(data?.shortcuts) && data.shortcuts.length > 0) {
-    lines.push(`- Shortcuts: ${data.shortcuts.length}`)
-  }
+  if (Array.isArray(data?.hook_sources) && data.hook_sources.length > 0) lines.push(`- Hooks: ${data.hook_sources.length} source(s)`)
+  if (Array.isArray(data?.skill_details) && data.skill_details.length > 0) lines.push(`- Skills: ${data.skill_details.length}`)
+  if (Array.isArray(data?.shortcuts) && data.shortcuts.length > 0) lines.push(`- Shortcuts: ${data.shortcuts.length}`)
   return lines.join('\n')
 }
 
@@ -494,9 +472,7 @@ function formatSandboxStatus(info, data) {
     lines.push('', 'Reasons / Diagnostics:')
     for (const reason of reasons) lines.push(`- ${reason}`)
   }
-  if (data?.error) {
-    lines.push('', `Status query note: ${data.error}`)
-  }
+  if (data?.error) lines.push('', `Status query note: ${data.error}`)
   const backends = data?.backends && typeof data.backends === 'object' ? Object.entries(data.backends) : []
   if (backends.length > 0) {
     lines.push('', 'Backend Capabilities:')
@@ -512,9 +488,7 @@ function formatSandboxStatus(info, data) {
 
 function formatSandboxGrants(grants) {
   const list = Array.isArray(grants) ? grants : (Array.isArray(grants?.grants) ? grants.grants : [])
-  if (list.length === 0) {
-    return 'No durable iCode sandbox grants recorded.'
-  }
+  if (list.length === 0) return 'No durable iCode sandbox grants recorded.'
   const lines = [`iCode Sandbox Grants (${list.length}):`, '']
   for (const g of list) {
     const kind = g?.kind || g?.type || 'grant'
@@ -558,6 +532,80 @@ function formatSandboxProbe(result) {
   return lines.join('\n')
 }
 
+async function runSandboxCommand({ ctx, worker, helpers, agent, rawInput, signal }) {
+  const tokens = rawInput.trim() ? rawInput.trim().split(/\s+/) : []
+  const sub = (tokens[0] || 'status').toLowerCase()
+  const sessionId = resolveSessionId(agent)
+  const cwd = resolveCwd(ctx, helpers, agent, sessionId)
+  const baseArgs = { ...(sessionId ? { sessionId } : {}), ...(cwd ? { cwd } : {}) }
+
+  if (sub === 'status') {
+    const [info, data] = await Promise.all([
+      worker.call('backend/info', {}, signal),
+      worker.call('manage/run', { area: 'sandbox', op: 'status', ...baseArgs }, signal)
+        .catch(err => ({ supported: false, error: err?.message || String(err) })),
+    ])
+    return ok(formatSandboxStatus(info, data))
+  }
+  if (sub === 'grants') {
+    const grants = await worker.call('manage/run', { area: 'sandbox', op: 'grants', ...baseArgs }, signal)
+    return ok(formatSandboxGrants(grants))
+  }
+  if (sub === 'probe') {
+    const result = await worker.call('manage/run', { area: 'sandbox', op: 'probe', confirm: true, ...baseArgs }, signal)
+    return ok(formatSandboxProbe(result))
+  }
+  if (sub === 'enable') {
+    const chosen = (tokens[1] || 'process').toLowerCase()
+    if (chosen !== 'process' && chosen !== 'jiuwenbox') {
+      return fail('Usage: /icode-sandbox enable [process|jiuwenbox]')
+    }
+    await worker.call(
+      'config/saveSettings',
+      {
+        scope: 'user',
+        values: {
+          'sandbox.backend': chosen,
+          'sandbox.enabled': true,
+          'sandbox.files.enabled': chosen === 'process',
+        },
+      },
+      signal,
+    )
+    return ok(
+      `Saved iCode sandbox configuration (enabled, backend: ${chosen}). Run \`/icode-sandbox restart\` (or click Restart in the Sandbox panel) to activate it immediately.`,
+    )
+  }
+  if (sub === 'disable') {
+    await worker.call(
+      'config/saveSettings',
+      { scope: 'user', values: { 'sandbox.enabled': false, 'sandbox.files.enabled': false } },
+      signal,
+    )
+    return ok(
+      'Saved iCode sandbox configuration (disabled). Run `/icode-sandbox restart` (or click Restart in the Sandbox panel) to apply immediately.',
+    )
+  }
+  if (sub === 'restart') {
+    if (typeof helpers?.restartWorker !== 'function') {
+      return fail('iCode backend restart is unavailable in this host context.')
+    }
+    const res = await helpers.restartWorker(signal)
+    const sb = res?.sandbox && typeof res.sandbox === 'object' ? res.sandbox : {}
+    const state = sb.state || 'inactive'
+    const mech = sb.mechanism ? ` (${sb.mechanism})` : ''
+    const lines = [
+      `iCode backend restarted${res?.version ? ` (v${res.version})` : ''}.`,
+      `- Live sandbox state: ${state}${mech}`,
+    ]
+    if (Array.isArray(sb.reasons) && sb.reasons.length > 0) {
+      for (const reason of sb.reasons) lines.push(`- Note: ${reason}`)
+    }
+    return ok(lines.join('\n'))
+  }
+  return fail('Usage: /icode-sandbox [status|grants|probe|enable [process|jiuwenbox]|disable|restart]')
+}
+
 export const ICODE_COMMAND_DEFINITIONS = Object.freeze([
   {
     name: 'icode-switch',
@@ -577,10 +625,10 @@ export const ICODE_COMMAND_DEFINITIONS = Object.freeze([
       } else if (arg === 'dsh' || arg === 'standard') {
         target = 'dsh'
       } else {
-        return { kind: 'error', text: 'Usage: /icode-switch [icode|dsh]' }
+        return fail('Usage: /icode-switch [icode|dsh]')
       }
       if (typeof helpers?.switchEngine !== 'function') {
-        return { kind: 'error', text: 'Engine switching is unavailable because the iCode turn bridge is not active.' }
+        return fail('Engine switching is unavailable because the iCode turn bridge is not active.')
       }
       const sessionId = resolveSessionId(agent)
       const cwd = sessionId ? resolveCwd(ctx, helpers, agent, sessionId) : ''
@@ -589,8 +637,7 @@ export const ICODE_COMMAND_DEFINITIONS = Object.freeze([
         setDefault: true,
       })
       if (!sessionId) {
-        const label = target === 'icode' ? 'iCode' : 'DSH'
-        return { kind: 'success', text: `Default engine set to ${label} for new sessions.` }
+        return ok(`Default engine set to ${target === 'icode' ? 'iCode' : 'DSH'} for new sessions.`)
       }
       const modelLabel = res?.selectedModel?.provider && res?.selectedModel?.model
         ? `${res.selectedModel.provider}/${res.selectedModel.model}`
@@ -601,15 +648,9 @@ export const ICODE_COMMAND_DEFINITIONS = Object.freeze([
         const contextNote = pending > 0
           ? `Next turn will automatically inject ${pending} prior DSH turn(s).`
           : 'Context is up to date.'
-        return {
-          kind: 'success',
-          text: `Switched session to iCode${modelPart}. ${contextNote}`,
-        }
+        return ok(`Switched session to iCode${modelPart}. ${contextNote}`)
       }
-      return {
-        kind: 'success',
-        text: `Switched session to DSH${modelPart}. Full conversation history is natively preserved.`,
-      }
+      return ok(`Switched session to DSH${modelPart}. Full conversation history is natively preserved.`)
     },
   },
   {
@@ -634,7 +675,7 @@ export const ICODE_COMMAND_DEFINITIONS = Object.freeze([
         `- Remembered DSH model: ${formatModelRef(status?.lastDshModel)}`,
         `- Remembered iCode model: ${formatModelRef(status?.lastIcodeModel)}`,
       ]
-      return { kind: 'success', text: lines.join('\n') }
+      return ok(lines.join('\n'))
     },
   },
   {
@@ -642,103 +683,7 @@ export const ICODE_COMMAND_DEFINITIONS = Object.freeze([
     description: 'Inspect, probe, toggle, or restart the iCode OS/container sandbox',
     input: { hint: '[status|grants|probe|enable [process|jiuwenbox]|disable|restart]' },
     sessionScoped: false,
-    async run({ ctx, worker, helpers, agent, rawInput, signal }) {
-      const tokens = rawInput.trim() ? rawInput.trim().split(/\s+/) : []
-      const sub = (tokens[0] || 'status').toLowerCase()
-      const sessionId = resolveSessionId(agent)
-      const cwd = resolveCwd(ctx, helpers, agent, sessionId)
-      const baseArgs = {
-        ...(sessionId ? { sessionId } : {}),
-        ...(cwd ? { cwd } : {}),
-      }
-
-      if (sub === 'status') {
-        const [info, data] = await Promise.all([
-          worker.call('backend/info', {}, signal),
-          worker.call('manage/run', { area: 'sandbox', op: 'status', ...baseArgs }, signal)
-            .catch(err => ({ supported: false, error: err?.message || String(err) })),
-        ])
-        return { kind: 'success', text: formatSandboxStatus(info, data) }
-      }
-
-      if (sub === 'grants') {
-        const grants = await worker.call('manage/run', { area: 'sandbox', op: 'grants', ...baseArgs }, signal)
-        return { kind: 'success', text: formatSandboxGrants(grants) }
-      }
-
-      if (sub === 'probe') {
-        const result = await worker.call(
-          'manage/run',
-          { area: 'sandbox', op: 'probe', confirm: true, ...baseArgs },
-          signal,
-        )
-        return { kind: 'success', text: formatSandboxProbe(result) }
-      }
-
-      if (sub === 'enable') {
-        const chosen = (tokens[1] || 'process').toLowerCase()
-        if (chosen !== 'process' && chosen !== 'jiuwenbox') {
-          return { kind: 'error', text: 'Usage: /icode-sandbox enable [process|jiuwenbox]' }
-        }
-        await worker.call(
-          'config/saveSettings',
-          {
-            scope: 'user',
-            values: {
-              'sandbox.backend': chosen,
-              'sandbox.enabled': true,
-              'sandbox.files.enabled': chosen === 'process',
-            },
-          },
-          signal,
-        )
-        return {
-          kind: 'success',
-          text: `Saved iCode sandbox configuration (enabled, backend: ${chosen}). Run \`/icode-sandbox restart\` (or click Restart in the Sandbox panel) to activate it immediately.`,
-        }
-      }
-
-      if (sub === 'disable') {
-        await worker.call(
-          'config/saveSettings',
-          {
-            scope: 'user',
-            values: {
-              'sandbox.enabled': false,
-              'sandbox.files.enabled': false,
-            },
-          },
-          signal,
-        )
-        return {
-          kind: 'success',
-          text: 'Saved iCode sandbox configuration (disabled). Run `/icode-sandbox restart` (or click Restart in the Sandbox panel) to apply immediately.',
-        }
-      }
-
-      if (sub === 'restart') {
-        if (typeof helpers?.restartWorker !== 'function') {
-          return { kind: 'error', text: 'iCode backend restart is unavailable in this host context.' }
-        }
-        const res = await helpers.restartWorker(signal)
-        const sb = res?.sandbox && typeof res.sandbox === 'object' ? res.sandbox : {}
-        const state = sb.state || 'inactive'
-        const mech = sb.mechanism ? ` (${sb.mechanism})` : ''
-        const lines = [
-          `iCode backend restarted${res?.version ? ` (v${res.version})` : ''}.`,
-          `- Live sandbox state: ${state}${mech}`,
-        ]
-        if (Array.isArray(sb.reasons) && sb.reasons.length > 0) {
-          for (const reason of sb.reasons) lines.push(`- Note: ${reason}`)
-        }
-        return { kind: 'success', text: lines.join('\n') }
-      }
-
-      return {
-        kind: 'error',
-        text: 'Usage: /icode-sandbox [status|grants|probe|enable [process|jiuwenbox]|disable|restart]',
-      }
-    },
+    run: runSandboxCommand,
   },
   {
     name: 'icode-diff',
@@ -748,18 +693,12 @@ export const ICODE_COMMAND_DEFINITIONS = Object.freeze([
       const trimmed = rawInput.trim()
       let period
       if (trimmed) {
-        if (!/^\d+$/.test(trimmed)) {
-          return { kind: 'error', text: 'Usage: /icode-diff [turn-number]' }
-        }
+        if (!/^\d+$/.test(trimmed)) return fail('Usage: /icode-diff [turn-number]')
         period = Number(trimmed)
       }
       const { sessionId } = await ensureBound(ctx, worker, helpers, agent, signal)
-      const data = await worker.call(
-        'session/diff',
-        { sessionId, ...(period !== undefined ? { period } : {}) },
-        signal,
-      )
-      return { kind: 'success', text: formatDiffResult(data, period) }
+      const data = await worker.call('session/diff', { sessionId, ...(period !== undefined ? { period } : {}) }, signal)
+      return ok(formatDiffResult(data, period))
     },
   },
   {
@@ -773,11 +712,11 @@ export const ICODE_COMMAND_DEFINITIONS = Object.freeze([
         const toMatch = /^to\s+(\d+)$/i.exec(trimmed)
         if (toMatch) extra.target = Number(toMatch[1])
         else if (/^\d+$/.test(trimmed)) extra.target = Number(trimmed)
-        else return { kind: 'error', text: 'Usage: /icode-rollback [target-turn]' }
+        else return fail('Usage: /icode-rollback [target-turn]')
       }
       const { sessionId } = await ensureBound(ctx, worker, helpers, agent, signal)
       const plan = await worker.call('session/rollbackPlan', { sessionId, ...extra }, signal)
-      return { kind: 'success', text: formatRollbackPlan(plan) }
+      return ok(formatRollbackPlan(plan))
     },
   },
   {
@@ -788,12 +727,8 @@ export const ICODE_COMMAND_DEFINITIONS = Object.freeze([
     async run({ ctx, worker, helpers, agent, rawInput, signal }) {
       const question = rawInput.trim()
       const { sessionId } = await ensureBound(ctx, worker, helpers, agent, signal)
-      const data = await worker.call(
-        'session/side',
-        question ? { sessionId, question } : { sessionId },
-        signal,
-      )
-      return { kind: 'success', text: formatSideResult(data, question) }
+      const data = await worker.call('session/side', question ? { sessionId, question } : { sessionId }, signal)
+      return ok(formatSideResult(data, question))
     },
   },
   {
@@ -807,21 +742,15 @@ export const ICODE_COMMAND_DEFINITIONS = Object.freeze([
       if (!mode) {
         const state = await worker.call('bridge/state', { sessionId: dshSessionId }, signal)
         const current = state?.mode || state?.approvalMode || state?.approval || bound?.mode || 'manual'
-        return {
-          kind: 'success',
-          text: `Current iCode approval mode: ${current}\nAvailable modes: manual, auto, bypass\nUsage: /icode-approval [manual|auto|bypass]`,
-        }
+        return ok(`Current iCode approval mode: ${current}\nAvailable modes: manual, auto, bypass\nUsage: /icode-approval [manual|auto|bypass]`)
       }
       if (!APPROVAL_MODES.has(mode)) {
-        return {
-          kind: 'error',
-          text: `Invalid approval mode "${mode}". Choose one of: manual, auto, bypass.`,
-        }
+        return fail(`Invalid approval mode "${mode}". Choose one of: manual, auto, bypass.`)
       }
       const result = await worker.call('bridge/setMode', { sessionId: dshSessionId, mode }, signal)
       const effective = result?.mode || result?.approvalMode || result?.approval || mode
       helpers?.syncIcodeModeToDsh?.(dshSessionId, effective)
-      return { kind: 'success', text: `iCode approval mode set to: ${effective}` }
+      return ok(`iCode approval mode set to: ${effective}`)
     },
   },
   {
@@ -846,33 +775,15 @@ export const ICODE_COMMAND_DEFINITIONS = Object.freeze([
           try {
             const list = await worker.call('agentPresets/list', {}, signal)
             agents = Array.isArray(list?.presets) ? list.presets : []
-          } catch {
-            agents = []
-          }
+          } catch { agents = [] }
         }
-        const lines = [`Current iCode Agent: ${current || '(default)'}`]
-        if (agents.length > 0) {
-          lines.push('', 'Available iCode Agents:')
-          for (const item of agents) {
-            const id = typeof item === 'string' ? item : item?.id || item?.name || ''
-            const label = typeof item === 'string' ? item : item?.name || item?.displayName || id
-            const desc = typeof item === 'object' && item?.description ? ` — ${item.description}` : ''
-            const marker = id === current || label === current ? ' (active)' : ''
-            lines.push(`- ${label}${id && id !== label ? ` (${id})` : ''}${marker}${desc}`)
-          }
-        }
-        lines.push('', 'Usage: /icode-agent <agent-name>')
-        return { kind: 'success', text: lines.join('\n') }
+        return ok(formatAgentList(current, agents))
       }
       const result = await worker.call('bridge/setAgent', { sessionId: dshSessionId, agent: requested }, signal)
       const effective =
         (typeof result === 'string' && result) ||
-        result?.agent ||
-        result?.currentAgent ||
-        result?.agentProfile ||
-        result?.preset ||
-        requested
-      return { kind: 'success', text: `iCode Agent switched to: ${effective}` }
+        result?.agent || result?.currentAgent || result?.agentProfile || result?.preset || requested
+      return ok(`iCode Agent switched to: ${effective}`)
     },
   },
   {
@@ -881,7 +792,7 @@ export const ICODE_COMMAND_DEFINITIONS = Object.freeze([
     sessionScoped: false,
     async run({ worker, signal }) {
       const data = await worker.call('bridge/models', {}, signal)
-      return { kind: 'success', text: formatModelsResult(data) }
+      return ok(formatModelsResult(data))
     },
   },
   {
@@ -889,34 +800,17 @@ export const ICODE_COMMAND_DEFINITIONS = Object.freeze([
     description: 'Show iCode session token & cost usage',
     sessionScoped: false,
     async run({ ctx, worker, helpers, agent, rawInput, signal }) {
-      const tokens = rawInput.trim() ? rawInput.trim().split(/\s+/) : []
-      const req = {}
-      if (tokens.length === 1) {
-        if (!ISO_DATE_RE.test(tokens[0])) {
-          return { kind: 'error', text: 'Usage: /icode-usage [YYYY-MM-DD [YYYY-MM-DD]]' }
-        }
-        req.start = tokens[0]
-        req.end = tokens[0]
-      } else if (tokens.length === 2) {
-        if (!ISO_DATE_RE.test(tokens[0]) || !ISO_DATE_RE.test(tokens[1])) {
-          return { kind: 'error', text: 'Usage: /icode-usage [YYYY-MM-DD [YYYY-MM-DD]]' }
-        }
-        req.start = tokens[0]
-        req.end = tokens[1]
-      } else if (tokens.length > 2) {
-        return { kind: 'error', text: 'Usage: /icode-usage [YYYY-MM-DD [YYYY-MM-DD]]' }
-      }
-      const usageData = await worker.call('icode/usage', req, signal)
+      const parsed = parseUsageDateRange(rawInput)
+      if (parsed.error) return fail(parsed.error)
+      const usageData = await worker.call('icode/usage', parsed.req, signal)
       let sessionMonitor = null
       if (checkIsIcode(ctx, helpers, agent)) {
         try {
           const { sessionId } = await ensureBound(ctx, worker, helpers, agent, signal)
           sessionMonitor = await worker.call('session/monitor', { sessionId }, signal)
-        } catch {
-          // Global usage report still succeeds even when the session host is inactive.
-        }
+        } catch {}
       }
-      return { kind: 'success', text: formatUsageResult(usageData, sessionMonitor) }
+      return ok(formatUsageResult(usageData, sessionMonitor))
     },
   },
   {
@@ -934,13 +828,10 @@ export const ICODE_COMMAND_DEFINITIONS = Object.freeze([
         const { sessionId } = await ensureBound(ctx, worker, helpers, agent, signal)
         reqArgs = { sessionId, args: normalized }
       } else if (isPet) {
-        return {
-          kind: 'error',
-          text: 'Petting your iCode companion requires an active iCode session. Switch to an iCode session, or run /icode-buddy [mute|unmute] to inspect status or toggle notifications.',
-        }
+        return fail('Petting your iCode companion requires an active iCode session. Switch to an iCode session, or run /icode-buddy [mute|unmute] to inspect status or toggle notifications.')
       }
       const data = await worker.call('icode/buddy', reqArgs, signal)
-      return { kind: 'success', text: formatBuddyResult(data) }
+      return ok(formatBuddyResult(data))
     },
   },
   {
@@ -962,13 +853,10 @@ export const ICODE_COMMAND_DEFINITIONS = Object.freeze([
       }
       try {
         const data = await worker.call('workflow/list', args, signal)
-        return { kind: 'success', text: formatWorkflowList(data, cwd) }
+        return ok(formatWorkflowList(data, cwd))
       } catch (error) {
         if (!isIcode) {
-          return {
-            kind: 'error',
-            text: `Could not list iCode workflows outside an iCode session (${error?.message || String(error)}). Switch to an iCode session and run /icode-workflow again.`,
-          }
+          return fail(`Could not list iCode workflows outside an iCode session (${error?.message || String(error)}). Switch to an iCode session and run /icode-workflow again.`)
         }
         throw error
       }
@@ -984,36 +872,33 @@ export const ICODE_COMMAND_DEFINITIONS = Object.freeze([
       const { sessionId } = await ensureBound(ctx, worker, helpers, agent, signal)
       if (!action || action === 'status') {
         const info = await worker.call('session/access', { sessionId }, signal)
-        return { kind: 'success', text: formatAccessStatus(info) }
+        return ok(formatAccessStatus(info))
       }
       if (action === 'release') {
         const res = await worker.call('session/release', { sessionId }, signal)
         const nativeId = res?.released || ''
-        return {
-          kind: 'success',
-          text: nativeId
+        return ok(
+          nativeId
             ? `Released iCode session ${nativeId}. You can now attach from iCode TUI (\`icode -s ${nativeId}\`).`
             : 'Released iCode session writer lock.',
-        }
+        )
       }
       if (action === 'connect') {
         const info = await worker.call('session/access', { sessionId }, signal)
-        if (info?.state === 'here') {
-          return { kind: 'success', text: `Already connected to iCode session ${info.id || sessionId}.` }
-        }
+        if (info?.state === 'here') return ok(`Already connected to iCode session ${info.id || sessionId}.`)
         if (info?.state === 'draft' || !info?.id) {
-          return { kind: 'error', text: 'This session has not been persisted to iCode storage yet; send a prompt first.' }
+          return fail('This session has not been persisted to iCode storage yet; send a prompt first.')
         }
         if (info.state === 'busy') {
-          return { kind: 'error', text: 'This iCode session is currently busy in another client. Wait for it to finish or stop it there first.' }
+          return fail('This iCode session is currently busy in another client. Wait for it to finish or stop it there first.')
         }
         if (info.state === 'offered') {
           await worker.call('session/requestRelease', { sessionId, confirm: true, offer: info.offer }, signal)
         }
         const connected = await worker.call('session/connect', { sessionId, confirm: true, id: info.id }, signal)
-        return { kind: 'success', text: `Connected to iCode session ${connected?.connected || info.id}.` }
+        return ok(`Connected to iCode session ${connected?.connected || info.id}.`)
       }
-      return { kind: 'error', text: 'Usage: /icode-access [release|connect]' }
+      return fail('Usage: /icode-access [release|connect]')
     },
   },
   {
@@ -1025,31 +910,22 @@ export const ICODE_COMMAND_DEFINITIONS = Object.freeze([
       const data = await worker.call('icode/runtime', { sessionId }, signal)
       let backendInfo = null
       if (!data?.sandbox) {
-        try {
-          backendInfo = await worker.call('backend/info', {}, signal)
-        } catch {
-          // Optional sandbox supplement.
-        }
+        try { backendInfo = await worker.call('backend/info', {}, signal) } catch {}
       }
-      return { kind: 'success', text: formatRuntimeDetails(data, backendInfo) }
+      return ok(formatRuntimeDetails(data, backendInfo))
     },
   },
 ])
 
 async function executeDefinition(ctx, worker, helpers, def, invocation) {
   const { agent, rawInput = '', signal } = invocation || {}
-  if (def.sessionScoped && !checkIsIcode(ctx, helpers, agent)) {
-    return nonIcodeError(def.name)
-  }
+  if (def.sessionScoped && !checkIsIcode(ctx, helpers, agent)) return nonIcodeError(def.name)
   try {
     return await def.run({ ctx, worker, helpers, agent, rawInput, signal })
   } catch (error) {
     if (signal?.aborted) throw error
     const message = (error?.message || String(error) || '').trim()
-    return {
-      kind: 'error',
-      text: message || `/${def.name} failed unexpectedly.`,
-    }
+    return fail(message || `/${def.name} failed unexpectedly.`)
   }
 }
 
@@ -1068,11 +944,7 @@ export function registerIcodeCommands(ctx, worker, helpers = {}) {
     )
     return () => {
       for (const dispose of disposers) {
-        try {
-          dispose?.()
-        } catch {
-          // Disposers are idempotent; ignore cleanup errors on teardown.
-        }
+        try { dispose?.() } catch {}
       }
     }
   }
@@ -1086,12 +958,8 @@ export function registerIcodeCommands(ctx, worker, helpers = {}) {
       dispose = mount(scope)
     })
     return () => {
-      try {
-        dispose?.()
-      } catch {}
-      try {
-        sub?.dispose?.()
-      } catch {}
+      try { dispose?.() } catch {}
+      try { sub?.dispose?.() } catch {}
     }
   }
   return () => {}

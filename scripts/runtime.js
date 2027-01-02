@@ -10,24 +10,27 @@ function compare(a, b) {
   return 0
 }
 function parse(version) {
-  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(String(version).trim())
-  return m ? m.slice(1, 4).map(Number) : null
+  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(version).trim())
+  return m ? {core: m.slice(1, 4).map(Number), prerelease: m[4] || ''} : null
 }
 function inRange(version, alternatives) {
-  const v = parse(version)
-  if (!v) return false
+  const parsed = parse(version)
+  if (!parsed) return false
+  const v = parsed.core
   for (const raw of alternatives.split('||').map(s => s.trim()).filter(Boolean)) {
+    // Semver prereleases (e.g. 24.22.3-rc.1) do not satisfy release-only ranges.
     if (raw.startsWith('^')) {
       const b = parse(raw.slice(1))
-      if (!b) continue
-      const upper = b[0] > 0 ? [b[0] + 1, 0, 0] : b[1] > 0 ? [0, b[1] + 1, 0] : [0, 0, b[2] + 1]
-      if (compare(v, b) >= 0 && compare(v, upper) < 0) return true
+      if (!b || (parsed.prerelease && !b.prerelease)) continue
+      const upper = b.core[0] > 0 ? [b.core[0] + 1, 0, 0] : b.core[1] > 0 ? [0, b.core[1] + 1, 0] : [0, 0, b.core[2] + 1]
+      if (compare(v, b.core) >= 0 && compare(v, upper) < 0) return true
     } else if (raw.startsWith('>=')) {
       const b = parse(raw.slice(2))
-      if (b && compare(v, b) >= 0) return true
+      if (!b || (parsed.prerelease && !b.prerelease)) continue
+      if (compare(v, b.core) >= 0) return true
     } else {
       const b = parse(raw)
-      if (b && compare(v, b) === 0) return true
+      if (b && compare(v, b.core) === 0 && parsed.prerelease === b.prerelease) return true
     }
   }
   return false
@@ -39,10 +42,10 @@ export function isSupportedNode(version = process.versions.node) {
 // Support is declared only for Windows x64 where the real DSH Desktop/Web/CLI
 // baseline has been exercised. Do not guess macOS/Linux paths or touch profiles
 // there; this is an explicit controlled refusal, not an untested support claim.
-export function platformSupport(platform = process.platform) {
-  return platform === 'win32'
+export function platformSupport(platform = process.platform, arch = platform === process.platform ? process.arch : 'x64') {
+  return platform === 'win32' && arch === 'x64'
     ? {supported: true, platform, reason: 'Windows x64 是当前唯一实测与声明的支持平台'}
-    : {supported: false, platform, reason: `当前平台 ${platform} 未声明支持/未验证；dsh-icode 仅在 Windows x64 上实测量产基线，macOS/Linux 不启动、不改 profile`}
+    : {supported: false, platform, reason: `当前平台 ${platform}${platform === 'win32' ? ` (${arch})` : ''} 未声明支持/未验证；dsh-icode 仅在 Windows x64 上实测量产基线，macOS/Linux 不启动、不改 profile`}
 }
 
 export function requireSupportedPlatform(action = 'start') {

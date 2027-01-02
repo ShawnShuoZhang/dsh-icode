@@ -1,18 +1,22 @@
 """Owner UI over iCode's own registries and settings. Existing secrets stay in Python."""
 import asyncio
+import json
+import re
 from copy import deepcopy
 from dataclasses import asdict
 from hashlib import sha256
-import json
-import os
 from pathlib import Path
-import re
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from chrys.foundation.config.settings_store import Settings, load_settings, persist, specs_by_field
-from chrys.foundation.config.user_settings import user_settings_path
 import i18n
+from chrys.foundation.config.settings_store import (
+    Settings,
+    load_settings,
+    persist,
+    specs_by_field,
+)
+from chrys.foundation.config.user_settings import user_settings_path
 from chrys.foundation.platform.files import atomic_write_owner_only_text
 from chrys.foundation.text.yaml_io import dump_yaml
 from chrys.service.profiles.agents import serializer as agents
@@ -22,14 +26,24 @@ from chrys.service.profiles.agents.schema import AgentProfile
 from chrys.service.profiles.models import serializer as models
 from chrys.service.profiles.models.loader import parse_model_mapping
 from chrys.service.profiles.models.registry import ModelProfileRegistry
-from chrys.service.profiles.models.schema import (ModelProfile, VALID_PROVIDERS, VALID_API_STYLES,
-    VALID_THINKING_BLOCK_BINDINGS, is_model_profile_selectable)
-
+from chrys.service.profiles.models.schema import (
+    VALID_API_STYLES,
+    VALID_PROVIDERS,
+    VALID_THINKING_BLOCK_BINDINGS,
+    ModelProfile,
+    is_model_profile_selectable,
+)
+from helpers import (
+    is_windows_reserved_name,
+    positive_float_env,
+    resolve_chat_or_fallback,
+)
+from rpc import ActionRouter
 from sessions import require_confirm
 
 KEEP = "__ICODE_KEEP_PRIVATE__"
 PRIVATE = re.compile(r"(^|[_.-])(token$|key$|api[_-]?key|authorization|password|passwd|secret|bearer|cookie|"
-                     r"access[_-]?key|headers?|http_headers|extra_headers|env|credentials?|auth)([_.-]|$)", re.I)
+                     r"access[_-]?key|headers?|http_headers|extra_headers|env|credentials?|auth)([_.-]|$)", re.IGNORECASE)
 SECRET_TEXT = re.compile(r"(?i)(?:api[_-]?key|access[_-]?token|bearer|password|authorization|secret)"
                          r"[\"']?\s*[:= ]\s*[^\s]+|(?:sk-|ghp_)[\w-]{8,}")
 
@@ -45,19 +59,25 @@ def sensitive(key, value):
         return False
     if SECRET_TEXT.search(value):
         return True
-    if "://" in value and ("?" in value or "@" in value):
-        return True
-    return False
+    return "://" in value and ("?" in value or "@" in value)
 
 
 def redact(data, key=""):
     if sensitive(key, data):
         return KEEP
+    if key == "chat_options" and isinstance(data, str) and data.strip():
+        try:
+            parsed = json.loads(data)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict) and KEEP in json.dumps(redact(parsed), ensure_ascii=False):
+            return KEEP
     if isinstance(data, dict):
         return {k: redact(v, str(k)) for k, v in data.items()}
     if isinstance(data, (list, tuple)):
         if key in ("args", "arguments") and any(sensitive("", s) or re.search(
-                r"(?i)^--?(?:.*token|.*key|password|auth|cookie|header)(?:=|$)", str(s)) for s in data):
+                r"(?i)^--?[A-Za-z0-9_.-]*(?:token|key|password|passwd|auth|cookie|header|secret)(?:=|$)", str(s))
+                for s in data):
             return KEEP
         return [redact(v) for v in data]
     return data
@@ -71,9 +91,12 @@ def restore(data, original):
         return original
     if isinstance(data, dict):
         old = original if isinstance(original, dict) else {}
-        for key in ("url", "base_url", "command", "provider", "transport"):
-            if data.get(key, KEEP) not in (old.get(key), KEEP) and KEEP in json.dumps(data):
-                raise ValueError("更改服务地址、提供商或命令时，请重新输入对应的私密字段。")
+        if KEEP in json.dumps(data, ensure_ascii=False):
+            for key in ("url", "base_url", "command", "provider", "transport"):
+                old_val = old.get(key)
+                new_val = data.get(key)
+                if new_val != old_val and new_val != KEEP and (old_val is not None or new_val is not None):
+                    raise ValueError("更改服务地址、提供商或命令时，请重新输入对应的私密字段。")
         return {k: restore(v, old.get(k)) for k, v in data.items()}
     if isinstance(data, list):
         old = original if isinstance(original, (tuple, list)) else []
@@ -178,8 +201,8 @@ def get_profile(reg, key):
 
 
 def profiles(app, chat):
-    from chrys.service.tools.packs import BUILTIN_PACKS
     from chrys.service.profiles.agents.schema import DEFAULT_SUB_AGENT_CONCURRENCY
+    from chrys.service.tools.packs import BUILTIN_PACKS
     mr, ar = registry("model"), registry("agent")
     return {"agent": chat.preset, "model": chat.model, "defaultAgent": app.default_agent,
             "defaultModel": app.default_model, "marker": KEEP,
@@ -256,7 +279,7 @@ def parse(kind, data):
         check_json(data, "chat_options")
         if data.get("base_url"):
             url = urlsplit(data["base_url"])
-            if url.scheme not in ("http", "https") or not url.hostname or url.username:
+            if url.scheme not in ("http", "https") or not url.hostname or url.username is not None or url.password is not None:
                 raise ValueError("模型 URL 需要完整的 HTTP 或 HTTPS 地址。")
         try:
             profile = parse_model_mapping(deepcopy(data), Path("model.yaml"))
@@ -309,6 +332,8 @@ def edit_profile(req):
     kind, key = req["type"], req.get("key", "")
     agent = kind == "agent"
     target = profile.name if agent else profile.id
+    if is_windows_reserved_name(target):
+        raise ValueError("配置名称不能使用 Windows 保留设备名，请更换标识。")
     if not key:
         keys = reg.list_names() if agent else reg.list_ids()
         if any(k.casefold() == target.casefold() for k in keys) or (agent and reg.get_by_id(profile.id)):
@@ -325,8 +350,10 @@ def edit_profile(req):
         reg.save(profile)
     else:
         if req.get("addPromptCache") is True:
-            from chrys.service.profiles.models.options import (lacks_anthropic_prompt_cache_option,
-                                                               with_anthropic_prompt_cache_option)
+            from chrys.service.profiles.models.options import (
+                lacks_anthropic_prompt_cache_option,
+                with_anthropic_prompt_cache_option,
+            )
             if not lacks_anthropic_prompt_cache_option(profile):
                 raise ValueError("当前模型无需添加提示缓存参数。")
             options = json.loads(profile.chat_options or "{}")
@@ -350,7 +377,9 @@ def manage(req):
     reg = registry(kind)
     fresh(req, version(profile_data(reg, kind, key)))
     if kind == "agent":
-        if req.get("reset") and reg.is_builtin(key):
+        if req.get("reset"):
+            if not reg.is_builtin(key):
+                raise ValueError("只有内置 Agent 支持恢复默认。")
             reg.save(reg.build_builtin_reset(key))
             return {"reset": key}
         if reg.is_builtin(key):
@@ -361,6 +390,8 @@ def manage(req):
         if not agents.delete_profile(key):
             raise ValueError("没有可删除的用户配置文件。")
     else:
+        if req.get("reset"):
+            raise ValueError("只有内置 Agent 支持恢复默认。")
         paths = reg.source_paths(key)
         if not paths or len(paths) > 1:
             raise ValueError("模型没有唯一的原生用户配置文件。")
@@ -369,27 +400,38 @@ def manage(req):
     return {"deleted": key}
 
 
-async def discover_models(req):
-    from chrys.service.llm.model_list import ConnectionSnapshot, discover_models as discover
-    require_confirm(req)
-    if req.get("type") != "model":
-        raise ValueError("请选择模型。")
+def _prepare_discovery_snapshot(req):
+    from chrys.service.llm.model_list import ConnectionSnapshot
     reg = registry("model")
     key = req.get("key")
     original = profile_data(reg, "model", key) if key else {}
     fresh(req, version(original) if key else "new")
     data = restore(req["data"], original)
-    connection = ConnectionSnapshot(provider=data["provider"], base_url=data.get("base_url", ""),
+    if not isinstance(data, dict):
+        raise ValueError("模型配置需要是一个对象。")
+    provider = data.get("provider")
+    if not isinstance(provider, str) or provider not in VALID_PROVIDERS:
+        raise ValueError("请选择有效的模型提供商。")
+    base_url = data.get("base_url") or ""
+    if base_url:
+        url = urlsplit(base_url)
+        if url.scheme not in ("http", "https") or not url.hostname or url.username is not None or url.password is not None:
+            raise ValueError("模型 URL 需要完整的 HTTP 或 HTTPS 地址。")
+    return ConnectionSnapshot(
+        provider=provider, base_url=base_url,
         api_key=data.get("api_key", ""), http_headers=check_json(data, "http_headers"),
         extra_headers=check_json(data, "chat_options").get("extra_headers", {}),
         verify_ssl=data.get("verify_ssl", True), bypass_proxy=data.get("bypass_proxy", False),
         connect_timeout=data.get("http_connect_timeout", 10))
-    try:
-        timeout = float(os.environ.get("DSH_ICODE_DISCOVER_TIMEOUT_SECONDS", "30"))
-        if timeout <= 0:
-            timeout = 30.0
-    except (TypeError, ValueError):
-        timeout = 30.0
+
+
+async def discover_models(req):
+    from chrys.service.llm.model_list import discover_models as discover
+    require_confirm(req)
+    if req.get("type") != "model":
+        raise ValueError("请选择模型。")
+    connection = await asyncio.to_thread(_prepare_discovery_snapshot, req)
+    timeout = positive_float_env("DSH_ICODE_DISCOVER_TIMEOUT_SECONDS", 30.0, minimum=0.001)
     try:
         # W2/P1-09: server-side total ceiling, independent of client abort.
         async with asyncio.timeout(timeout):
@@ -441,7 +483,9 @@ async def check_connection(req, chat):
 
 
 def prompt_cache(req):
-    from chrys.service.profiles.models.options import lacks_anthropic_prompt_cache_option
+    from chrys.service.profiles.models.options import (
+        lacks_anthropic_prompt_cache_option,
+    )
     if req.get("type") != "model":
         raise ValueError("请选择模型。")
     _, profile = checked_profile(req)
@@ -464,8 +508,6 @@ def mcp_import(req, chat, apply=False):
     result = source.discover(ctx)
     reg = registry("agent")
     agent = get_profile(reg, req["key"])
-    if agent.acp:
-        raise ValueError("请使用 iCode 原生 Agent。")
     data = agent_doc(agent)
     current = version(data)
     names = {s.name for s in agent.tools.mcp}
@@ -525,62 +567,106 @@ class Configuration:
             handle.override(**loaded[cwd])
             handle.confirm_written({k: loaded[cwd][v] for k,v in fields.items()})
 
-    async def _resolve_chat(self, req):
-        app = self.app
-        if callable(getattr(app, "resolve_chat_or_global", None)):
-            return await app.resolve_chat_or_global(req)
-        return app.chat(req["sessionId"])
-
     async def command(self, action, req):
-        app = self.app
-        if action == "discoverModels":
-            return await discover_models(req)
-        if action == "checkConnection":
-            return await check_connection(req, await self._resolve_chat(req))
-        if action == "promptCache":
-            return await asyncio.to_thread(prompt_cache, req)
+        if _UNLOCKED_CONFIG_ACTIONS.has(action):
+            return await _UNLOCKED_CONFIG_ACTIONS.dispatch(action, self, req)
         async with self.lock:
-            if action == "themes":
-                import themes
-                chat = await self._resolve_chat(req)
-                return await asyncio.to_thread(themes.command, req, chat.cwd)
-            if action == "mcpImportPreview":
-                chat = await self._resolve_chat(req)
-                return await asyncio.to_thread(mcp_import, req, chat)
-            if action == "profiles":
-                chat = await self._resolve_chat(req)
-                return await asyncio.to_thread(profiles, app, chat)
-            if action == "editor":
-                return await asyncio.to_thread(editor, req)
-            if action == "settings":
-                chat = await self._resolve_chat(req)
-                info = await asyncio.to_thread(settings_info, chat.cwd)
-                info.update(agents=list(app.agents), models=app.model_options(),
-                            defaultModel=app.default_model, sessionModel=chat.model)
-                return info
-            if action == "saveSettings":
-                result = await asyncio.to_thread(write_settings, req)
-                if "cleanup" in result:
+            if _LOCKED_READ_CONFIG_ACTIONS.has(action):
+                return await _LOCKED_READ_CONFIG_ACTIONS.dispatch(action, self, req)
+            if _LOCKED_WRITE_CONFIG_ACTIONS.has(action):
+                result = await _LOCKED_WRITE_CONFIG_ACTIONS.dispatch(action, self, req)
+                if action == "saveSettings" and isinstance(result, dict) and "cleanup" in result:
                     return result
-                await self.apply_live(set(result["written"]) | set(result["removed"]))
-            elif action == "saveProfile":
-                result = await asyncio.to_thread(edit_profile, req)
-            elif action == "mcpImport":
-                chat = await self._resolve_chat(req)
-                result = await asyncio.to_thread(mcp_import, req, chat, True)
-            elif action == "removeProfile":
-                if not req.get("reset"):
-                    is_agent = req["type"] == "agent"
-                    key = req["key"]
-                    if key == (app.default_agent if is_agent else app.default_model):
-                        raise ValueError("请先更换默认配置。")
-                    if any((c.host or c.running) and key == (c.preset if is_agent else c.model)
-                           for c in app.chats.values()):
-                        raise ValueError("请先切换正在使用此配置的会话。")
-                result = await asyncio.to_thread(manage, req)
-            else:
-                raise ValueError("未知设置操作。")
-            await app.reload_catalogs()
-            for c in app.chats.values():
-                c.refresh_choices()
-            return result
+                await self.app.reload_catalogs()
+                for c in self.app.chats.values():
+                    c.refresh_choices()
+                return result
+            raise ValueError("未知设置操作。")
+
+
+_UNLOCKED_CONFIG_ACTIONS = ActionRouter()
+_LOCKED_READ_CONFIG_ACTIONS = ActionRouter()
+_LOCKED_WRITE_CONFIG_ACTIONS = ActionRouter()
+
+
+@_UNLOCKED_CONFIG_ACTIONS.handle("discoverModels")
+async def _cfg_discover_models(_cfg, req):
+    return await discover_models(req)
+
+
+@_UNLOCKED_CONFIG_ACTIONS.handle("checkConnection")
+async def _cfg_check_connection(cfg, req):
+    chat = await resolve_chat_or_fallback(cfg.app, req)
+    return await check_connection(req, chat)
+
+
+@_UNLOCKED_CONFIG_ACTIONS.handle("promptCache")
+async def _cfg_prompt_cache(_cfg, req):
+    return await asyncio.to_thread(prompt_cache, req)
+
+
+@_LOCKED_READ_CONFIG_ACTIONS.handle("themes")
+async def _cfg_themes(cfg, req):
+    import themes
+    chat = await resolve_chat_or_fallback(cfg.app, req)
+    return await asyncio.to_thread(themes.command, req, chat.cwd)
+
+
+@_LOCKED_READ_CONFIG_ACTIONS.handle("mcpImportPreview")
+async def _cfg_mcp_preview(cfg, req):
+    chat = await resolve_chat_or_fallback(cfg.app, req)
+    return await asyncio.to_thread(mcp_import, req, chat)
+
+
+@_LOCKED_READ_CONFIG_ACTIONS.handle("profiles")
+async def _cfg_profiles(cfg, req):
+    chat = await resolve_chat_or_fallback(cfg.app, req)
+    return await asyncio.to_thread(profiles, cfg.app, chat)
+
+
+@_LOCKED_READ_CONFIG_ACTIONS.handle("editor")
+async def _cfg_editor(_cfg, req):
+    return await asyncio.to_thread(editor, req)
+
+
+@_LOCKED_READ_CONFIG_ACTIONS.handle("settings")
+async def _cfg_settings(cfg, req):
+    chat = await resolve_chat_or_fallback(cfg.app, req)
+    info = await asyncio.to_thread(settings_info, chat.cwd)
+    info.update(agents=list(cfg.app.agents), models=cfg.app.model_options(),
+                defaultModel=cfg.app.default_model, sessionModel=chat.model)
+    return info
+
+
+@_LOCKED_WRITE_CONFIG_ACTIONS.handle("saveSettings")
+async def _cfg_save_settings(cfg, req):
+    result = await asyncio.to_thread(write_settings, req)
+    if "cleanup" not in result:
+        await cfg.apply_live(set(result["written"]) | set(result["removed"]))
+    return result
+
+
+@_LOCKED_WRITE_CONFIG_ACTIONS.handle("saveProfile")
+async def _cfg_save_profile(_cfg, req):
+    return await asyncio.to_thread(edit_profile, req)
+
+
+@_LOCKED_WRITE_CONFIG_ACTIONS.handle("mcpImport")
+async def _cfg_mcp_import(cfg, req):
+    chat = await resolve_chat_or_fallback(cfg.app, req)
+    return await asyncio.to_thread(mcp_import, req, chat, True)
+
+
+@_LOCKED_WRITE_CONFIG_ACTIONS.handle("removeProfile")
+async def _cfg_remove_profile(cfg, req):
+    app = cfg.app
+    is_agent = req.get("type") == "agent"
+    key = req.get("key")
+    reset_builtin = is_agent and req.get("reset") is True and (await asyncio.to_thread(registry, "agent")).is_builtin(key)
+    if not reset_builtin:
+        if key == (app.default_agent if is_agent else app.default_model):
+            raise ValueError("请先更换默认配置。")
+        if any((c.host or c.running) and key == (c.preset if is_agent else c.model)
+               for c in app.chats.values()):
+            raise ValueError("请先切换正在使用此配置的会话。")
+    return await asyncio.to_thread(manage, req)

@@ -992,7 +992,10 @@ try {
       await until(async () => !/读取中|Loading/i.test(await panel.innerText()), `panel ${item.view} loaded`, 8000).catch(() => {})
       await delay(300)
       const errCount = await panel.locator('.di-error:visible').count()
-      assert.equal(errCount, 0, `panel ${item.view} showed unexpected .di-error: ${(await panel.locator('.di-error:visible').first().innerText().catch(() => '')).slice(0, 160)}`)
+      if (errCount > 0) {
+        const errMsg = (await panel.locator('.di-error:visible').first().innerText().catch(() => '')).slice(0, 160)
+        assert.equal(errCount, 0, `panel ${item.view} showed unexpected .di-error: ${errMsg}`)
+      }
       const issues = await auditVisibleText(panel, {locale: 'zh', label: `panel-${item.view}`})
       assert.deepEqual(issues, [], `panel ${item.view} text defects: ${issues.join('; ')}`)
       if (item.view === 'tools') {

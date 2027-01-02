@@ -100,344 +100,285 @@
   const field=(label,input)=>e('label',{class:'di-field'},e('span',{},label),input)
   const input=(placeholder,value='',type='text')=>e('input',{placeholder,value,type,'aria-label':placeholder})
   const area=(placeholder,value='',rows=4)=>e('textarea',{placeholder,value,rows,'aria-label':placeholder,spellcheck:false})
-  function chevronSvg(size=14){
+  function createSelectSvg(pathD,className,strokeWidth,size=14){
     const ns='http://www.w3.org/2000/svg'
     const svg=document.createElementNS(ns,'svg')
     svg.setAttribute('viewBox','0 0 16 16')
     svg.setAttribute('width',size)
     svg.setAttribute('height',size)
-    svg.setAttribute('class','di-select-chevron')
+    svg.setAttribute('class',className)
     svg.setAttribute('aria-hidden','true')
     const path=document.createElementNS(ns,'path')
-    path.setAttribute('d','M4.25 6.25 8 10l3.75-3.75')
+    path.setAttribute('d',pathD)
     path.setAttribute('fill','none')
     path.setAttribute('stroke','currentColor')
-    path.setAttribute('stroke-width','1.6')
+    path.setAttribute('stroke-width',strokeWidth)
     path.setAttribute('stroke-linecap','round')
     path.setAttribute('stroke-linejoin','round')
     svg.append(path)
     return svg
   }
-  function checkSvg(size=14){
-    const ns='http://www.w3.org/2000/svg'
-    const svg=document.createElementNS(ns,'svg')
-    svg.setAttribute('viewBox','0 0 16 16')
-    svg.setAttribute('width',size)
-    svg.setAttribute('height',size)
-    svg.setAttribute('class','di-select-check')
-    svg.setAttribute('aria-hidden','true')
-    const path=document.createElementNS(ns,'path')
-    path.setAttribute('d','M3.5 8.5 6.5 11.5 12.5 4.75')
-    path.setAttribute('fill','none')
-    path.setAttribute('stroke','currentColor')
-    path.setAttribute('stroke-width','1.7')
-    path.setAttribute('stroke-linecap','round')
-    path.setAttribute('stroke-linejoin','round')
-    svg.append(path)
-    return svg
+  const chevronSvg=(size=14)=>createSelectSvg('M4.25 6.25 8 10l3.75-3.75','di-select-chevron','1.6',size)
+  const checkSvg=(size=14)=>createSelectSvg('M3.5 8.5 6.5 11.5 12.5 4.75','di-select-check','1.7',size)
+
+  function positionSelectMenu(trigger,menu){
+    const rect=trigger.getBoundingClientRect()
+    const vw=window.innerWidth||document.documentElement?.clientWidth||1024
+    const vh=window.innerHeight||document.documentElement?.clientHeight||768
+    const spaceBelow=vh-rect.bottom-8
+    const spaceAbove=rect.top-8
+    const minW=Math.max(Math.round(rect.width),140)
+    const maxW=Math.min(Math.max(Math.round(rect.width*1.4),340),vw-16)
+    menu.style.minWidth=minW+'px'
+    menu.style.maxWidth=maxW+'px'
+    const naturalH=Math.min(menu.scrollHeight||220,280)
+    const placeBelow=spaceBelow>=Math.min(naturalH,160)||spaceBelow>=spaceAbove
+    const availH=Math.max(96,Math.min(280,(placeBelow?spaceBelow:spaceAbove)-4))
+    menu.style.maxHeight=availH+'px'
+    const actualH=Math.min(menu.scrollHeight||availH,availH)
+    const actualW=Math.min(Math.max(menu.offsetWidth||minW,minW),maxW)
+    const left=Math.max(8,Math.min(rect.left,vw-actualW-8))
+    const top=placeBelow?Math.min(vh-actualH-8,rect.bottom+4):Math.max(8,rect.top-actualH-4)
+    menu.style.left=Math.round(left)+'px'
+    menu.style.top=Math.round(top)+'px'
   }
-  const select=(options,value,onchange)=>{
-    const items=(options||[]).map(o=>Array.isArray(o)
-      ?{value:String(o[0]??''),label:String(o[1]??o[0]??'')}
-      :{value:String(o??''),label:String(o??'')})
-    let selectedIndex=items.length?0:-1
-    if(value!=null){
-      const target=String(value)
-      const idx=items.findIndex(it=>it.value===target)
-      if(idx>=0)selectedIndex=idx
+
+  function mountPopoverMenu(node,menu){
+    const portalHost=node.closest?.('dialog[open]')||document.body
+    if(typeof menu.showPopover==='function'){
+      try{
+        menu.popover='manual'
+        portalHost.append(menu)
+        menu.showPopover()
+        return
+      }catch{
+        menu.removeAttribute('popover')
+      }
     }
-    let disabled=false,open=false,activeIndex=selectedIndex,menu=null,menuEvents=null,onchangeHandler=null
-    const labelSpan=e('span',{class:'di-select-label'})
-    const trigger=e('button',{
-      type:'button',
-      class:'di-select-trigger',
-      role:'combobox',
-      'aria-haspopup':'listbox',
-      'aria-expanded':'false',
-    },labelSpan,chevronSvg(14))
-    const node=e('div',{
-      class:'di-select',
-      'data-dsh-plugin':'dsh-icode',
-      'data-dsh-part':'control',
-    },trigger)
-    const syncLabel=()=>{
-      const cur=items[selectedIndex]
-      labelSpan.textContent=cur?cur.label:''
-      trigger.dataset.value=cur?cur.value:''
+    if(!menu.isConnected)portalHost.append(menu)
+  }
+
+  const SELECT_KEY_COMMANDS={
+    Escape:ctrl=>ctrl.close(true),
+    Tab:ctrl=>{ctrl.close(false);return false},
+    ArrowDown:ctrl=>ctrl.moveActive(1),
+    ArrowUp:ctrl=>ctrl.moveActive(-1),
+    Home:ctrl=>ctrl.setActive(0),
+    End:ctrl=>ctrl.setActive(ctrl.items.length-1),
+    Enter:ctrl=>ctrl.choose(ctrl.activeIndex,true),
+    ' ':ctrl=>ctrl.choose(ctrl.activeIndex,true),
+  }
+
+  class CustomSelectController{
+    constructor(options,value,onchange){
+      this.items=(options||[]).map(o=>Array.isArray(o)
+        ?{value:String(o[0]??''),label:String(o[1]??o[0]??'')}
+        :{value:String(o??''),label:String(o??'')})
+      this.selectedIndex=this.items.length?0:-1
+      if(value!=null){
+        const idx=this.items.findIndex(it=>it.value===String(value))
+        if(idx>=0)this.selectedIndex=idx
+      }
+      this.disabled=false
+      this.isOpen=false
+      this.activeIndex=this.selectedIndex
+      this.menu=null
+      this.menuEvents=null
+      this.onchangeHandler=null
+      this.labelSpan=e('span',{class:'di-select-label'})
+      this.trigger=e('button',{
+        type:'button',class:'di-select-trigger',role:'combobox',
+        'aria-haspopup':'listbox','aria-expanded':'false',
+      },this.labelSpan,chevronSvg(14))
+      this.node=e('div',{
+        class:'di-select','data-dsh-plugin':'dsh-icode','data-dsh-part':'control',
+      },this.trigger)
+      this.syncLabel()
+      this._bindTriggerEvents()
+      this._attachSelectAdapter(onchange)
     }
-    syncLabel()
-    const placeMenu=()=>{
-      if(!open||!menu)return
-      if(!trigger.isConnected||!trigger.getClientRects().length){closeMenu(false);return}
-      const rect=trigger.getBoundingClientRect()
-      const vw=window.innerWidth||document.documentElement?.clientWidth||1024
-      const vh=window.innerHeight||document.documentElement?.clientHeight||768
-      const spaceBelow=vh-rect.bottom-8
-      const spaceAbove=rect.top-8
-      const minW=Math.max(Math.round(rect.width),140)
-      const maxW=Math.min(Math.max(Math.round(rect.width*1.4),340),vw-16)
-      menu.style.minWidth=minW+'px'
-      menu.style.maxWidth=maxW+'px'
-      const naturalH=Math.min(menu.scrollHeight||220,280)
-      const placeBelow=spaceBelow>=Math.min(naturalH,160)||spaceBelow>=spaceAbove
-      const availH=Math.max(96,Math.min(280,(placeBelow?spaceBelow:spaceAbove)-4))
-      menu.style.maxHeight=availH+'px'
-      const actualH=Math.min(menu.scrollHeight||availH,availH)
-      const actualW=Math.min(Math.max(menu.offsetWidth||minW,minW),maxW)
-      const left=Math.max(8,Math.min(rect.left,vw-actualW-8))
-      const top=placeBelow?Math.min(vh-actualH-8,rect.bottom+4):Math.max(8,rect.top-actualH-4)
-      menu.style.left=Math.round(left)+'px'
-      menu.style.top=Math.round(top)+'px'
+    syncLabel(){
+      const cur=this.items[this.selectedIndex]
+      this.labelSpan.textContent=cur?cur.label:''
+      this.trigger.dataset.value=cur?cur.value:''
     }
-    const updateHighlight=()=>{
-      if(!menu)return
-      const buttons=menu.querySelectorAll('.di-select-option')
+    place(){
+      if(!this.isOpen||!this.menu)return
+      if(!this.trigger.isConnected||!this.trigger.getClientRects().length){this.close(false);return}
+      positionSelectMenu(this.trigger,this.menu)
+    }
+    setActive(idx){
+      if(!this.items.length)return
+      this.activeIndex=(idx%this.items.length+this.items.length)%this.items.length
+      this.updateHighlight()
+    }
+    moveActive(delta){this.setActive(this.activeIndex+delta)}
+    updateHighlight(){
+      if(!this.menu)return
+      const buttons=this.menu.querySelectorAll('.di-select-option')
       buttons.forEach((btn,i)=>{
-        const active=i===activeIndex
-        if(active)btn.dataset.active='true'
+        if(i===this.activeIndex)btn.dataset.active='true'
         else delete btn.dataset.active
       })
-      buttons[activeIndex]?.scrollIntoView?.({block:'nearest'})
+      buttons[this.activeIndex]?.scrollIntoView?.({block:'nearest'})
     }
-    const renderOptions=()=>{
-      if(!menu)return
-      menu.replaceChildren(...items.map((item,idx)=>{
-        const selected=idx===selectedIndex
-        const opt=e('button',{
-          type:'button',
-          role:'option',
-          class:'di-select-option',
-          'aria-selected':String(selected),
-          'data-value':item.value,
-          onmouseenter:()=>{activeIndex=idx;updateHighlight()},
+    renderOptions(){
+      if(!this.menu)return
+      this.menu.replaceChildren(...this.items.map((item,idx)=>{
+        const selected=idx===this.selectedIndex
+        return e('button',{
+          type:'button',role:'option',class:'di-select-option',
+          'aria-selected':String(selected),'data-value':item.value,
+          onmouseenter:()=>{this.activeIndex=idx;this.updateHighlight()},
           onmousedown:ev=>ev.preventDefault(),
-          onclick:ev=>{ev.stopPropagation();chooseIndex(idx,true)},
+          onclick:ev=>{ev.stopPropagation();this.choose(idx,true)},
         },e('span',{class:'di-select-option-label'},item.label),selected?checkSvg(14):null)
-        return opt
       }))
-      updateHighlight()
+      this.updateHighlight()
     }
-    const closeMenu=(restoreFocus=false)=>{
-      if(!open)return
-      open=false
-      trigger.setAttribute('aria-expanded','false')
-      delete node.dataset.open
-      menuEvents?.abort()
-      menuEvents=null
-      if(menu){
-        try{menu.hidePopover?.()}catch{}
-        menu.remove()
-        menu=null
+    close(restoreFocus=false){
+      if(!this.isOpen)return
+      this.isOpen=false
+      this.trigger.setAttribute('aria-expanded','false')
+      delete this.node.dataset.open
+      this.menuEvents?.abort()
+      this.menuEvents=null
+      if(this.menu){
+        try{this.menu.hidePopover?.()}catch{}
+        this.menu.remove()
+        this.menu=null
       }
-      if(restoreFocus&&trigger.isConnected)trigger.focus({preventScroll:true})
+      if(restoreFocus&&this.trigger.isConnected)this.trigger.focus({preventScroll:true})
     }
-    const chooseIndex=(idx,fromUser)=>{
-      if(idx<0||idx>=items.length)return
-      const changed=idx!==selectedIndex
-      selectedIndex=idx
-      activeIndex=idx
-      syncLabel()
+    choose(idx,fromUser){
+      if(idx<0||idx>=this.items.length)return
+      const changed=idx!==this.selectedIndex
+      this.selectedIndex=idx
+      this.activeIndex=idx
+      this.syncLabel()
       if(fromUser){
-        closeMenu(true)
+        this.close(true)
         if(changed){
-          node.dispatchEvent(new Event('input',{bubbles:true}))
-          node.dispatchEvent(new Event('change',{bubbles:true}))
+          this.node.dispatchEvent(new Event('input',{bubbles:true}))
+          this.node.dispatchEvent(new Event('change',{bubbles:true}))
         }
-      }else if(open){
-        renderOptions()
+      }else if(this.isOpen){
+        this.renderOptions()
       }
     }
-    const openMenu=(initialIndex=selectedIndex)=>{
-      if(disabled||open||!items.length)return
-      open=true
-      activeIndex=initialIndex>=0&&initialIndex<items.length?initialIndex:0
-      trigger.setAttribute('aria-expanded','true')
-      node.dataset.open='true'
-      menu=e('div',{
-        class:'di-select-menu',
-        role:'listbox',
-        'data-dsh-plugin':'dsh-icode',
-        'data-dsh-part':'menu',
+    _handleKeyDown(ev){
+      if(!this.isOpen)return
+      const command=Object.hasOwn(SELECT_KEY_COMMANDS,ev.key)?SELECT_KEY_COMMANDS[ev.key]:null
+      if(command){
+        const keepHandling=command(this)
+        if(keepHandling!==false){ev.preventDefault();ev.stopPropagation()}
+        return
+      }
+      if(ev.key.length===1&&!ev.ctrlKey&&!ev.metaKey&&!ev.altKey){
+        const ch=ev.key.toLowerCase()
+        for(let step=1;step<=this.items.length;step++){
+          const idx=(this.activeIndex+step)%this.items.length
+          if(this.items[idx].label.toLowerCase().startsWith(ch)){this.setActive(idx);break}
+        }
+      }
+    }
+    open(initialIndex=this.selectedIndex){
+      if(this.disabled||this.isOpen||!this.items.length)return
+      this.isOpen=true
+      this.activeIndex=initialIndex>=0&&initialIndex<this.items.length?initialIndex:0
+      this.trigger.setAttribute('aria-expanded','true')
+      this.node.dataset.open='true'
+      const menu=this.menu=e('div',{
+        class:'di-select-menu',role:'listbox','data-dsh-plugin':'dsh-icode','data-dsh-part':'menu',
       })
-      const ariaLabel=trigger.getAttribute('aria-label')||node.getAttribute('aria-label')
+      const ariaLabel=this.trigger.getAttribute('aria-label')||this.node.getAttribute('aria-label')
       if(ariaLabel)menu.setAttribute('aria-label',ariaLabel)
-      menu.style.position='fixed'
-      menu.style.margin='0'
-      menu.style.inset='auto'
-      menu.style.right='auto'
-      menu.style.bottom='auto'
-      menu.style.zIndex='2147483645'
-      menu.style.overflowY='auto'
-      renderOptions()
-      const modal=node.closest?.('dialog[open]')
-      const portalHost=modal||document.body
-      if(typeof menu.showPopover==='function'){
-        try{
-          menu.popover='manual'
-          portalHost.append(menu)
-          menu.showPopover()
-        }catch{
-          menu.removeAttribute('popover')
-          if(!menu.isConnected)portalHost.append(menu)
-        }
-      }else{
-        portalHost.append(menu)
-      }
-      placeMenu()
-      updateHighlight()
-      menuEvents=new AbortController()
-      const {signal}=menuEvents
-      const onPointerDown=ev=>{
-        if(!node.contains(ev.target)&&!menu?.contains(ev.target))closeMenu(false)
-      }
-      const onScroll=ev=>{
-        if(menu&&ev.target&&menu.contains(ev.target))return
-        placeMenu()
-      }
-      const onKeyDown=ev=>{
-        if(!open)return
-        if(ev.key==='Escape'){
-          ev.preventDefault()
-          ev.stopPropagation()
-          closeMenu(true)
-          return
-        }
-        if(ev.key==='Tab'){closeMenu(false);return}
-        if(ev.key==='ArrowDown'){
-          ev.preventDefault()
-          ev.stopPropagation()
-          activeIndex=(activeIndex+1)%items.length
-          updateHighlight()
-          return
-        }
-        if(ev.key==='ArrowUp'){
-          ev.preventDefault()
-          ev.stopPropagation()
-          activeIndex=(activeIndex-1+items.length)%items.length
-          updateHighlight()
-          return
-        }
-        if(ev.key==='Home'){
-          ev.preventDefault()
-          ev.stopPropagation()
-          activeIndex=0
-          updateHighlight()
-          return
-        }
-        if(ev.key==='End'){
-          ev.preventDefault()
-          ev.stopPropagation()
-          activeIndex=items.length-1
-          updateHighlight()
-          return
-        }
-        if(ev.key==='Enter'||ev.key===' '){
-          ev.preventDefault()
-          ev.stopPropagation()
-          chooseIndex(activeIndex,true)
-          return
-        }
-        if(ev.key.length===1&&!ev.ctrlKey&&!ev.metaKey&&!ev.altKey){
-          const ch=ev.key.toLowerCase()
-          for(let step=1;step<=items.length;step++){
-            const idx=(activeIndex+step)%items.length
-            if(items[idx].label.toLowerCase().startsWith(ch)){
-              activeIndex=idx
-              updateHighlight()
-              break
-            }
-          }
-        }
-      }
-      document.addEventListener('pointerdown',onPointerDown,{capture:true,signal})
-      document.addEventListener('keydown',onKeyDown,{capture:true,signal})
-      window.addEventListener('resize',placeMenu,{signal})
-      window.addEventListener('scroll',onScroll,{capture:true,passive:true,signal})
+      Object.assign(menu.style,{position:'fixed',margin:'0',inset:'auto',right:'auto',bottom:'auto',zIndex:'2147483645',overflowY:'auto'})
+      this.renderOptions()
+      mountPopoverMenu(this.node,menu)
+      this.place()
+      this.updateHighlight()
+      this.menuEvents=new AbortController()
+      const {signal}=this.menuEvents
+      document.addEventListener('pointerdown',ev=>{
+        if(!this.node.contains(ev.target)&&!this.menu?.contains(ev.target))this.close(false)
+      },{capture:true,signal})
+      document.addEventListener('keydown',ev=>this._handleKeyDown(ev),{capture:true,signal})
+      window.addEventListener('resize',()=>this.place(),{signal})
+      window.addEventListener('scroll',ev=>{
+        if(!this.menu||!ev.target||!this.menu.contains(ev.target))this.place()
+      },{capture:true,passive:true,signal})
     }
-    trigger.addEventListener('click',ev=>{
-      ev.preventDefault()
-      ev.stopPropagation()
-      if(open)closeMenu(true)
-      else openMenu()
-    })
-    trigger.addEventListener('keydown',ev=>{
-      if(open||disabled)return
-      if(ev.key==='ArrowDown'||ev.key==='ArrowUp'||ev.key===' '||ev.key==='Enter'){
-        ev.preventDefault()
-        ev.stopPropagation()
-        const start=ev.key==='ArrowDown'?Math.min(items.length-1,Math.max(0,selectedIndex))
-          :ev.key==='ArrowUp'?Math.max(0,selectedIndex)
-          :selectedIndex
-        openMenu(start)
-      }
-    })
-    const makeOptionObj=item=>({value:item.value,textContent:item.label,label:item.label,text:item.label})
-    Object.defineProperties(node,{
-      value:{
-        configurable:true,
-        get:()=>items[selectedIndex]?.value??'',
-        set:next=>{
-          const target=next==null?'':String(next)
-          const idx=items.findIndex(it=>it.value===target)
-          if(idx>=0){selectedIndex=idx;activeIndex=idx;syncLabel();if(open)renderOptions()}
+    _bindTriggerEvents(){
+      this.trigger.addEventListener('click',ev=>{
+        ev.preventDefault();ev.stopPropagation()
+        if(this.isOpen)this.close(true)
+        else this.open()
+      })
+      this.trigger.addEventListener('keydown',ev=>{
+        if(this.isOpen||this.disabled)return
+        if(!['ArrowDown','ArrowUp',' ','Enter'].includes(ev.key))return
+        ev.preventDefault();ev.stopPropagation()
+        const start=ev.key==='ArrowDown'?Math.min(this.items.length-1,Math.max(0,this.selectedIndex))
+          :ev.key==='ArrowUp'?Math.max(0,this.selectedIndex):this.selectedIndex
+        this.open(start)
+      })
+    }
+    _attachSelectAdapter(onchange){
+      const self=this,node=this.node
+      const makeOptionObj=item=>({value:item.value,textContent:item.label,label:item.label,text:item.label})
+      Object.defineProperties(node,{
+        value:{
+          configurable:true,
+          get:()=>self.items[self.selectedIndex]?.value??'',
+          set:next=>{
+            const idx=self.items.findIndex(it=>it.value===(next==null?'':String(next)))
+            if(idx>=0){self.selectedIndex=idx;self.activeIndex=idx;self.syncLabel();if(self.isOpen)self.renderOptions()}
+          },
         },
-      },
-      disabled:{
-        configurable:true,
-        get:()=>disabled,
-        set:next=>{
-          disabled=Boolean(next)
-          trigger.disabled=disabled
-          if(disabled){node.dataset.disabled='true';closeMenu(false)}
-          else delete node.dataset.disabled
+        disabled:{
+          configurable:true,
+          get:()=>self.disabled,
+          set:next=>{
+            self.disabled=Boolean(next)
+            self.trigger.disabled=self.disabled
+            if(self.disabled){node.dataset.disabled='true';self.close(false)}
+            else delete node.dataset.disabled
+          },
         },
-      },
-      selectedIndex:{
-        configurable:true,
-        get:()=>selectedIndex,
-        set:idx=>{
-          const n=Number(idx)
-          if(Number.isInteger(n)&&n>=0&&n<items.length){selectedIndex=n;activeIndex=n;syncLabel();if(open)renderOptions()}
+        selectedIndex:{
+          configurable:true,
+          get:()=>self.selectedIndex,
+          set:idx=>{
+            const n=Number(idx)
+            if(Number.isInteger(n)&&n>=0&&n<self.items.length){self.selectedIndex=n;self.activeIndex=n;self.syncLabel();if(self.isOpen)self.renderOptions()}
+          },
         },
-      },
-      selectedOptions:{
-        configurable:true,
-        get:()=>selectedIndex>=0&&items[selectedIndex]?[makeOptionObj(items[selectedIndex])]:[],
-      },
-      options:{
-        configurable:true,
-        get:()=>items.map(makeOptionObj),
-      },
-      onchange:{
-        configurable:true,
-        get:()=>onchangeHandler,
-        set:fn=>{onchangeHandler=typeof fn==='function'?fn:null},
-      },
-    })
-    const nativeAppend=node.append.bind(node)
-    node.append=(...children)=>{
-      for(const child of children){
-        if(child&&typeof child==='object'&&String(child.tagName||'').toUpperCase()==='OPTION'){
-          const optVal=String(child.value??child.getAttribute?.('value')??child.textContent??'')
-          const optLabel=String(child.textContent??optVal)
-          items.push({value:optVal,label:optLabel})
-          if(selectedIndex<0){selectedIndex=0;syncLabel()}
-          if(open)renderOptions()
-        }else{
-          nativeAppend(child)
+        selectedOptions:{configurable:true,get:()=>self.selectedIndex>=0&&self.items[self.selectedIndex]?[makeOptionObj(self.items[self.selectedIndex])]:[]},
+        options:{configurable:true,get:()=>self.items.map(makeOptionObj)},
+        onchange:{configurable:true,get:()=>self.onchangeHandler,set:fn=>{self.onchangeHandler=typeof fn==='function'?fn:null}},
+      })
+      const nativeAppend=node.append.bind(node)
+      node.append=(...children)=>{
+        for(const child of children){
+          if(child&&typeof child==='object'&&String(child.tagName||'').toUpperCase()==='OPTION'){
+            self.items.push({value:String(child.value??child.getAttribute?.('value')??child.textContent??''),label:String(child.textContent??child.value??'')})
+            if(self.selectedIndex<0){self.selectedIndex=0;self.syncLabel()}
+            if(self.isOpen)self.renderOptions()
+          }else nativeAppend(child)
         }
       }
+      const nativeSetAttr=node.setAttribute.bind(node)
+      node.setAttribute=(name,val)=>{
+        nativeSetAttr(name,val)
+        if(name==='aria-label'||name==='aria-labelledby'||name==='title')self.trigger.setAttribute(name,val)
+      }
+      node.focus=opts=>self.trigger.focus(opts)
+      if(typeof onchange==='function')node.addEventListener('change',onchange)
+      node.addEventListener('change',ev=>{if(ev.target===node&&self.onchangeHandler)self.onchangeHandler.call(node,ev)})
     }
-    const nativeSetAttr=node.setAttribute.bind(node)
-    node.setAttribute=(name,val)=>{
-      nativeSetAttr(name,val)
-      if(name==='aria-label'||name==='aria-labelledby'||name==='title')trigger.setAttribute(name,val)
-    }
-    node.focus=opts=>trigger.focus(opts)
-    if(typeof onchange==='function')node.addEventListener('change',onchange)
-    node.addEventListener('change',ev=>{if(ev.target===node&&onchangeHandler)onchangeHandler.call(node,ev)})
-    return node
   }
+  const select=(options,value,onchange)=>new CustomSelectController(options,value,onchange).node
   // The profile key selects an iCode configuration. Its display name and
   // the model sent to the provider may both be different from that key.
   function modelOptions(profiles){
@@ -919,10 +860,13 @@
     const execution=await request('commands/execute',{line,sessionId,...extra})
     return handle(execution.result)
   }
+  const print=value=>JSON.stringify(value,null,2)
   const status=(id,text)=>window.dispatchEvent(new CustomEvent('icode:status',{detail:{id,text}}))
   const activity=(id,event)=>{
     api.sidebar?.changed(id,event.kind)
-    if(overlayView?.sessionId===id)overlayView.onActivity?.(event)
+    for(const view of [overlayView,activeView,sessionView]){
+      if(view?.sessionId===id)view.onActivity?.(event)
+    }
     if(event.toolCount!=null)window.dispatchEvent(new CustomEvent('icode:status',{detail:{id,toolCount:event.toolCount}}))
     if(event.hookCount!=null)window.dispatchEvent(new CustomEvent('icode:status',{detail:{id,hookCount:event.hookCount}}))
     const labels={InvocationToolCallStart:event.tool_name,InvocationToolCallProgress:event.tool_name,
@@ -933,7 +877,7 @@
   }
   window.addEventListener('keydown',ev=>{
     if(ev.isComposing)return
-    if((activeView?.main||overlayView?.frame?.matches('.di-drawer'))&&ev.key==='Escape'&&!document.querySelector('dialog[open],[role="menu"]')){
+    if((activeView?.main||overlayView?.frame?.matches('.di-drawer'))&&ev.key==='Escape'&&!document.querySelector('dialog[open],[role="menu"],[role="listbox"]')){
       ev.preventDefault()
       ev.stopImmediatePropagation()
       close()
@@ -941,21 +885,21 @@
     }
     if(!(api.isIcodeSession?.()??api.selected?.()))return
     if(ev.ctrlKey&&!ev.altKey&&!ev.shiftKey&&!ev.metaKey&&ev.code==='KeyG'&&
-       !ev.target?.closest('.xterm')&&!document.querySelector('dialog[open],[role="dialog"][aria-modal="true"]')){
+       !ev.target?.closest?.('.xterm')&&!document.querySelector('dialog[open],[role="dialog"][aria-modal="true"]')){
       ev.preventDefault()
       ev.stopImmediatePropagation()
       services.layout?.toggleSidebar?.()
       return
     }
-    const pages={F1:'sessions',F2:'agents',F4:'models',F6:'diagnostics',F8:'guide',F9:'palette',F10:'settings',F12:'trajectory'}
-    if(!ev.altKey&&!ev.ctrlKey&&!ev.metaKey&&!ev.shiftKey&&pages[ev.code]&&
-       !ev.target?.closest('.xterm')&&!document.querySelector('dialog[open]')){
+    const shortcutPages={F1:'sessions',F2:'agents',F4:'models',F6:'diagnostics',F8:'guide',F9:'palette',F10:'settings',F12:'trajectory'}
+    if(!ev.altKey&&!ev.ctrlKey&&!ev.metaKey&&!ev.shiftKey&&shortcutPages[ev.code]&&
+       !ev.target?.closest?.('.xterm')&&!document.querySelector('dialog[open],[role="dialog"][aria-modal="true"]')){
       ev.preventDefault()
       ev.stopImmediatePropagation()
-      void open(pages[ev.code])
+      void open(shortcutPages[ev.code])
       return
     }
-    if(ev.ctrlKey&&!ev.altKey&&!ev.shiftKey&&ev.code==='KeyR'&&ev.target?.closest('[data-composer-input]')){
+    if(ev.ctrlKey&&!ev.altKey&&!ev.shiftKey&&ev.code==='KeyR'&&ev.target?.closest?.('[data-composer-input]')){
       ev.preventDefault()
       ev.stopImmediatePropagation()
       void open('history')
@@ -975,12 +919,10 @@
     const locale=services.service?.('locale')
     if(!locale||typeof locale.setLocale!=='function')throw new Error(tr('k1742'))
     const native=globalThis.__DSH_ICODE_I18N__.nativeLocale(id)
-    // Remember the explicit selection before the official switch so a locale-
-    // mismatch document rebuild starts in the selected dictionary.
-    globalThis.__DSH_ICODE_I18N__.rememberLocale(id)
     const sessionId=current()
     const info=await request('config/settings',{sessionId})
     await request('config/saveSettings',{sessionId,updates:{'ui.locale':native},confirm:true,revision:info.revision})
+    globalThis.__DSH_ICODE_I18N__.rememberLocale(id)
     locale.setLocale(id)
     return {id,native}
   }
@@ -1008,7 +950,7 @@
   }
   api.panel={pages,titles,key,attach,dock,sessionViews,connectSession,observeDetails,linkStats,missingReports,conversation,leftMain,selectionChanged,clearBound,ensureBound,refresh,active:()=>topView()?.name,
     bind:value=>{services=value},service:key=>services.service?.(key),
-    current,open,close,choose,chooseFork,handle,run,request,copy,draft,download,notify,error,status,activity,applyLanguage,
+    current,open,close,choose,chooseFork,handle,run,request,copy,draft,download,notify,error,status,activity,applyLanguage,print,lazyMap,
     e,p,small,row,stack,card,title,pre,more,field,input,area,select,modelOptions,button,primary,danger,check,jump,
     icon,action,copyButton,pauseButton,backTo}
 })()

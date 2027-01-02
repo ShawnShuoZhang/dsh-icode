@@ -4,8 +4,11 @@
 // ReactLoopAgent, session log, and UI tool cards present iCode's native tool
 // executions natively while iCode executes them in Python.
 
+import { BridgeRegistry, sanitizeJson } from './bridge-utils.js'
+
 export const name = 'dsh-icode-native-tools'
 export const inject = ['tools']
+export { sanitizeJson }
 
 export const FALLBACK_NATIVE_TOOL = 'icode_native_tool'
 
@@ -57,42 +60,6 @@ export function mapNativeToolCall(toolName, args) {
   return {
     toolName: FALLBACK_NATIVE_TOOL,
     args: { tool: toolName, args },
-  }
-}
-
-/**
- * Sanitize an arbitrary value into lossless JSON accepted by DSH's
- * `snapshotJsonValue` (no undefined, NaN, Infinity, -0, functions, symbols,
- * class prototypes, or cycles).
- */
-export function sanitizeJson(value, seen = new WeakSet()) {
-  if (value === null || typeof value === 'boolean' || typeof value === 'string') return value
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) return null
-    return Object.is(value, -0) ? 0 : value
-  }
-  if (typeof value === 'bigint') return value.toString()
-  if (typeof value !== 'object') return null
-  if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.toISOString() : null
-  if (seen.has(value)) return null
-  seen.add(value)
-  try {
-    if (Array.isArray(value)) {
-      const out = []
-      for (let i = 0; i < value.length; i++) {
-        out.push(sanitizeJson(value[i], seen))
-      }
-      return out
-    }
-    const out = {}
-    for (const key of Object.keys(value)) {
-      const member = value[key]
-      if (member === undefined || typeof member === 'function' || typeof member === 'symbol') continue
-      out[key] = sanitizeJson(member, seen)
-    }
-    return out
-  } finally {
-    seen.delete(value)
   }
 }
 
@@ -192,7 +159,7 @@ function buildOutputDefinition() {
     },
     presentationMeta(_args, value) {
       const rawMeta = value?.meta
-      const exitCode = Number.isSafeInteger(value?.exitCode) ? (Object.is(value.exitCode, -0) ? 0 : value.exitCode) : undefined
+      const exitCode = extractInteger(value, ['exitCode'])
       if (rawMeta !== undefined && rawMeta !== null) {
         const clean = sanitizeJson(rawMeta)
         if (clean && typeof clean === 'object' && !Array.isArray(clean) && exitCode !== undefined && clean.exitCode === undefined) {
@@ -206,11 +173,12 @@ function buildOutputDefinition() {
   }
 }
 
-function buildExecute(toolName) {
+function buildExecute(ctx, toolName) {
   return async function execute(_args, exec) {
-    const bridge = globalThis.__DSH_ICODE_TURN_BRIDGE__
-    const agentId = exec?.agent?.id
+    const agent = exec?.agent
+    const agentId = agent?.id
     const callId = exec?.callId
+    const bridge = BridgeRegistry.resolve(ctx, agent, agentId) || globalThis.__DSH_ICODE_TURN_BRIDGE__
     if (
       !bridge
       || !agentId
@@ -233,23 +201,30 @@ function buildExecute(toolName) {
     const exitCode = extractInteger(outcome, ['exitCode', 'exit_code', 'returncode', 'return_code'])
       ?? extractInteger(outcome?.meta, ['exitCode', 'exit_code', 'returncode', 'return_code'])
     if (exitCode !== undefined) out.exitCode = exitCode
-    if (outcome?.meta !== undefined && outcome?.meta !== null) {
-      const meta = sanitizeJson(outcome.meta)
-      if (meta !== null) out.meta = meta
+    const rawMeta = outcome?.meta !== undefined && outcome?.meta !== null ? sanitizeJson(outcome.meta) : null
+    if (rawMeta !== null) {
+      out.meta = rawMeta
+    }
+    if (Number.isSafeInteger(outcome?.imageCount) && outcome.imageCount > 0) {
+      out.meta = out.meta && typeof out.meta === 'object' && !Array.isArray(out.meta)
+        ? { ...out.meta, imageCount: outcome.imageCount }
+        : { imageCount: outcome.imageCount }
     }
     return out
   }
 }
 
-function makeToolDefinition(toolName, description, presenters = {}) {
+function makeToolDefinition(ctx, toolName, description, presenters = {}) {
   const def = {
     name: toolName,
     description,
     parameters: PARAMETERS_SCHEMA,
     host: 'independent',
+    // Mode 1: Python iCode already controls execution order & concurrency; DSH
+    // only awaits the mirrored completion futures so parallel calls never stall.
     isConcurrencySafe: () => true,
     output: buildOutputDefinition(),
-    execute: buildExecute(toolName),
+    execute: buildExecute(ctx, toolName),
   }
   if (typeof presenters.presentCall === 'function') def.presentCall = presenters.presentCall
   if (typeof presenters.presentResult === 'function') def.presentResult = presenters.presentResult
@@ -285,6 +260,38 @@ function shellPresenters(shellName) {
   }
 }
 
+function fileMutationPresenters(verb, contentKeys, oldKeys = null) {
+  const extract = args => {
+    const a = asRecord(args)
+    const path = pickString(a.file_path, a.path, a.filePath)
+    const oldStr = oldKeys ? pickRawString(...oldKeys.map(k => a[k])) : null
+    const newStr = pickRawString(...contentKeys.map(k => a[k]))
+    return {
+      path,
+      title: path ? `${verb} ${path}` : `${verb} file`,
+      fallbackDiff: path ? [{ path, oldText: oldStr ?? null, newText: newStr ?? '' }] : null,
+    }
+  }
+  return {
+    presentCall(args) {
+      const { path, title, fallbackDiff } = extract(args)
+      return {
+        card: 'diff',
+        title,
+        diffs: fallbackDiff ?? [],
+        ...(path ? { locations: [{ path }] } : {}),
+      }
+    },
+    presentResult(args, result) {
+      if (result?.isError) return undefined
+      const { title, fallbackDiff } = extract(args)
+      const diffs = validDiffsFromMeta(result?.meta) ?? fallbackDiff
+      if (!diffs) return undefined
+      return { card: 'diff', title, diffs }
+    },
+  }
+}
+
 const TOOL_SPECS = [
   ['read_file', 'iCode native file reader.', {
     presentCall(args) {
@@ -299,94 +306,30 @@ const TOOL_SPECS = [
       }
     },
   }],
-  ['edit_file', 'iCode native file editor.', {
-    presentCall(args) {
-      const a = asRecord(args)
-      const path = pickString(a.file_path, a.path, a.filePath)
-      const oldStr = pickRawString(a.old_str, a.old_string, a.oldText, a.old_text)
-      const newStr = pickRawString(a.new_str, a.new_string, a.newText, a.new_text)
-      return {
-        card: 'diff',
-        title: path ? `Edit ${path}` : 'Edit file',
-        diffs: path ? [{ path, oldText: oldStr ?? null, newText: newStr ?? '' }] : [],
-        ...(path ? { locations: [{ path }] } : {}),
-      }
-    },
-    presentResult(args, result) {
-      if (result?.isError) return undefined
-      const a = asRecord(args)
-      const path = pickString(a.file_path, a.path, a.filePath)
-      const oldStr = pickRawString(a.old_str, a.old_string, a.oldText, a.old_text)
-      const newStr = pickRawString(a.new_str, a.new_string, a.newText, a.new_text)
-      const diffs = validDiffsFromMeta(result?.meta)
-        ?? (path ? [{ path, oldText: oldStr ?? null, newText: newStr ?? '' }] : undefined)
-      if (!diffs) return undefined
-      return {
-        card: 'diff',
-        title: path ? `Edit ${path}` : 'Edit file',
-        diffs,
-      }
-    },
-  }],
-  ['write_file', 'iCode native file writer.', {
-    presentCall(args) {
-      const a = asRecord(args)
-      const path = pickString(a.file_path, a.path, a.filePath)
-      const content = pickRawString(a.content, a.file_text, a.text)
-      return {
-        card: 'diff',
-        title: path ? `Write ${path}` : 'Write file',
-        diffs: path ? [{ path, oldText: null, newText: content ?? '' }] : [],
-        ...(path ? { locations: [{ path }] } : {}),
-      }
-    },
-    presentResult(args, result) {
-      if (result?.isError) return undefined
-      const a = asRecord(args)
-      const path = pickString(a.file_path, a.path, a.filePath)
-      const content = pickRawString(a.content, a.file_text, a.text)
-      const diffs = validDiffsFromMeta(result?.meta)
-        ?? (path ? [{ path, oldText: null, newText: content ?? '' }] : undefined)
-      if (!diffs) return undefined
-      return {
-        card: 'diff',
-        title: path ? `Write ${path}` : 'Write file',
-        diffs,
-      }
-    },
-  }],
+  ['edit_file', 'iCode native file editor.',
+    fileMutationPresenters('Edit', ['new_str', 'new_string', 'newText', 'new_text'], ['old_str', 'old_string', 'oldText', 'old_text'])],
+  ['write_file', 'iCode native file writer.',
+    fileMutationPresenters('Write', ['content', 'file_text', 'text'])],
   ['glob', 'iCode native file glob search.', {
     presentCall(args) {
       const a = asRecord(args)
       const pattern = pickString(a.pattern, a.glob, a.query)
-      return {
-        card: 'generic',
-        kind: 'search',
-        title: pattern ? `Glob ${pattern}` : 'Glob',
-      }
+      return { card: 'generic', kind: 'search', title: pattern ? `Glob ${pattern}` : 'Glob' }
     },
   }],
   ['grep', 'iCode native content grep search.', {
     presentCall(args) {
       const a = asRecord(args)
       const pattern = pickString(a.pattern, a.query, a.regex, a.search)
-      return {
-        card: 'generic',
-        kind: 'search',
-        title: pattern ? `Grep ${pattern}` : 'Grep',
-      }
+      return { card: 'generic', kind: 'search', title: pattern ? `Grep ${pattern}` : 'Grep' }
     },
   }],
   ...([...SHELL_TOOL_NAMES].map(shell => [shell, `iCode native ${shell} shell execution.`, shellPresenters(shell)])),
   ['todo_write', 'iCode native todo list update.', {
-    presentCall() {
-      return { card: 'generic', kind: 'other', title: 'Update Todos' }
-    },
+    presentCall: () => ({ card: 'generic', kind: 'other', title: 'Update Todos' }),
   }],
   ['ask_user', 'iCode native interactive user question.', {
-    presentCall() {
-      return { card: 'generic', kind: 'other', title: 'Ask User' }
-    },
+    presentCall: () => ({ card: 'generic', kind: 'other', title: 'Ask User' }),
   }],
   ['sub_agent', 'iCode native sub-agent invocation.', {
     presentCall(args) {
@@ -424,69 +367,43 @@ const TOOL_SPECS = [
     presentCall(args) {
       const a = asRecord(args)
       const duration = a.seconds ?? a.duration ?? a.ms
-      return {
-        card: 'generic',
-        kind: 'other',
-        title: duration !== undefined ? `Sleep ${duration}` : 'Sleep',
-      }
+      return { card: 'generic', kind: 'other', title: duration !== undefined ? `Sleep ${duration}` : 'Sleep' }
     },
   }],
   ['list_workspace_dirs', 'iCode native workspace directory listing.', {
-    presentCall() {
-      return { card: 'generic', kind: 'search', title: 'List Workspace Dirs' }
-    },
+    presentCall: () => ({ card: 'generic', kind: 'search', title: 'List Workspace Dirs' }),
   }],
   ['delete_session_tmp', 'iCode native session temp cleanup.', {
-    presentCall() {
-      return { card: 'generic', kind: 'delete', title: 'Delete Session Temp' }
-    },
+    presentCall: () => ({ card: 'generic', kind: 'delete', title: 'Delete Session Temp' }),
   }],
   ['compress_context', 'iCode native context compression.', {
-    presentCall() {
-      return { card: 'generic', kind: 'other', title: 'Compress Context' }
-    },
+    presentCall: () => ({ card: 'generic', kind: 'other', title: 'Compress Context' }),
   }],
   ['list_compressed_contexts', 'iCode native compressed context listing.', {
-    presentCall() {
-      return { card: 'generic', kind: 'read', title: 'List Compressed Contexts' }
-    },
+    presentCall: () => ({ card: 'generic', kind: 'read', title: 'List Compressed Contexts' }),
   }],
   ['recall_context', 'iCode native compressed context recall.', {
-    presentCall() {
-      return { card: 'generic', kind: 'read', title: 'Recall Context' }
-    },
+    presentCall: () => ({ card: 'generic', kind: 'read', title: 'Recall Context' }),
   }],
   ['load_skill', 'iCode native skill loader.', {
     presentCall(args) {
       const a = asRecord(args)
       const skill = pickString(a.name, a.skill, a.skill_name)
-      return {
-        card: 'generic',
-        kind: 'read',
-        title: skill ? `Load Skill: ${skill}` : 'Load Skill',
-      }
+      return { card: 'generic', kind: 'read', title: skill ? `Load Skill: ${skill}` : 'Load Skill' }
     },
   }],
   ['read_skill_resource', 'iCode native skill resource reader.', {
     presentCall(args) {
       const a = asRecord(args)
       const resource = pickString(a.path, a.resource, a.file_path)
-      return {
-        card: 'generic',
-        kind: 'read',
-        title: resource ? `Read Skill Resource: ${resource}` : 'Read Skill Resource',
-      }
+      return { card: 'generic', kind: 'read', title: resource ? `Read Skill Resource: ${resource}` : 'Read Skill Resource' }
     },
   }],
   ['run_skill_script', 'iCode native skill script runner.', {
     presentCall(args) {
       const a = asRecord(args)
       const script = pickString(a.script, a.path, a.command)
-      return {
-        card: 'generic',
-        kind: 'execute',
-        title: script ? `Run Skill Script: ${script}` : 'Run Skill Script',
-      }
+      return { card: 'generic', kind: 'execute', title: script ? `Run Skill Script: ${script}` : 'Run Skill Script' }
     },
   }],
   [FALLBACK_NATIVE_TOOL, 'Fallback mirror for iCode-native MCP and Python extension tools.', {
@@ -502,8 +419,8 @@ const TOOL_SPECS = [
   }],
 ]
 
-export function createNativeToolDefinitions() {
-  return TOOL_SPECS.map(([toolName, description, presenters]) => makeToolDefinition(toolName, description, presenters))
+export function createNativeToolDefinitions(ctx = null) {
+  return TOOL_SPECS.map(([toolName, description, presenters]) => makeToolDefinition(ctx, toolName, description, presenters))
 }
 
 export function registerNativeToolsOn(ctx) {
@@ -512,7 +429,7 @@ export function registerNativeToolsOn(ctx) {
     return () => {}
   }
   const disposers = []
-  for (const definition of createNativeToolDefinitions()) {
+  for (const definition of createNativeToolDefinitions(ctx)) {
     const dispose = tools.register(definition)
     if (typeof dispose === 'function') disposers.push(dispose)
   }

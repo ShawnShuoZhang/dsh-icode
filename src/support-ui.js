@@ -23,14 +23,14 @@
     const viewingTarget=!flow&&(!sessionId||sessionId===api.current)&&!api.panel?.active?.()
     if(suppress&&document.hasFocus()&&!document.hidden&&(!isActionPrompt||viewingTarget))return
     const labels={approval_required:tr('k1126'),ask_user:tr('k1127'),turn_complete:tr('k1128'),turn_error:tr('k1129')}
-    const text=(flow?tr('k1130'):'iCode')+' · '+labels[type]
+    const text=(flow?tr('k1130'):'iCode')+' · '+(labels[type]||type||'')
     if(popup){
       const select=async()=>{
-        window.top.focus()
+        window.top?.focus?.()
         if(flow)await api.panel.open('workflow',{key:flow})
         else{
           await api.panel.choose(sessionId)
-          if(type==='approval_required'||type==='ask_user')await api.panel.open('requests',{sessionId})
+          if(isActionPrompt)await api.panel.open('requests',{sessionId})
         }
       }
       if(window.Notification?.permission==='granted'){
@@ -113,25 +113,25 @@
     const search=input(tr('k1168'),args)
     const list=stack(),summary=small(),pager=row()
     let offset=0,seq=0,timer,previous=[]
-    const load=async(start=0)=>{
+    const load=async(start=0,nextPrev=previous)=>{
       const id=++seq
       const data=await call('icode/history',{query:search.value,offset:start})
       if(id!==seq||!live())return
       offset=start
+      previous=nextPrev
       summary.textContent=tr('k1169')+data.count+tr('k0769')
       list.replaceChildren(...(data.enabled?data.items.length?data.items.map(text=>choice(
         text.split('\n')[0].slice(0,95),text.includes('\n')?text.slice(text.indexOf('\n')+1,text.indexOf('\n')+125):'',
         ()=>draft(text),tr('k1170'))):[empty(tr('k1171'))]:
         [card(p(tr('k1172')),jump('settings'))]))
       pager.replaceChildren()
-      if(offset)pager.append(action('chevron-left',tr('k0736'),()=>load(previous.pop()||0)))
-      if(data.next<data.count)pager.append(action('chevron-right',tr('k0737'),()=>{previous.push(offset);return load(data.next)}))
+      if(offset)pager.append(action('chevron-left',tr('k0736'),()=>load(previous.at(-1)||0,previous.slice(0,-1))))
+      if(data.next<data.count)pager.append(action('chevron-right',tr('k0737'),()=>load(data.next,[...previous,offset])))
     }
     search.oninput=()=>{
-      previous=[]
       seq++
       clearTimeout(timer)
-      timer=setTimeout(()=>load().catch(err=>{if(live())error(err)}),200)
+      timer=setTimeout(()=>load(0,[]).catch(err=>{if(live())error(err)}),200)
     }
     signal.addEventListener('abort',()=>clearTimeout(timer),{once:true})
     show(row(search,summary),small(tr('k1173')),list,pager)
@@ -172,7 +172,7 @@
       action('plus',tr('k1183'),()=>zoom(2))),canvas,warnings,edit,
       small(tr('k1184')),
       row(copyButton(tr('k1185'),()=>canvas.textContent),action('download',tr('k1186'),()=>download('diagram.txt',canvas.textContent))))
-    if(list.length)await draw()
+    if(list.length)await draw().catch(err=>{if(live())error(err)})
   }
 
   // The guide comes from the user's installation. Never evaluate HTML,
@@ -210,12 +210,12 @@
     const data=await call('icode/guide',{query:args,locale})
     const back=()=>go('guide',{args,locale:data.locale})
     const langs=select(data.locales.map(lang=>[lang,lang==='zh-Hans'?tr('k0979'):lang==='en'?'English':lang]),
-      data.locale,()=>go('guide',{id,locale:langs.value}))
+      data.locale,()=>go('guide',{id,args,locale:langs.value}))
     langs.setAttribute('aria-label',tr('k1187'))
     if(id){
       const item=await call('icode/guide',{id,locale:data.locale})
       return show(row(backTo(tr('k1188'),back),langs,filler(),copyButton(tr('k1189'),item.body),
-        action('download',tr('k1003'),()=>download(item.path.split('/').pop(),item.body,'text/markdown'))),
+        action('download',tr('k1003'),()=>download(item.path.split(/[\\/]/).pop()||'guide.md',item.body,'text/markdown'))),
         guideBody(item.body))
     }
     const query=input(tr('k1190'),args)
@@ -235,32 +235,33 @@
     const list=pre(''),search=input(tr('k1197')),counter=small()
     list.classList.add('di-logs')
     let lines=[],cursor={},paused=false,seq=0
-    const draw=()=>{
+    const draw=(forceScroll=false)=>{
+      const atBottom=forceScroll||list.scrollHeight-list.clientHeight-list.scrollTop<24
       const selected=lines.filter(v=>v.toLowerCase().includes(search.value.trim().toLowerCase()))
       list.textContent=selected.join('\n')||tr('k1198')
-      list.scrollTop=list.scrollHeight
+      if(atBottom)list.scrollTop=list.scrollHeight
       counter.textContent=selected.length+tr('k0769')
     }
     const update=async(reset=false)=>{
       if(paused&&!reset)return
       const id=++seq
-      if(reset){cursor={};lines=[]}
-      const data=await call('icode/logs',{cursor,module:module.value,level:level.value})
+      const reqCursor=reset?{}:cursor
+      const data=await call('icode/logs',{cursor:reqCursor,module:module.value,level:level.value})
       if(!live()||id!==seq)return
       for(const key of data.modules){
         if(![...module.options].some(o=>o.value===key))module.append(e('option',{value:key},key))
       }
       cursor=data.cursor
       if(data.lines.length||reset){
-        lines=[...lines,...data.lines].slice(-700)
-        draw()
+        lines=(reset?data.lines:[...lines,...data.lines]).slice(-700)
+        draw(reset)
       }
     }
     module.onchange=level.onchange=()=>update(true).catch(error)
-    search.oninput=draw
+    search.oninput=()=>draw(false)
     const pause=pauseButton(value=>{paused=value})
     show(issues.length?card(title(tr('k1199')+issues.length+tr('k1200')),
-        stack(...issues.map(item=>small(code(item.feature)+' · '+item.message)))):null,
+        stack(...issues.map(item=>small(code(item.feature),' · ',item.message)))):null,
       backendWarnings.length?card(title(tr('k1201')+backendWarnings.length+tr('k1111')),
         stack(...backendWarnings.map(item=>warn(String(item))))):null,
       p(tr('k1202')),

@@ -1,19 +1,22 @@
 import './i18n.js'
-const tr = globalThis.__DSH_ICODE_I18N__.t
-const i18n = globalThis.__DSH_ICODE_I18N__
 import { readFileSync } from 'node:fs'
 import { Worker } from './worker.js'
+import { DshTools, safeModeGuidance } from './tools.js'
 import { Config, normalizedConfig } from './config-schema.js'
 import { IcodeLlmAdapter } from './icode-llm-adapter.js'
 import { IcodeTurnBridge } from './icode-turn-bridge.js'
 import { FALLBACK_NATIVE_TOOL, NATIVE_TOOL_NAMES } from './icode-native-tools.js'
 import { registerIcodeCommands } from './icode-commands.js'
+import { isIcodeSessionAgent, sessionCwdOf, sessionPresetOf } from './bridge-utils.js'
+
+const i18n = globalThis.__DSH_ICODE_I18N__
+const tr = (key, params) => i18n.t(key, params)
 
 export const name = 'dsh-icode'
 export { Config }
-// All host capabilities (llm, agents, commands, webServer) are acquired
-// optionally via ctx.inject so dsh-icode activates cleanly in Web, Desktop,
-// headless, and unit-test Cordis environments alike.
+// All host capabilities (llm, agents, commands, webServer, tools, attachments)
+// are acquired optionally via ctx.inject / ctx.get so dsh-icode activates
+// cleanly in Web, Desktop, headless, and unit-test Cordis environments alike.
 export const inject = []
 
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8')
@@ -44,7 +47,13 @@ const MODEL_MUTATING_METHODS = new Set([
   'session/reload',
 ])
 
+const PAYLOAD_LIMIT = 24 * 1024 * 1024
+const SSE_PING_INTERVAL_MS = 25000
+const MAX_SSE_CLIENTS = 32
+const MODEL_REFRESH_DEBOUNCE_MS = 50
+
 const failure = message => ({ code: 'gateway/internal', message, details: {} })
+const isOwner = peer => peer?.principal?.kind === 'owner' && !peer.signal.aborted
 
 // Retained lightweight pure helpers for compatibility with stream contract tests.
 export const disabledStream = (endpoint, feature) => Object.assign(
@@ -56,10 +65,6 @@ export const dshOnlyStreamFeature = endpoint =>
   endpoint.startsWith('connectors/') ? tr('k0064')
     : endpoint.startsWith('mcpManager/') ? tr('k0485') : null
 
-const isOwner = peer => peer?.principal?.kind === 'owner' && !peer.signal.aborted
-const limit = 24 * 1024 * 1024
-const SSE_PING_INTERVAL_MS = 25000
-
 function responseSignal(res, peer) {
   const owner = new AbortController()
   res.once('close', () => owner.abort())
@@ -67,19 +72,21 @@ function responseSignal(res, peer) {
   return AbortSignal.any([owner.signal, peer.signal])
 }
 
-async function readRpc(req) {
+async function readRpcFrame(req) {
   const parts = []
   let size = 0
   for await (const chunk of req) {
-    if ((size += chunk.length) > limit) throw new Error('Message is too large')
+    if ((size += chunk.length) > PAYLOAD_LIMIT) throw new Error('Message is too large')
     parts.push(chunk)
   }
   const parsed = JSON.parse(Buffer.concat(parts).toString('utf8'))
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Invalid call')
   }
-  if (parsed.type !== undefined) {
-    if (parsed.type !== 'client-request') throw new Error('Invalid call')
+  if ('type' in parsed && parsed.type !== 'client-request') {
+    throw new Error('Invalid call')
+  }
+  if (parsed.type === 'client-request') {
     const { rpcId, method, payload } = parsed
     if (typeof rpcId !== 'string' || typeof method !== 'string' || !payload || typeof payload !== 'object') {
       throw new Error('Invalid call')
@@ -95,50 +102,37 @@ async function readRpc(req) {
   throw new Error('Invalid call')
 }
 
+function classifyRpcError(error) {
+  const message = error?.message || String(error)
+  const unavailable = /^(?:\u8bf7\u5728 DSH \u6807\u7b7e\u4f7f\u7528|Use this in the DSH tab:\s*)/.exec(message)
+  const endpoint = unavailable && (
+    /iCode \u6807\u7b7e\u672a\u63d0\u4f9b ([^\uff1b\uff09]+)/.exec(message)?.[1]
+    || /not provided by the iCode tab:\s*([^;]+?)\s*[;)]/.exec(message)?.[1]
+  )
+  return unavailable && endpoint
+    ? { code: 'gateway/invocation-unavailable', message, details: { endpoint } }
+    : failure(message)
+}
+
 function mountOptional(ctx, services, setup) {
   if (typeof ctx.inject === 'function') {
     ctx.inject(services, setup)
     return
   }
-  if (services.every(svc => ((typeof ctx.get === 'function' ? ctx.get(svc) : undefined) ?? ctx[svc]) !== undefined)) {
+  if (services.every(svc => (ctx[svc] ?? ctx.get?.(svc)) !== undefined)) {
     setup(ctx)
   }
 }
 
-function sessionPresetOf(ctx, agent) {
-  if (!agent) return null
-  const presets = ctx.get?.('agentPresets')
-  return (
-    presets?.composedPreset?.(agent.ctx) ??
-    presets?.presetForSession?.(agent.session) ??
-    agent.session?.header?.agentPreset ??
-    null
-  )
-}
-
-function sessionCwdOf(ctx, turnBridge, agent, sessionId) {
-  let wdCwd = ''
-  if (agent?.session) {
-    try { wdCwd = ctx.get?.('workingDirectory')?.get?.(agent.session) || '' } catch {}
-  }
-  return (
-    wdCwd ||
-    agent?.session?.header?.cwd ||
-    (sessionId ? turnBridge?.getSessionMeta?.(sessionId)?.cwd : '') ||
-    ''
-  )
-}
-
-function enrichSessionArgs(ctx, turnBridge, args) {
+function enrichSessionArgs(ctx, getTurnBridge, args) {
   if (!args || typeof args !== 'object') return {}
   const sessionId =
     (typeof args.sessionId === 'string' && args.sessionId) ||
     (typeof args.request?.sessionId === 'string' && args.request.sessionId) ||
     ''
-  if (!sessionId) return args
-  if (typeof args.cwd === 'string' && args.cwd.length > 0) return args
+  if (!sessionId || (typeof args.cwd === 'string' && args.cwd.length > 0)) return args
   const agent = ctx.get?.('agents')?.get?.(sessionId)
-  const cwd = sessionCwdOf(ctx, turnBridge, agent, sessionId)
+  const cwd = sessionCwdOf(ctx, getTurnBridge(), agent, sessionId)
   return cwd ? { ...args, cwd } : args
 }
 
@@ -154,6 +148,548 @@ function isForwardableSseFrame(frame) {
     )
   }
   return false
+}
+
+function createSafeRouteRegistrar(webServer, logger) {
+  const warned = new Set()
+  const warnRoute = (feature, error) => {
+    if (warned.has(feature)) return
+    warned.add(feature)
+    logger.warn?.('[dsh-icode] ' + feature + tr('k0492') + (error?.message || String(error)) + tr('k0493'))
+  }
+  return route => {
+    try {
+      if (typeof webServer?.register !== 'function') {
+        throw new Error('webServer.register' + tr('k0494'))
+      }
+      return webServer.register(route)
+    } catch (error) {
+      warnRoute('webServer.register', error)
+      return () => {}
+    }
+  }
+}
+
+function createSessionInfoHandler({ ctx, worker, safeMode, isIcodeSession, getTurnBridge, getLlmAdapter }) {
+  return async (args, signal) => {
+    const turnBridge = getTurnBridge()
+    await turnBridge?.ensureHydrated?.()
+    const sessionId = typeof args.sessionId === 'string' ? args.sessionId : ''
+    const agents = ctx.get?.('agents')
+    const fallbackDefaultEngine =
+      turnBridge?.defaultEngine
+      ?? (ctx.get?.('agentPresets')?.defaultId === 'icode' ? 'icode' : 'dsh')
+
+    if (sessionId) {
+      const agent = agents?.get?.(sessionId)
+      if (agent) await turnBridge?.reconcileAgentEngine?.(agent)
+      const contextStatus = turnBridge?.getContextStatus?.(sessionId, agent) ?? null
+      const isIcode = contextStatus ? contextStatus.engine === 'icode' : isIcodeSession(agent)
+      const preset = sessionPresetOf(ctx, agent)
+      const cwd = sessionCwdOf(ctx, turnBridge, agent, sessionId)
+      const model = agent?.model?.current?.() ?? null
+      const meta = turnBridge?.getSessionMeta?.(sessionId) ?? null
+      let state = null
+      if (isIcode && args.includeState === true) {
+        try {
+          const effectiveMode = agent ? turnBridge?.resolveEffectiveIcodeMode?.(agent) : undefined
+          state = await worker.call(
+            'bridge/state',
+            {
+              sessionId,
+              ...(cwd ? { cwd } : {}),
+              ...(effectiveMode ? { mode: effectiveMode } : {}),
+            },
+            signal,
+          )
+        } catch {
+          state = null
+        }
+      }
+      return {
+        sessionId,
+        isIcode,
+        engine: contextStatus?.engine ?? (isIcode ? 'icode' : 'dsh'),
+        defaultEngine: contextStatus?.defaultEngine ?? fallbackDefaultEngine,
+        hasStarted: contextStatus?.hasStarted ?? false,
+        pendingDshTurns: contextStatus?.pendingDshTurns ?? 0,
+        pendingDshMessages: contextStatus?.pendingDshMessages ?? 0,
+        syncedCount: contextStatus?.syncedCount ?? 0,
+        contextHandoffs: contextStatus?.contextHandoffs ?? 0,
+        lastDshModel: contextStatus?.lastDshModel ?? null,
+        lastIcodeModel: contextStatus?.lastIcodeModel ?? null,
+        preset,
+        cwd,
+        model,
+        meta,
+        safeMode,
+        ...(state !== null ? { state } : {}),
+      }
+    }
+
+    const sessions = (agents?.list?.() ?? []).map(agent => {
+      const status = turnBridge?.getContextStatus?.(agent.id, agent) ?? null
+      const icode = status ? status.engine === 'icode' : isIcodeSession(agent)
+      return {
+        sessionId: agent.id,
+        isIcode: icode,
+        engine: status?.engine ?? (icode ? 'icode' : 'dsh'),
+        preset: sessionPresetOf(ctx, agent),
+        cwd: sessionCwdOf(ctx, turnBridge, agent, agent.id),
+        model: agent.model?.current?.() ?? null,
+        hasStarted: status?.hasStarted ?? false,
+        pendingDshTurns: status?.pendingDshTurns ?? 0,
+        pendingDshMessages: status?.pendingDshMessages ?? 0,
+        syncedCount: status?.syncedCount ?? 0,
+        contextHandoffs: status?.contextHandoffs ?? 0,
+        lastDshModel: status?.lastDshModel ?? null,
+        lastIcodeModel: status?.lastIcodeModel ?? null,
+      }
+    })
+    return {
+      sessionId: '',
+      isIcode: false,
+      engine: fallbackDefaultEngine,
+      defaultEngine: fallbackDefaultEngine,
+      safeMode,
+      defaultModel: getLlmAdapter()?.defaultModelId?.() ?? '',
+      sessions,
+    }
+  }
+}
+
+function createBridgeRpcDispatcher({ ctx, isIcodeSession, getTurnBridge, handleSessionInfo, restartWorker }) {
+  const requireBridge = () => {
+    const turnBridge = getTurnBridge()
+    if (!turnBridge) throw new Error('iCode turn bridge is not active.')
+    return turnBridge
+  }
+  const handlers = new Map([
+    ['bridge/setEngine', async args => {
+      const sessionId = typeof args.sessionId === 'string' ? args.sessionId : ''
+      return await requireBridge().switchEngine(sessionId, args.engine, {
+        ...(typeof args.cwd === 'string' && args.cwd ? { cwd: args.cwd } : {}),
+        ...(args.setDefault === true ? { setDefault: true } : {}),
+      })
+    }],
+    ['bridge/setDefaultEngine', async args => await requireBridge().setDefaultEngine(args.engine)],
+    ['bridge/contextStatus', async args => {
+      const turnBridge = getTurnBridge()
+      const sessionId = typeof args.sessionId === 'string' ? args.sessionId : ''
+      const agent = sessionId ? ctx.get?.('agents')?.get?.(sessionId) : undefined
+      await turnBridge?.ensureHydrated?.()
+      if (agent) await turnBridge?.reconcileAgentEngine?.(agent)
+      return turnBridge?.getContextStatus?.(sessionId, agent) ?? {
+        sessionId,
+        engine: isIcodeSession(agent) ? 'icode' : 'dsh',
+        preset: sessionPresetOf(ctx, agent),
+        defaultEngine: ctx.get?.('agentPresets')?.defaultId === 'icode' ? 'icode' : 'dsh',
+        hasStarted: false,
+        pendingDshTurns: 0,
+        pendingDshMessages: 0,
+        syncedCount: 0,
+        contextHandoffs: 0,
+        lastDshModel: null,
+        lastIcodeModel: null,
+      }
+    }],
+    ['bridge/restartWorker', async (_args, signal) => await restartWorker(signal)],
+    ['bridge/sessionInfo', async (args, signal) => await handleSessionInfo(args, signal)],
+  ])
+  return async (method, args, signal) => {
+    const handler = handlers.get(method)
+    return handler ? await handler(args, signal) : undefined
+  }
+}
+
+function prepareWorkerForwardArgs(ctx, turnBridge, method, args) {
+  if (method !== 'bridge/state' && method !== 'bridge/bind') return args
+  const targetSid = typeof args.sessionId === 'string' ? args.sessionId : ''
+  const targetAgent = targetSid ? ctx.get?.('agents')?.get?.(targetSid) : undefined
+  if (!targetAgent) return args
+  const extras = {}
+  if (args.mode === undefined) {
+    const effectiveMode = turnBridge?.resolveEffectiveIcodeMode?.(targetAgent)
+    if (effectiveMode) extras.mode = effectiveMode
+  }
+  if (method === 'bridge/bind') {
+    if (args.title === undefined) {
+      const dshTitle = turnBridge?.readDshTitle?.(targetAgent)
+      if (dshTitle?.title) {
+        extras.title = dshTitle.title
+        extras.titleCustom = dshTitle.custom
+      }
+    }
+    if (args.model === undefined) {
+      const curModel = targetAgent.model?.current?.()
+      if (curModel?.provider === 'icode' && curModel.model) extras.model = curModel.model
+    }
+  }
+  return Object.keys(extras).length > 0 ? { ...args, ...extras } : args
+}
+
+function postWorkerForwardSync(turnBridge, method, forwardArgs, value) {
+  const targetSid = typeof forwardArgs.sessionId === 'string' ? forwardArgs.sessionId : ''
+  if (!targetSid) return
+  if (method === 'bridge/setMode') {
+    const appliedMode = value?.mode || forwardArgs.mode
+    if (appliedMode) turnBridge?.syncIcodeModeToDsh?.(targetSid, appliedMode)
+  } else if (method === 'session/rename' && typeof forwardArgs.title === 'string') {
+    turnBridge?.syncIcodeTitleToDsh?.(targetSid, forwardArgs.title)
+  }
+}
+
+function createRpcHttpHandler({ ctx, worker, getTurnBridge, dispatchBridgeRpc, refreshAdapter }) {
+  return async (req, res, peer) => {
+    if (!isOwner(peer)) return res.writeHead(403).end()
+    if (req.method !== 'POST' || !/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) {
+      return res.writeHead(415).end()
+    }
+    let call
+    try { call = await readRpcFrame(req) } catch { return res.writeHead(400).end() }
+    if (!isOwner(peer)) return res.writeHead(403).end()
+    const { rpcId, method, args: rawArgs } = call
+    if (typeof rawArgs?.locale === 'string') i18n.setActive(rawArgs.locale)
+
+    let result
+    try {
+      const signal = responseSignal(res, peer)
+      const args = enrichSessionArgs(ctx, getTurnBridge, rawArgs)
+      const localValue = await dispatchBridgeRpc(method, args, signal)
+      let value
+      if (localValue !== undefined) {
+        value = localValue
+      } else {
+        const turnBridge = getTurnBridge()
+        const forwardArgs = prepareWorkerForwardArgs(ctx, turnBridge, method, args)
+        value = await worker.call(method, forwardArgs, signal)
+        postWorkerForwardSync(turnBridge, method, forwardArgs, value)
+        if (MODEL_MUTATING_METHODS.has(method)) {
+          await refreshAdapter(ctx)
+        }
+      }
+      result = { ok: true, value }
+    } catch (error) {
+      result = { ok: false, error: classifyRpcError(error) }
+    }
+    if (res.destroyed || !isOwner(peer)) return res.end()
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+    res.end(JSON.stringify({ type: 'server-response', rpcId, result }))
+  }
+}
+
+function createSseHub({ ctx, worker, scheduleModelRefresh }) {
+  const clients = new Set()
+  let upstreamClose = null
+
+  const broadcast = chunk => {
+    for (const client of [...clients]) client.writeRaw(chunk)
+  }
+
+  const broadcastEvent = (event, payload) => {
+    if (!event || clients.size === 0) return
+    const frame = { type: 'emit', event, args: payload === undefined ? [] : [payload] }
+    broadcast(`data: ${JSON.stringify(frame)}\n\n`)
+  }
+
+  const dropAll = errorPayload => {
+    upstreamClose = null
+    if (errorPayload) broadcast(`data: ${JSON.stringify(errorPayload)}\n\n`)
+    for (const client of [...clients]) client.cleanup()
+  }
+
+  const ensureUpstream = locale => {
+    if (upstreamClose) return
+    try {
+      upstreamClose = worker.open('$events', locale ? { locale } : {}, {
+        send(frame) {
+          if (!isForwardableSseFrame(frame)) return
+          if (frame.type === 'emit' && (frame.event === 'llm/models-updated' || frame.event === 'icode/models-updated')) {
+            scheduleModelRefresh(ctx)
+            const forwarded = frame.event === 'llm/models-updated'
+              ? { ...frame, event: 'icode/models-updated' }
+              : frame
+            broadcast(`data: ${JSON.stringify(forwarded)}\n\n`)
+            return
+          }
+          broadcast(`data: ${JSON.stringify(frame)}\n\n`)
+        },
+        end() { dropAll(null) },
+        fail(error) { dropAll({ type: 'error', message: error?.message || String(error) }) },
+      })
+    } catch (error) {
+      dropAll({ type: 'error', message: error?.message || String(error) })
+    }
+  }
+
+  const closeUpstreamIfIdle = () => {
+    if (clients.size > 0 || !upstreamClose) return
+    const close = upstreamClose
+    upstreamClose = null
+    try { close() } catch {}
+  }
+
+  return {
+    get size() { return clients.size },
+    broadcastEvent,
+    add(client, locale) {
+      clients.add(client)
+      ensureUpstream(locale)
+    },
+    remove(client) {
+      clients.delete(client)
+      closeUpstreamIfIdle()
+    },
+    dispose() {
+      const close = upstreamClose
+      upstreamClose = null
+      try { close?.() } catch {}
+      for (const client of [...clients]) client.cleanup()
+      clients.clear()
+    },
+  }
+}
+
+function createSseEventsHandler({ sseHub }) {
+  return (req, res, peer) => {
+    if (!isOwner(peer)) return res.writeHead(403).end()
+    if (req.method !== 'GET') return res.writeHead(405, { Allow: 'GET' }).end()
+    if (sseHub.size >= MAX_SSE_CLIENTS) {
+      return res.writeHead(503, { 'Retry-After': '5' }).end()
+    }
+
+    const url = new URL(req.url ?? '/icode/events', 'http://localhost')
+    const locale = url.searchParams.get('locale') || undefined
+    if (locale) i18n.setActive(locale)
+
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-store, no-transform, must-revalidate',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    })
+    res.flushHeaders?.()
+
+    let closed = false
+    let resolveDone = () => {}
+    const done = new Promise(resolve => { resolveDone = resolve })
+
+    const writeRaw = chunk => {
+      if (closed || res.destroyed || !isOwner(peer)) {
+        cleanup()
+        return false
+      }
+      try {
+        res.write(chunk)
+        res.flush?.()
+        return true
+      } catch {
+        cleanup()
+        return false
+      }
+    }
+
+    const ping = setInterval(() => { writeRaw(': ping\n\n') }, SSE_PING_INTERVAL_MS)
+    ping.unref?.()
+
+    const client = { writeRaw, cleanup }
+    function cleanup() {
+      if (closed) return
+      closed = true
+      clearInterval(ping)
+      sseHub.remove(client)
+      peer.signal.removeEventListener('abort', cleanup)
+      res.off?.('close', cleanup)
+      res.off?.('error', cleanup)
+      if (!res.writableEnded && !res.destroyed) {
+        try { res.end() } catch {}
+      }
+      resolveDone()
+    }
+
+    res.once('close', cleanup)
+    res.once('error', cleanup)
+    peer.signal.addEventListener('abort', cleanup, { once: true })
+    if (writeRaw(': connected\n\n') && !closed) {
+      sseHub.add(client, locale)
+    }
+
+    return done
+  }
+}
+
+function createExportHandler({ ctx, worker, getTurnBridge }) {
+  return async (req, res, peer) => {
+    if (!isOwner(peer)) return res.writeHead(403).end()
+    if (!['GET', 'HEAD'].includes(req.method)) return res.writeHead(405, { Allow: 'GET, HEAD' }).end()
+    const sessionId = new URL(req.url ?? '/icode/session.export', 'http://localhost').searchParams.get('sessionId')
+    if (!sessionId || !/^[a-zA-Z0-9_-]+$/.test(sessionId)) return res.writeHead(400).end()
+    try {
+      const args = enrichSessionArgs(ctx, getTurnBridge, { sessionId, zip: true })
+      const zip = req.method === 'HEAD'
+        ? null
+        : await worker.call('session/export', args, responseSignal(res, peer))
+      if (!isOwner(peer) || res.destroyed) return res.end()
+      res.writeHead(200, {
+        'Content-Type': 'application/zip',
+        'Cache-Control': 'no-store',
+        'Content-Disposition': 'attachment; filename="' + sessionId + '.zip"',
+      })
+      res.end(zip ? Buffer.from(zip, 'base64') : undefined)
+    } catch {
+      if (!res.headersSent && !res.destroyed) res.writeHead(404).end()
+    }
+  }
+}
+
+function mountWebRoutes(ctx, state) {
+  const {
+    worker, safeMode, logger, isIcodeSession, getTurnBridge, getLlmAdapter,
+    refreshAdapter, scheduleModelRefresh, restartWorker, setBroadcastSse,
+  } = state
+  mountOptional(ctx, ['webServer'], scope => {
+    const webServer = scope.webServer ?? scope.get?.('webServer')
+    const safeRegister = createSafeRouteRegistrar(webServer, logger)
+    const registerEffect = (fn, label) => {
+      if (typeof scope.effect === 'function') scope.effect(fn, label)
+      else fn()
+    }
+
+    const sseHub = createSseHub({ ctx, worker, scheduleModelRefresh })
+    setBroadcastSse(sseHub.broadcastEvent)
+    registerEffect(() => () => {
+      setBroadcastSse(null, sseHub.broadcastEvent)
+      sseHub.dispose()
+    }, 'dsh-icode: sse cleanup')
+
+    scope.on?.('webserver/index-inject', (rows, peer) => {
+      if (!isOwner(peer)) return
+      const css = styles.map(read).join('\n')
+      const clientCode = scripts.map(read).join('\n;\n')
+      rows.push(
+        { kind: 'style', text: css },
+        {
+          kind: 'script',
+          placement: 'body',
+          text: (safeMode ? 'window.__DSH_ICODE_SAFE_MODE__=true;\n' : '') + clientCode,
+        },
+      )
+    })
+
+    const handleSessionInfo = createSessionInfoHandler({
+      ctx, worker, safeMode, isIcodeSession, getTurnBridge, getLlmAdapter,
+    })
+    const dispatchBridgeRpc = createBridgeRpcDispatcher({
+      ctx, isIcodeSession, getTurnBridge, handleSessionInfo, restartWorker,
+    })
+
+    registerEffect(() => safeRegister({
+      path: '/icode/rpc',
+      kind: 'exact',
+      auth: 'required',
+      handler: createRpcHttpHandler({ ctx, worker, getTurnBridge, dispatchBridgeRpc, refreshAdapter }),
+    }), 'dsh-icode: rpc')
+
+    registerEffect(() => safeRegister({
+      path: '/icode/events',
+      kind: 'exact',
+      auth: 'required',
+      handler: createSseEventsHandler({ sseHub }),
+    }), 'dsh-icode: events')
+
+    registerEffect(() => safeRegister({
+      path: '/icode/session.export',
+      kind: 'exact',
+      auth: 'required',
+      handler: createExportHandler({ ctx, worker, getTurnBridge }),
+    }), 'dsh-icode: download')
+  })
+}
+
+function mountLlmAdapter(ctx, { worker, logger, setLlmAdapter }) {
+  mountOptional(ctx, ['llm'], scope => {
+    const llm = scope.llm ?? scope.get?.('llm')
+    if (typeof llm?.registerAdapter !== 'function') return
+    const adapter = new IcodeLlmAdapter(worker, {
+      logger: scope.logger ?? logger,
+      attachments: scope.get?.('attachments') ?? ctx.get?.('attachments') ?? null,
+    })
+    setLlmAdapter(adapter)
+    const unregister = llm.registerAdapter(['icode'], adapter)
+    if (typeof scope.effect === 'function') {
+      scope.effect(() => () => {
+        setLlmAdapter(null, adapter)
+        try { unregister?.() } catch {}
+      }, 'dsh-icode: llm adapter')
+    }
+    void adapter.refresh(scope).catch(error => {
+      (scope.logger ?? logger)?.warn?.(
+        '[dsh-icode] Initial iCode model catalog refresh failed: ' + (error?.message || String(error)),
+      )
+    })
+  })
+}
+
+function mountTurnBridge(ctx, { worker, config, safeMode, logger, getLlmAdapter, getBroadcastSse, setTurnBridge }) {
+  mountOptional(ctx, ['llm', 'agents'], scope => {
+    const bridge = new IcodeTurnBridge(scope, worker, {
+      getToolsConfig: () => config.tools,
+      getDefaultIcodeModel: () => getLlmAdapter()?.defaultModelId?.() ?? '',
+      getBroadcastSse,
+      safeMode,
+      logger: scope.logger ?? logger,
+      onDispose: () => setTurnBridge(null, bridge),
+    })
+    setTurnBridge(bridge)
+    bridge.install()
+  })
+}
+
+function createRefreshScheduler(ctx, getLlmAdapter, logger) {
+  let timer = null
+  const cancel = () => {
+    if (timer === null) return
+    clearTimeout(timer)
+    timer = null
+  }
+  const refreshAdapter = async (targetCtx = ctx) => {
+    cancel()
+    const adapter = getLlmAdapter()
+    if (!adapter) return
+    try {
+      await adapter.refresh(targetCtx)
+    } catch (error) {
+      logger.warn?.('[dsh-icode] Failed to refresh iCode model catalog: ' + (error?.message || String(error)))
+    }
+  }
+  const scheduleModelRefresh = (targetCtx = ctx) => {
+    if (timer !== null) return
+    timer = setTimeout(() => {
+      timer = null
+      void refreshAdapter(targetCtx)
+    }, MODEL_REFRESH_DEBOUNCE_MS)
+    timer.unref?.()
+  }
+  return { refreshAdapter, scheduleModelRefresh, cancel }
+}
+
+function bindToolsBridgeServices(ctx, toolsBridge) {
+  mountOptional(ctx, ['tools'], scope => {
+    const svc = scope.tools ?? scope.get?.('tools')
+    if (!svc) return
+    toolsBridge.registry = svc
+    scope.effect?.(() => () => {
+      if (toolsBridge.registry === svc) toolsBridge.registry = null
+    }, 'dsh-icode: tools registry')
+  })
+  mountOptional(ctx, ['attachments'], scope => {
+    const svc = scope.attachments ?? scope.get?.('attachments')
+    if (!svc) return
+    toolsBridge.attachments = svc
+    scope.effect?.(() => () => {
+      if (toolsBridge.attachments === svc) toolsBridge.attachments = null
+    }, 'dsh-icode: attachments')
+  })
 }
 
 export function createNativeToolsView(ctx, getToolsConfig, safeMode = false) {
@@ -241,519 +777,92 @@ export function createNativeToolsView(ctx, getToolsConfig, safeMode = false) {
   }
 }
 
+function createWorkerToolsAdapter(ctx, config, safeMode, logger) {
+  const getToolsConfig = () => (config?.tools && typeof config.tools === 'object' ? config.tools : {})
+  const nativeToolsView = createNativeToolsView(ctx, getToolsConfig, safeMode)
+  const toolOptions = safeMode ? { ...config.tools, enabled: false, safeMode: true } : config.tools
+  const toolsBridge = new DshTools(ctx.get?.('tools'), toolOptions, ctx.get?.('attachments'), logger)
+  if (safeMode) toolsBridge.note(safeModeGuidance())
+  bindToolsBridgeServices(ctx, toolsBridge)
+  return {
+    catalog: context => nativeToolsView.catalog(context),
+    status: () => nativeToolsView.status(),
+    execute: (toolName, args, signal, context) => toolsBridge.execute(toolName, args, signal, context),
+  }
+}
+
+function mountCommands(ctx, { worker, isIcodeSession, getTurnBridge, refreshAdapter, restartWorker }) {
+  mountOptional(ctx, ['commands'], scope => {
+    const requireBridge = () => {
+      const bridge = getTurnBridge()
+      if (!bridge) throw new Error('iCode turn bridge is not active.')
+      return bridge
+    }
+    registerIcodeCommands(scope, worker, {
+      isIcodeSession,
+      getSessionMeta: sessionId => getTurnBridge()?.getSessionMeta?.(sessionId),
+      refreshModels: () => refreshAdapter(scope),
+      switchEngine: (sessionId, engine, options) => requireBridge().switchEngine(sessionId, engine, options),
+      setDefaultEngine: engine => requireBridge().setDefaultEngine(engine),
+      getContextStatus: (sessionId, agent) => getTurnBridge()?.getContextStatus?.(sessionId, agent) ?? null,
+      resolveEffectiveMode: agent => getTurnBridge()?.resolveEffectiveIcodeMode?.(agent),
+      syncIcodeModeToDsh: (sessionId, mode) => getTurnBridge()?.syncIcodeModeToDsh?.(sessionId, mode),
+      restartWorker: signal => restartWorker(signal),
+    })
+  })
+}
+
 export function apply(ctx, rawConfig = {}) {
   const config = normalizedConfig(rawConfig)
   const safeMode = process.env.DSH_ICODE_SAFE_MODE === '1'
   const logger = ctx.logger ?? console
-  if (safeMode) {
-    logger.warn?.('[dsh-icode] ' + tr('k1749'))
-  }
-  const getToolsConfig = () => (config?.tools && typeof config.tools === 'object' ? config.tools : {})
-  const nativeToolsView = createNativeToolsView(ctx, getToolsConfig, safeMode)
-  const worker = new Worker(nativeToolsView, logger)
+  if (safeMode) logger.warn?.('[dsh-icode] ' + tr('k1749'))
 
+  const worker = new Worker(createWorkerToolsAdapter(ctx, config, safeMode, logger), logger)
   let llmAdapter = null
   let turnBridge = null
-  const activeSseWriters = new Set()
+  let broadcastSseFn = null
 
+  const getTurnBridge = () => turnBridge
+  const getLlmAdapter = () => llmAdapter
+  const getBroadcastSse = () => broadcastSseFn
   const broadcastSse = (event, payload) => {
-    if (!event || activeSseWriters.size === 0) return
-    const frame = {
-      type: 'emit',
-      event,
-      args: payload === undefined ? [] : [payload],
-    }
-    const chunk = `data: ${JSON.stringify(frame)}\n\n`
-    for (const writeRaw of [...activeSseWriters]) {
-      try { writeRaw(chunk) } catch {}
-    }
+    if (typeof broadcastSseFn === 'function') broadcastSseFn(event, payload)
   }
+  const isIcodeSession = agent => Boolean(
+    agent && (typeof turnBridge?.isIcodeAgent === 'function' ? turnBridge.isIcodeAgent(agent) : isIcodeSessionAgent(ctx, agent)),
+  )
 
-  const isIcodeSession = agent => {
-    if (!agent) return false
-    if (typeof turnBridge?.isIcodeAgent === 'function') {
-      return Boolean(turnBridge.isIcodeAgent(agent))
-    }
-    if (sessionPresetOf(ctx, agent) === 'icode') return true
-    if (agent.model?.current?.()?.provider === 'icode') return true
-    if (agent.session?.requestHeader?.()?.config?.provider === 'icode') return true
-    return false
-  }
-
-  const refreshAdapter = async (targetCtx = ctx) => {
-    if (!llmAdapter) return
-    try {
-      await llmAdapter.refresh(targetCtx)
-    } catch (error) {
-      logger.warn?.('[dsh-icode] Failed to refresh iCode model catalog: ' + (error?.message || String(error)))
-    }
-  }
+  const { refreshAdapter, scheduleModelRefresh, cancel: cancelRefresh } = createRefreshScheduler(ctx, getLlmAdapter, logger)
 
   const restartWorker = async signal => {
-    if (turnBridge?.activeTurns?.size > 0) {
-      throw new Error(tr('k1748'))
-    }
+    if (turnBridge?.activeTurns?.size > 0) throw new Error(tr('k1748'))
     await worker.restart()
     if (turnBridge) {
-      turnBridge._hydrated = false
-      turnBridge._hydratePromise = null
+      turnBridge.resetHydration()
       await turnBridge.ensureHydrated()
     }
     await refreshAdapter(ctx)
     const info = await worker.call('backend/info', { refresh: true }, signal)
     const sandbox = info?.sandbox || null
-    const version = info?.version || ''
     broadcastSse('icode/bridge-state', { restarted: true, sandbox })
-    return { restarted: true, sandbox, version }
+    return { restarted: true, sandbox, version: info?.version || '' }
   }
 
-  if (typeof ctx.effect === 'function') {
-    ctx.effect(() => async () => {
-      await worker.close()
-    }, 'dsh-icode: worker')
-  }
+  ctx.effect?.(() => async () => { cancelRefresh(); await worker.close() }, 'dsh-icode: worker')
 
-  // 1. Register iCode as a native DSH LLM provider adapter.
-  mountOptional(ctx, ['llm'], scope => {
-    const llm = scope.llm ?? scope.get?.('llm')
-    if (typeof llm?.registerAdapter !== 'function') return
-    const adapter = new IcodeLlmAdapter(worker, {
-      logger: scope.logger ?? logger,
-      attachments: scope.get?.('attachments') ?? ctx.get?.('attachments') ?? null,
-    })
-    llmAdapter = adapter
-    const unregister = llm.registerAdapter(['icode'], adapter)
-    if (typeof scope.effect === 'function') {
-      scope.effect(() => () => {
-        if (llmAdapter === adapter) llmAdapter = null
-        try { unregister?.() } catch {}
-      }, 'dsh-icode: llm adapter')
-    }
-    void adapter.refresh(scope).catch(error => {
-      (scope.logger ?? logger)?.warn?.(
-        '[dsh-icode] Initial iCode model catalog refresh failed: ' + (error?.message || String(error)),
-      )
-    })
+  mountLlmAdapter(ctx, {
+    worker, logger,
+    setLlmAdapter: (next, expected) => { if (expected === undefined || llmAdapter === expected) llmAdapter = next },
   })
-
-  // 2. Install Mode 1 native turn bridge (intercepts DSH llm/stream for iCode agents).
-  mountOptional(ctx, ['llm', 'agents'], scope => {
-    const bridge = new IcodeTurnBridge(scope, worker, {
-      getToolsConfig,
-      getDefaultIcodeModel: () => llmAdapter?.defaultModelId?.() ?? '',
-      broadcastSse,
-      safeMode,
-      logger: scope.logger ?? logger,
-    })
-    turnBridge = bridge
-    const dispose = bridge.install()
-    if (typeof scope.effect === 'function') {
-      scope.effect(() => () => {
-        if (turnBridge === bridge) turnBridge = null
-        try { dispose?.() } catch {}
-      }, 'dsh-icode: turn bridge')
-    }
+  mountTurnBridge(ctx, {
+    worker, config, safeMode, logger, getLlmAdapter, getBroadcastSse,
+    setTurnBridge: (next, expected) => { if (expected === undefined || turnBridge === expected) turnBridge = next },
   })
-
-  // 3. Register native DSH slash commands for iCode features.
-  mountOptional(ctx, ['commands'], scope => {
-    registerIcodeCommands(scope, worker, {
-      isIcodeSession,
-      getSessionMeta: sessionId => turnBridge?.getSessionMeta?.(sessionId),
-      refreshModels: () => refreshAdapter(scope),
-      switchEngine: (sessionId, engine, options) => {
-        if (!turnBridge) throw new Error('iCode turn bridge is not active.')
-        return turnBridge.switchEngine(sessionId, engine, options)
-      },
-      setDefaultEngine: engine => {
-        if (!turnBridge) throw new Error('iCode turn bridge is not active.')
-        return turnBridge.setDefaultEngine(engine)
-      },
-      getContextStatus: (sessionId, agent) => turnBridge?.getContextStatus?.(sessionId, agent) ?? null,
-      resolveEffectiveMode: agent => turnBridge?.resolveEffectiveIcodeMode?.(agent),
-      syncIcodeModeToDsh: (sessionId, mode) => turnBridge?.syncIcodeModeToDsh?.(sessionId, mode),
-      restartWorker: signal => restartWorker(signal),
-    })
-  })
-
-  // 4. Mount non-hijacking Web assets, JSON RPC endpoint, SSE event stream, and export download.
-  mountOptional(ctx, ['webServer'], scope => {
-    const webServer = scope.webServer ?? scope.get?.('webServer')
-    const warned = new Set()
-    const warnRoute = (feature, error) => {
-      if (warned.has(feature)) return
-      warned.add(feature)
-      logger.warn?.('[dsh-icode] ' + feature + tr('k0492') + (error?.message || String(error)) + tr('k0493'))
-    }
-    const safeRegister = route => {
-      try {
-        if (typeof webServer?.register !== 'function') {
-          throw new Error('webServer.register' + tr('k0494'))
-        }
-        return webServer.register(route)
-      } catch (error) {
-        warnRoute('webServer.register', error)
-        return () => {}
-      }
-    }
-    const registerEffect = (fn, label) => {
-      if (typeof scope.effect === 'function') scope.effect(fn, label)
-      else fn()
-    }
-
-    const activeSseCleanups = new Set()
-    registerEffect(() => () => {
-      for (const cleanup of [...activeSseCleanups]) cleanup()
-      activeSseCleanups.clear()
-      activeSseWriters.clear()
-    }, 'dsh-icode: sse cleanup')
-
-    scope.on?.('webserver/index-inject', (rows, peer) => {
-      if (!isOwner(peer)) return
-      const css = styles.map(read).join('\n')
-      const clientCode = scripts.map(read).join('\n;\n')
-      rows.push(
-        { kind: 'style', text: css },
-        {
-          kind: 'script',
-          placement: 'body',
-          text: (safeMode ? 'window.__DSH_ICODE_SAFE_MODE__=true;\n' : '') + clientCode,
-        },
-      )
-    })
-
-    // Native iCode JSON RPC bridge (owner-only).
-    registerEffect(() => safeRegister({
-      path: '/icode/rpc',
-      kind: 'exact',
-      auth: 'required',
-      async handler(req, res, peer) {
-        if (!isOwner(peer)) return res.writeHead(403).end()
-        if (req.method !== 'POST' || !/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) {
-          return res.writeHead(415).end()
-        }
-        let call
-        try {
-          call = await readRpc(req)
-        } catch {
-          return res.writeHead(400).end()
-        }
-        if (!isOwner(peer)) return res.writeHead(403).end()
-        const { rpcId, method } = call
-        const rawArgs = call.args
-        if (typeof rawArgs?.locale === 'string') i18n.setActive(rawArgs.locale)
-
-        let result
-        try {
-          const signal = responseSignal(res, peer)
-          const args = enrichSessionArgs(ctx, turnBridge, rawArgs)
-          let value
-          if (method === 'bridge/setEngine') {
-            if (!turnBridge) throw new Error('iCode turn bridge is not active.')
-            const sessionId = typeof args.sessionId === 'string' ? args.sessionId : ''
-            value = await turnBridge.switchEngine(sessionId, args.engine, {
-              ...(typeof args.cwd === 'string' && args.cwd ? { cwd: args.cwd } : {}),
-              ...(args.setDefault === true ? { setDefault: true } : {}),
-            })
-          } else if (method === 'bridge/setDefaultEngine') {
-            if (!turnBridge) throw new Error('iCode turn bridge is not active.')
-            value = await turnBridge.setDefaultEngine(args.engine)
-          } else if (method === 'bridge/contextStatus') {
-            const sessionId = typeof args.sessionId === 'string' ? args.sessionId : ''
-            const agent = sessionId ? ctx.get?.('agents')?.get?.(sessionId) : undefined
-            await turnBridge?.ensureHydrated?.()
-            if (agent) await turnBridge?.reconcileAgentEngine?.(agent)
-            value = turnBridge?.getContextStatus?.(sessionId, agent) ?? {
-              sessionId,
-              engine: isIcodeSession(agent) ? 'icode' : 'dsh',
-              preset: sessionPresetOf(ctx, agent),
-              defaultEngine: ctx.get?.('agentPresets')?.defaultId === 'icode' ? 'icode' : 'dsh',
-              hasStarted: false,
-              pendingDshTurns: 0,
-              pendingDshMessages: 0,
-              syncedCount: 0,
-              contextHandoffs: 0,
-              lastDshModel: null,
-              lastIcodeModel: null,
-            }
-          } else if (method === 'bridge/restartWorker') {
-            value = await restartWorker(signal)
-          } else if (method === 'bridge/sessionInfo') {
-            await turnBridge?.ensureHydrated?.()
-            const sessionId = typeof args.sessionId === 'string' ? args.sessionId : ''
-            const agents = ctx.get?.('agents')
-            const fallbackDefaultEngine =
-              turnBridge?.defaultEngine
-              ?? (ctx.get?.('agentPresets')?.defaultId === 'icode' ? 'icode' : 'dsh')
-            if (sessionId) {
-              const agent = agents?.get?.(sessionId)
-              if (agent) await turnBridge?.reconcileAgentEngine?.(agent)
-              const contextStatus = turnBridge?.getContextStatus?.(sessionId, agent) ?? null
-              const isIcode = contextStatus ? contextStatus.engine === 'icode' : isIcodeSession(agent)
-              const preset = sessionPresetOf(ctx, agent)
-              const cwd = sessionCwdOf(ctx, turnBridge, agent, sessionId)
-              const model = agent?.model?.current?.() ?? null
-              const meta = turnBridge?.getSessionMeta?.(sessionId) ?? null
-              let state = null
-              if (isIcode && args.includeState === true) {
-                try {
-                  const effectiveMode = agent ? turnBridge?.resolveEffectiveIcodeMode?.(agent) : undefined
-                  state = await worker.call(
-                    'bridge/state',
-                    {
-                      sessionId,
-                      ...(cwd ? { cwd } : {}),
-                      ...(effectiveMode ? { mode: effectiveMode } : {}),
-                    },
-                    signal,
-                  )
-                } catch {
-                  state = null
-                }
-              }
-              value = {
-                sessionId,
-                isIcode,
-                engine: contextStatus?.engine ?? (isIcode ? 'icode' : 'dsh'),
-                defaultEngine: contextStatus?.defaultEngine ?? fallbackDefaultEngine,
-                hasStarted: contextStatus?.hasStarted ?? false,
-                pendingDshTurns: contextStatus?.pendingDshTurns ?? 0,
-                pendingDshMessages: contextStatus?.pendingDshMessages ?? 0,
-                syncedCount: contextStatus?.syncedCount ?? 0,
-                contextHandoffs: contextStatus?.contextHandoffs ?? 0,
-                lastDshModel: contextStatus?.lastDshModel ?? null,
-                lastIcodeModel: contextStatus?.lastIcodeModel ?? null,
-                preset,
-                cwd,
-                model,
-                meta,
-                safeMode,
-                ...(state !== null ? { state } : {}),
-              }
-            } else {
-              const sessions = (agents?.list?.() ?? []).map(agent => {
-                const status = turnBridge?.getContextStatus?.(agent.id, agent) ?? null
-                const icode = status ? status.engine === 'icode' : isIcodeSession(agent)
-                return {
-                  sessionId: agent.id,
-                  isIcode: icode,
-                  engine: status?.engine ?? (icode ? 'icode' : 'dsh'),
-                  preset: sessionPresetOf(ctx, agent),
-                  cwd: sessionCwdOf(ctx, turnBridge, agent, agent.id),
-                  model: agent.model?.current?.() ?? null,
-                  hasStarted: status?.hasStarted ?? false,
-                  pendingDshTurns: status?.pendingDshTurns ?? 0,
-                  pendingDshMessages: status?.pendingDshMessages ?? 0,
-                  syncedCount: status?.syncedCount ?? 0,
-                  contextHandoffs: status?.contextHandoffs ?? 0,
-                  lastDshModel: status?.lastDshModel ?? null,
-                  lastIcodeModel: status?.lastIcodeModel ?? null,
-                }
-              })
-              value = {
-                sessionId: '',
-                isIcode: false,
-                engine: fallbackDefaultEngine,
-                defaultEngine: fallbackDefaultEngine,
-                safeMode,
-                defaultModel: llmAdapter?.defaultModelId?.() ?? '',
-                sessions,
-              }
-            }
-          } else {
-            let forwardArgs = args
-            const targetSid = typeof args.sessionId === 'string' ? args.sessionId : ''
-            const targetAgent = targetSid ? ctx.get?.('agents')?.get?.(targetSid) : undefined
-            if (method === 'bridge/state' || method === 'bridge/bind') {
-              const extras = {}
-              if (forwardArgs.mode === undefined && targetAgent) {
-                const effectiveMode = turnBridge?.resolveEffectiveIcodeMode?.(targetAgent)
-                if (effectiveMode) extras.mode = effectiveMode
-              }
-              if (method === 'bridge/bind' && targetAgent) {
-                if (forwardArgs.title === undefined) {
-                  const dshTitle = turnBridge?.readDshTitle?.(targetAgent)
-                  if (dshTitle?.title) {
-                    extras.title = dshTitle.title
-                    extras.titleCustom = dshTitle.custom
-                  }
-                }
-                if (forwardArgs.model === undefined) {
-                  const curModel = targetAgent.model?.current?.()
-                  if (curModel?.provider === 'icode' && curModel.model) {
-                    extras.model = curModel.model
-                  }
-                }
-              }
-              if (Object.keys(extras).length > 0) {
-                forwardArgs = { ...forwardArgs, ...extras }
-              }
-            }
-            value = await worker.call(method, forwardArgs, signal)
-            if (method === 'bridge/setMode' && targetSid) {
-              const appliedMode = value?.mode || forwardArgs.mode
-              if (appliedMode) turnBridge?.syncIcodeModeToDsh?.(targetSid, appliedMode)
-            } else if (method === 'session/rename' && targetSid && typeof forwardArgs.title === 'string') {
-              turnBridge?.syncIcodeTitleToDsh?.(targetSid, forwardArgs.title)
-            }
-            if (MODEL_MUTATING_METHODS.has(method)) {
-              await refreshAdapter(ctx)
-            }
-          }
-          result = { ok: true, value }
-        } catch (error) {
-          const message = error?.message || String(error)
-          const unavailable = /^(?:\u8bf7\u5728 DSH \u6807\u7b7e\u4f7f\u7528|Use this in the DSH tab:\s*)/.exec(message)
-          const endpoint =
-            unavailable &&
-            (/iCode \u6807\u7b7e\u672a\u63d0\u4f9b ([^\uff1b\uff09]+)/.exec(message)?.[1] ||
-              /not provided by the iCode tab:\s*([^;]+?)\s*[;)]/.exec(message)?.[1])
-          result = {
-            ok: false,
-            error:
-              unavailable && endpoint
-                ? { code: 'gateway/invocation-unavailable', message, details: { endpoint } }
-                : failure(message),
-          }
-        }
-        if (res.destroyed || !isOwner(peer)) return res.end()
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
-        res.end(JSON.stringify({ type: 'server-response', rpcId, result }))
-      },
-    }), 'dsh-icode: rpc')
-
-    // Clean Server-Sent Events stream for live iCode UI events (owner-only).
-    registerEffect(() => safeRegister({
-      path: '/icode/events',
-      kind: 'exact',
-      auth: 'required',
-      handler(req, res, peer) {
-        if (!isOwner(peer)) return res.writeHead(403).end()
-        if (req.method !== 'GET') return res.writeHead(405, { Allow: 'GET' }).end()
-
-        const url = new URL(req.url ?? '/icode/events', 'http://localhost')
-        const locale = url.searchParams.get('locale') || undefined
-        if (locale) i18n.setActive(locale)
-
-        res.writeHead(200, {
-          'Content-Type': 'text/event-stream; charset=utf-8',
-          'Cache-Control': 'no-cache, no-store, no-transform, must-revalidate',
-          Connection: 'keep-alive',
-          'X-Accel-Buffering': 'no',
-        })
-        res.flushHeaders?.()
-
-        let closed = false
-        let unsubscribe = null
-        let resolveDone = () => {}
-        const done = new Promise(resolve => {
-          resolveDone = resolve
-        })
-
-        const writeRaw = chunk => {
-          if (closed || res.destroyed || !isOwner(peer)) {
-            cleanup()
-            return false
-          }
-          try {
-            res.write(chunk)
-            res.flush?.()
-            return true
-          } catch {
-            cleanup()
-            return false
-          }
-        }
-
-        const ping = setInterval(() => {
-          writeRaw(': ping\n\n')
-        }, SSE_PING_INTERVAL_MS)
-        ping.unref?.()
-
-        const cleanup = () => {
-          if (closed) return
-          closed = true
-          clearInterval(ping)
-          activeSseCleanups.delete(cleanup)
-          activeSseWriters.delete(writeRaw)
-          peer.signal.removeEventListener('abort', cleanup)
-          res.off('close', cleanup)
-          res.off('error', cleanup)
-          const closeStream = unsubscribe
-          unsubscribe = null
-          try { closeStream?.() } catch {}
-          if (!res.writableEnded && !res.destroyed) {
-            try { res.end() } catch {}
-          }
-          resolveDone()
-        }
-
-        activeSseCleanups.add(cleanup)
-        activeSseWriters.add(writeRaw)
-        res.once('close', cleanup)
-        res.once('error', cleanup)
-        peer.signal.addEventListener('abort', cleanup, { once: true })
-
-        writeRaw(': connected\n\n')
-
-        try {
-          unsubscribe = worker.open('$events', locale ? { locale } : {}, {
-            send(frame) {
-              if (closed || !isForwardableSseFrame(frame)) return
-              if (frame.type === 'emit' && (frame.event === 'llm/models-updated' || frame.event === 'icode/models-updated')) {
-                void refreshAdapter(ctx)
-                const forwarded =
-                  frame.event === 'llm/models-updated'
-                    ? { ...frame, event: 'icode/models-updated' }
-                    : frame
-                writeRaw(`data: ${JSON.stringify(forwarded)}\n\n`)
-                return
-              }
-              writeRaw(`data: ${JSON.stringify(frame)}\n\n`)
-            },
-            end() {
-              cleanup()
-            },
-            fail(error) {
-              writeRaw(`data: ${JSON.stringify({ type: 'error', message: error?.message || String(error) })}\n\n`)
-              cleanup()
-            },
-          })
-        } catch (error) {
-          writeRaw(`data: ${JSON.stringify({ type: 'error', message: error?.message || String(error) })}\n\n`)
-          cleanup()
-        }
-
-        return done
-      },
-    }), 'dsh-icode: events')
-
-    // Session archive download endpoint (supports both DSH UUIDs and legacy icode-* IDs).
-    registerEffect(() => safeRegister({
-      path: '/icode/session.export',
-      kind: 'exact',
-      auth: 'required',
-      async handler(req, res, peer) {
-        if (!isOwner(peer)) return res.writeHead(403).end()
-        if (!['GET', 'HEAD'].includes(req.method)) return res.writeHead(405, { Allow: 'GET, HEAD' }).end()
-        const sessionId = new URL(req.url ?? '/icode/session.export', 'http://localhost').searchParams.get('sessionId')
-        if (!sessionId || !/^[a-zA-Z0-9_-]+$/.test(sessionId)) return res.writeHead(400).end()
-        try {
-          const args = enrichSessionArgs(ctx, turnBridge, { sessionId, zip: true })
-          const zip = req.method === 'HEAD'
-            ? null
-            : await worker.call('session/export', args, responseSignal(res, peer))
-          if (!isOwner(peer) || res.destroyed) return res.end()
-          res.writeHead(200, {
-            'Content-Type': 'application/zip',
-            'Cache-Control': 'no-store',
-            'Content-Disposition': 'attachment; filename="' + sessionId + '.zip"',
-          })
-          res.end(zip ? Buffer.from(zip, 'base64') : undefined)
-        } catch {
-          if (!res.headersSent && !res.destroyed) res.writeHead(404).end()
-        }
-      },
-    }), 'dsh-icode: download')
+  mountCommands(ctx, { worker, isIcodeSession, getTurnBridge, refreshAdapter, restartWorker })
+  mountWebRoutes(ctx, {
+    worker, safeMode, logger, isIcodeSession, getTurnBridge, getLlmAdapter,
+    refreshAdapter, scheduleModelRefresh, restartWorker,
+    setBroadcastSse: (next, expected) => { if (expected === undefined || broadcastSseFn === expected) broadcastSseFn = next },
   })
 }
