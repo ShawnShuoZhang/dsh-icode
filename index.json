@@ -1,0 +1,64 @@
+{
+  "format": 1,
+  "title": {
+    "en": "dsh-icode Plugin Index",
+    "zh": "dsh-icode 插件索引"
+  },
+  "description": {
+    "en": "Official GitHub release index for dsh-icode (supports native DSH Discover installation and one-click Git-commit upgrades).",
+    "zh": "dsh-icode 官方 GitHub 发布索引（支持通过 DSH「发现」安装与新版本原生一键更新）。"
+  },
+  "plugins": [
+    {
+      "name": "dsh-icode",
+      "title": {
+        "en": "iCode backend switcher",
+        "zh": "iCode 后端切换"
+      },
+      "description": {
+        "en": "Switch between DSH and native iCode sessions, with independent workspaces, model selection, full English/Chinese interface dictionaries and access to compatible DSH plugin tools.",
+        "zh": "在同一侧栏切换 DSH 和 iCode。工作区、会话和模型各自独立，iCode 可调用兼容的 DSH 插件工具。"
+      },
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgdmlld0JveD0iMCAwIDY0IDY0Ij4KICA8cmVjdCB3aWR0aD0iNjQiIGhlaWdodD0iNjQiIHJ4PSIxNSIgZmlsbD0iIzIwMzk2MCIvPgogIDxwYXRoIGQ9Ik0xNSAyMWgzNGwtOS05TTQ5IDQzSDE1bDkgOSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjOTJlZGRmIiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgogIDxwYXRoIGQ9Im0yNSAyOC01IDQgNSA0bTE0LTggNSA0LTUgNE0zNCAyN2wtNCAxMCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJ3aGl0ZSIgc3Ryb2tlLXdpZHRoPSIzLjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgo8L3N2Zz4K",
+      "author": "ShawnShuoZhang",
+      "homepage": "https://github.com/ShawnShuoZhang/dsh-icode#readme",
+      "repository": {
+        "url": "https://github.com/ShawnShuoZhang/dsh-icode"
+      },
+      "metadata": {
+        "keywords": [
+          "dsh-plugin",
+          "deepseek-harness",
+          "icode",
+          "cordis"
+        ]
+      },
+      "versions": [
+        {
+          "version": "0.3.2",
+          "publishTimestamp": 1798876925,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/ShawnShuoZhang/dsh-icode.git",
+            "commit": "362c865a392f4176de988c88dbb737a6ab19f7f4"
+          },
+          "engines": {
+            "dsh": "0.4.0-rc.2"
+          }
+        },
+        {
+          "version": "0.3.1",
+          "publishTimestamp": 1798874562,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/ShawnShuoZhang/dsh-icode.git",
+            "commit": "a3ae15e7c9d1c2f1d3565abf0a7e993864009cf1"
+          },
+          "engines": {
+            "dsh": "0.4.0-rc.2"
+          }
+        }
+      ]
+    }
+  ]
+}
