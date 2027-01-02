@@ -1749,6 +1749,7 @@
     "k1740": "同名定义",
     "k1741": "DSH locale 服务缺失或形状不兼容；插件按浏览器语言选择自有英文/中文回退，不修改 DSH 原页面",
     "k1742": "DSH locale 服务不可用，无法切换界面语言；未修改 DSH 外壳",
+    "k1743": "iCode 标签右侧文件面板仅只读跟随当前 iCode 工作区；编辑文件请切到 DSH 标签，上传请在输入框使用 @ 或附件",
     "t0001": "请在 DSH 标签使用{p0}（iCode 标签未提供 {p1}；DSH 原标签不受影响）",
     "t0002": "{p0} (bundled 解包): {p1}",
   }
@@ -3495,6 +3496,7 @@
     "k1740": "Definition with the same name",
     "k1741": "DSH locale service is missing or incompatible; the plugin falls back to its own English/Chinese choice based on browser language and does not modify original DSH pages",
     "k1742": "DSH locale service unavailable; cannot switch the interface language; the DSH shell was not modified",
+    "k1743": "The right-side file panel in the iCode tab is read-only and follows the current iCode workspace; edit files in the DSH tab, and upload via @ or attachments in the composer",
     "t0001": "Use the DSH tab for {p0} (the iCode tab does not provide {p1}; the original DSH tab is unaffected)",
     "t0002": "{p0} (bundled unpacked): {p1}",
   }

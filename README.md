@@ -71,7 +71,7 @@
 
 ## 双语（en / zh-Hans）
 
-- DSH 官方 Locale 注册插件字典（1744 个 zh/en 键）与 bind 驱动；英文元数据与真实英文详情 [DETAIL.en.md](docs/DETAIL.en.md) 可读；后端命令/手册/指南/设置标签/错误按当前 locale 使用原生 Localizer。
+- DSH 官方 Locale 注册插件字典（1745 个 zh/en 键）与 bind 驱动；英文元数据与真实英文详情 [DETAIL.en.md](docs/DETAIL.en.md) 可读；后端命令/手册/指南/设置标签/错误按当前 locale 使用原生 Localizer。
 - /language 先持久化 iCode ui.locale 再调用 DSH setLocale，与外壳一致但不改写外壳；DSH zh 对应 zh-Hans，en 与其他 DSH locale（ja/es/fr/de/ru/pt/自定义）插件回退英文、不回落中文。
 - 边界：英文详情为浓缩改写版；显式热切换约 1600ms 去抖后仅重建隔离 iframe 一次以刷新模块常量，外层 DSH React 不重载；Desktop outer/inner 启动瞬时 official 可短暂不同；旧文档历史诊断不原地重翻而新文档按收敛语言生成。中文基线不回归。
 

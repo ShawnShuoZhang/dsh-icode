@@ -6,7 +6,7 @@
 
 - **当前验证**：t43 Round 2 独立最终验证在 `82bdb04` / 代码 `e4d00f24` 上为 **FAIL 148 pass / 5 fail / 1 blocked（154）**，唯一产品阻塞 R2-01 为语言重建后 Web composer inert（见 [ACCEPTANCE.md](ACCEPTANCE.md) 与 [Round 2 报告](compat/VERIFICATION-FINAL-ROUND2.md)）。
 - **R2-01 修复**：`4ed6a72` 已修复并推送，本地快速真实 `surfaces` 连续 3 次 exit0；**完整双 Node 独立复验 t64 未完成**，5 项红待确认；`BASE-09` 未通过。t62 hosted run `53091293554`（代码 `e4d00f24`）全绿仅作托管证据。
-- **双语**：完整 en/zh-Hans 由 t49/t50/t52/t54 实现：英文元数据/详情 [DETAIL.en.md](DETAIL.en.md)、DSH 官方 Locale 的 1744 个 zh/en 字典键、后端原生消息/手册/指南/错误本地化、`/language` 与 DSH locale 一致不改写外壳。边界：英文详情浓缩改写版；显式热切换约 1600ms 去抖后仅重建隔离 iframe 一次（外层 DSH React 不重载）；Desktop outer/inner 启动瞬时 official 可短暂不同；旧文档历史诊断不原地重翻；DSH 其它 locale 插件回退英文、不回落中文。
+- **双语**：完整 en/zh-Hans 由 t49/t50/t52/t54 实现：英文元数据/详情 [DETAIL.en.md](DETAIL.en.md)、DSH 官方 Locale 的 1745 个 zh/en 字典键、后端原生消息/手册/指南/错误本地化、`/language` 与 DSH locale 一致不改写外壳。边界：英文详情浓缩改写版；显式热切换约 1600ms 去抖后仅重建隔离 iframe 一次（外层 DSH React 不重载）；Desktop outer/inner 启动瞬时 official 可短暂不同；旧文档历史诊断不原地重翻；DSH 其它 locale 插件回退英文、不回落中文。
 - **设置字段**：iCode 0.43.0 实测 85 个可持久化字段（`tests/configuration.test.js` 精确键集合）；旧 0.42.0 的 83 项为历史口径。
 - **证据约束**：测试/真机证据使用隔离 fixture 或托管一次性 runner；t49 事故披露见 [TEST-ISOLATION-INCIDENT.md](compat/TEST-ISOLATION-INCIDENT.md)，wet 数据不作验证证据。
 

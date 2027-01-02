@@ -265,10 +265,94 @@
       target.search=url.search
       return target.href
     }
+    // dsh-better-sidebar (installed in the real Desktop profile) builds its
+    // file tree from the DSH host session cwd. In the iCode document that
+    // session is unrelated to the native iCode workspace, so its right panel
+    // would show the Desktop profile directory. Serve its read-only file API
+    // from the current iCode session roots and existing workspaceFiles RPC,
+    // and reject writes/uploads instead of sending them to the wrong root.
+    const sidebarApiPath=url=>url.pathname.startsWith('/sidebar/api/')||url.pathname==='/sidebar/write'||url.pathname==='/sidebar/upload'
+    const sidebarSession=()=>{
+      try{return window.dshIcode?.panel?.current?.()||JSON.parse(localStorage.getItem('dsh.sessions.current')||'{}').sessionId||''}catch{return ''}
+    }
+    const sidebarJoin=(root,raw)=>{
+      const value=String(raw??'').replaceAll('\\','/')
+      if(/^[A-Za-z]:\//.test(value)||value.startsWith('//')||value.startsWith('/'))return value.replaceAll('/','\\')
+      return String(root).replace(/[\\/]+$/,'')+'\\'+value.replace(/^\/+/,'').replaceAll('/','\\')
+    }
+    const sidebarError=message=>Response.json({ok:false,error:{code:'icode-sidebar',message}},{status:400})
+    const sidebarLevel=async(root,raw,sessionId)=>{
+      const path=sidebarJoin(root,raw)
+      try{
+        const listed=await request('workspaceFiles/list',{workspaceFileScopeId:sessionId,location:{path}})
+        const entries=(listed.entries||[]).map(entry=>{
+          const name=String(entry.name)
+          const isDir=entry.type==='directory'||entry.isDirectory===true
+          return {name,path:sidebarJoin(path,name),isDir,hidden:name.startsWith('.'),isSymlink:false,broken:false}
+        })
+        return {path,entries,truncated:!!listed.truncated}
+      }catch(error){return {path,entries:[],truncated:false,error:String(error?.message||error)}}
+    }
+    const sidebarApi=async(url,init)=>{
+      if(url.pathname==='/sidebar/write'||url.pathname==='/sidebar/upload')
+        return Response.json({ok:false,error:{code:'icode-sidebar-readonly',message:tr('k1743')}},{status:403})
+      const method=url.pathname.slice('/sidebar/api/'.length)
+      let payload={}
+      try{payload=JSON.parse(String(init?.body||'{}'))||{}}catch{}
+      const sessionId=sidebarSession()
+      if(!sessionId)return sidebarError(tr('k1743'))
+      try{
+        if(method==='session.cwd'){
+          const roots=await request('session/roots',{sessionId})
+          const cwd=roots[0]
+          if(!cwd)return sidebarError(tr('k1743'))
+          const parts=String(cwd).split(/[\\/]+/).filter(Boolean)
+          return Response.json({ok:true,value:{sessionId:payload.sessionId||sessionId,cwd,root:parts[parts.length-1]||cwd,
+            parent:parts.length>1?String(cwd).replace(/[\\/]+[^\\/]+$/,''):null}})
+        }
+        const roots=await request('session/roots',{sessionId})
+        const root=roots[0]
+        if(!root)return sidebarError(tr('k1743'))
+        if(method==='fs.tree')return Response.json({ok:true,value:await sidebarLevel(root,payload.path,sessionId)})
+        if(method==='fs.trees'){
+          const paths=Array.isArray(payload.paths)?payload.paths.slice(0,64):[]
+          return Response.json({ok:true,value:{levels:await Promise.all(paths.map(raw=>sidebarLevel(root,raw,sessionId)))}})
+        }
+        if(method==='fs.search'){
+          const query=String(payload.query||'')
+          const searched=await request('workspaceFiles/search',{workspaceFileScopeId:sessionId,location:{path:sidebarJoin(root,'')},
+            request:{query,includeHidden:query.startsWith('.'),respectGitignore:false,excludedPaths:[]}})
+          const dirs=[],matches=[]
+          for(const item of searched.matches||[]){
+            const path=typeof item==='string'?item:(item.path||'')
+            if(!path)continue
+            if(item&&(item.type==='directory'||item.kind==='directory'))dirs.push(path)
+            else matches.push(path)
+          }
+          return Response.json({ok:true,value:{matches,dirs,truncated:!!searched.truncated}})
+        }
+        if(method==='fs.read'){
+          const target=sidebarJoin(root,payload.path)
+          const read=await request('workspaceFiles/read',{workspaceFileScopeId:sessionId,location:{path:target},range:{}})
+          if(read.kind==='text'||read.kind==='binary'||read.kind==='too-large')return Response.json({ok:true,value:read})
+          const content=String(read.text??read.content??'')
+          return Response.json({ok:true,value:{kind:'text',content,size:Number.isFinite(read.size)?read.size:content.length,mtimeMs:read.mtimeMs}})
+        }
+        return sidebarError(tr('k1743'))
+      }catch(error){return sidebarError(String(error?.message||error))}
+    }
     // Keep the original fetch reference: the patched window.fetch must never
     // call itself recursively, even if Function.prototype.bind was changed.
     const nativeFetch=window.fetch
     window.fetch=async (input,init)=>{
+      if(isIcode&&typeof input==='string'){
+        let sidebarUrl
+        try{sidebarUrl=new URL(input,document.baseURI)}catch{}
+        if(sidebarUrl&&sidebarUrl.origin===location.origin&&sidebarApiPath(sidebarUrl)){
+          const handled=await sidebarApi(sidebarUrl,init)
+          if(handled)return handled
+        }
+      }
       if(typeof input==='string'&&input.includes('session.')){
         let url
         try { url=new URL(input,document.baseURI) } catch { return Reflect.apply(nativeFetch,window,[input,init]) }
