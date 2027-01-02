@@ -69,6 +69,7 @@ function makeFixtureRepo(t, version = '0.3.3', {privatePkg = false} = {}) {
   writeFileSync(join(dir, 'docs/big.png'), Buffer.alloc(1024))
   writeFileSync(join(dir, 'docs/compat/huge.md'), 'audit')
   writeFileSync(join(dir, 'src/index.js'), 'export {}\n')
+  writeFileSync(join(dir, 'src/icode-native-tools.js'), 'export {}\n')
   writeFileSync(join(dir, 'src/client.js'), 'export {}\n')
   writeFileSync(join(dir, 'src/terminal.js'), 'import "../scripts/dsh.js"\n')
   writeFileSync(join(dir, 'src/worker.js'), 'export {}\n')
