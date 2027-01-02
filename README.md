@@ -5,4 +5,4 @@ Add either URL below in DeepSeek Harness (**Plugins -> Custom Plugin Index -> Di
 - HTTPS: `https://raw.githubusercontent.com/ShawnShuoZhang/dsh-icode/market/index.json`
 - Git: `git+https://github.com/ShawnShuoZhang/dsh-icode.git?ref=market`
 
-Latest release `v0.3.3` points to slim `dist` commit `91141fe0e0ea0a3b1f386129876d36f85f1e8948` (~370 KB runtime-only package).
+Latest release `v0.4.0` points to slim `dist` commit `be05cf41770d1db060b7ae92f852799cf4632ac8` (~434 KB runtime-only package).
