@@ -27,6 +27,18 @@
   const sessionViews={trajectory:titles.trajectory,tasks:titles.tasks}
   const initializedPins=new WeakSet()
   let services={}, activeView, overlayView, host, header, sessionView
+  // DSH's layout.selectPanel() aborts the layout's pending navigation. During
+  // an iframe rebuild the native workspace service may still be restoring its
+  // saved session even though the plugin can already read that session id.
+  // Only call the native layout switch after DSH owns a restored main view;
+  // an older/mocked host without that service keeps the previous behavior.
+  function nativeWorkspaceReady(){
+    try{
+      const workspace=services.service?.('uiWorkspace')
+      if(workspace&&Object.hasOwn(workspace,'mainReference'))return !!workspace.mainReference
+    }catch{}
+    return true
+  }
   const topView=()=>overlayView||activeView||sessionView
   const changed=()=>window.dispatchEvent(new Event('icode:view'))
   const current=()=>services.active?.() || JSON.parse(localStorage.getItem('dsh.sessions.current')||'{}').sessionId
@@ -189,7 +201,7 @@
     }else if(main){
       if(host)host.replaceChildren(root)
       const layout=services.layout
-      if(typeof layout?.selectPanel==='function'){
+      if(typeof layout?.selectPanel==='function'&&nativeWorkspaceReady()){
         try{layout.selectPanel(key)}catch(error){api.panel?.error?.(tr('k0662')+(error?.message||error))}
       }
     }else{
@@ -242,7 +254,7 @@
       const info=layout?.panelInfo
       if(typeof info?.getSnapshot==='function')activePanelId=info.getSnapshot()?.activePanelId??null
     }catch(error){api.panel?.error?.(tr('k0666')+(error?.message||error))}
-    if(activePanelId===key&&typeof layout?.selectPanel==='function'){
+    if(activePanelId===key&&typeof layout?.selectPanel==='function'&&nativeWorkspaceReady()){
       try{layout.selectPanel(null)}catch(error){api.panel?.error?.(tr('k0667')+(error?.message||error))}
       requestAnimationFrame(()=>{
         if(api.selected()&&!activeView)document.querySelector('[data-composer-input]')?.focus({preventScroll:true})
@@ -438,9 +450,12 @@
       activeView=view
     }
     const live=()=>!abort.signal.aborted
-    // Keep the initial DSH navigation alive until it has created a session.
-    // Calling selectPanel earlier would cancel that pending navigation.
-    for(let wait=0;(!sessionId||!services.layout)&&live()&&wait<200;wait++){
+    // Keep the initial DSH navigation alive until it has restored the native
+    // main session. A persisted selection can make sessionId truthy while
+    // uiWorkspace.mainReference is still unset during that async restoration;
+    // calling selectPanel earlier would abort it and leave the composer inert.
+    const nativeMain=main&&typeof services.layout?.selectPanel==='function'
+    for(let wait=0;(!sessionId||!services.layout||(nativeMain&&!nativeWorkspaceReady()))&&live()&&wait<200;wait++){
       await new Promise(resolve=>setTimeout(resolve,50))
       sessionId=options.sessionId||current()
     }

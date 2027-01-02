@@ -122,3 +122,21 @@ t55 hosted run `53084461492`（head `c2da919`，Windows runner 英文系统、el
   - 受支持 Node v24.22.3 `node --test --test-reporter=spec tests/i18n.test.js tests/refinements.test.js` → **tests 16 / pass 16 / fail 0，exit 0**。
   - `node scripts/ci/verify.mjs --suite offline --require-supported-node` → **exit 0，Node v24.22.3，summary passed 9 / failed 0 / warnings 0 / skipped/blocked 0**；static-js116、static-python43、340 ZIP/339 tgz 两次摘要一致、tests-core17、tests-ci9（当前工作树另含 release-ops t59 文档改动，不属于 t61 staged/commit）。
 - **残余**：本项修的是测试宿主假设，hosted 新全量结果由 t62（在 t59 文档 + t61 后）独立确认；本地无 hosted 8.3 短 TEMP，但 mock 成功与宿主路径完全解耦，持续失败/回退/短路径仍由独立测试覆盖。未改 backend/src/scripts/其它文档，未新增依赖，不 push。
+
+
+## 8. t63 快速修复验证：语言重建后 DSH 原生恢复被 selectPanel 中止（R2-01）
+
+### 8.1 根因与产品修复
+- R2-01 blocker：切 English→中文并打开多面板后，真实 Web `surfaces` composer 持续 inert（“选择工作区”）。真实状态转储：`workspaces.model` phase=ready、workspace/sessionIds 与 `selection` 当前 session 存在，但 `uiWorkspace.mainReference` 未设、`restorationNavigation.aborted=true`。
+- 根因：DSH 原生 `ui-workspace` 在 iframe 重建后异步 `restoreSelection`（`layout.beginNavigation()`）；`dsh-client-ui-layout` 的 `LayoutController.selectPanel` 会无条件 `navigation.abort()`。插件 `src/panel.js::open` 旧等待只看 `sessionId` truthy，而 localStorage `dsh.sessions.current` 在重建后已是真；重建后立即打开主面板 `plugins/workflow`，`mount` 调 `selectPanel('dsh-icode.page')` 中止 DSH 恢复，`replaceMain` 被跳过，composer 永久 inert。
+- 修复：`src/panel.js` 新增 `nativeWorkspaceReady()`，通过公开 `services.service('uiWorkspace')` 判断 `mainReference`；对主面板 `open`/`mount` 与 `close` 的 `layout.selectPanel` 仅在 DSH 已恢复 main view 后调用（旧/mock host 无该服务保持旧行为）。`tests/web-surfaces.js` 保持原 12s 断言等待不延长，并新增真实断言：composer 可编辑后 `uiWorkspace.mainReference` 存在且 `selection.sessionId===panel.current`。无调试残留；未改其它产品/断言。
+
+### 8.2 本轮快速验证（用户要求“简单测试”后，非完整回归）
+- 修复前 `surfaces`：真实受支持 Node24.22.3 单跑 exit1（R2-01 现象，30–33s），由 t43 双 Node full 与 t63 复现确认。
+- 修复后受支持 Node24.22.3 真实 Web 单跑 `surfaces` **3 次连续 exit0（28.0s / 28.0s / 28.1s）**，原 theme/language/sidebar/files/feedback/PTY/trace/vision/Markdown/ZIP 全保持；证据日志 `%TEMP%/t63-surfaces-fixed1..3.txt`。
+- 系统 Node v24.12.0 快速 offline（非严格）：exit0 passed8 failed0 warnings1（仅 node-policy 不支持 Node 版本警告）；static-js116、static-python43、**341 ZIP / 340 tgz** 两次 SHA 一致、tests-core17/17、tests-ci9/9（`VERIFICATION-FINAL-ROUND2.md` 使包计数由340/339→341/340）。
+- `node --test tests/frontend-i18n.test.js`：6/6 pass exit0。
+- 本轮未重跑双 Node 完整 full、真实 i18n/Desktop 探针与完整 23 组浏览器（受支持 Node 24.22.3 临时安装已在隔夜清理，用户明确“简单测试一下得了”）；这些完整独立复验仍归 `t64`/QA，**不将本轮快速验证冒充最终全绿**，BASE-09 仍闭合前待 t64/t13/t14/t15。
+
+### 8.3 改动与边界
+仅 `src/panel.js`（+25/-? 实际25行变更）、`tests/web-surfaces.js`（新增6行真实断言）与本报告追加；修复已具备单独 surfaces 三次真实通过；t43 Round2 报告的 5 项红（BASE-01/DSH-OPS-04/IC-CAP-26/IC-CMD-10/DSH-OPS-11）待 t64 在修复后最终 HEAD 重新独立复验确认关闭；未称全部 verified/已发布。

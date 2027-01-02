@@ -60,6 +60,12 @@ export async function surfaces({page,ic,fx,visible,submit,tab,root,errors,by,pan
   // workspace-picker placeholder; the same submit/result assertions follow.
   await until(async()=>input.evaluate(el=>el.isContentEditable&&el.getAttribute('data-phase')!=='inert').catch(()=>false),
     'surface composer editable after locale rebuild',12000)
+  const restored=await get(()=>{
+    const workspace=window.dshIcode.panel.service('uiWorkspace')
+    return {main:!!workspace?.mainReference,session:workspace?.selection?.getSnapshot?.()?.sessionId||null,current:window.dshIcode.panel.current()}
+  })
+  assert.equal(restored.main,true,'surface locale rebuild kept DSH native main-session restoration alive while opening plugin panels')
+  assert.equal(restored.session,restored.current)
   await submit(ic,'surface')
   await visible(ic,'iCode OK')
   await snap('surface')
