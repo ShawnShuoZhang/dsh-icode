@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {writeFileSync} from 'node:fs'
+import {realpathSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import {runtime,until} from './runtime.js'
@@ -83,6 +83,54 @@ test('tool images are forwarded to the vision model and replayed after restart',
   assert.ok(JSON.stringify(rt.fx.model.calls.at(-1).messages).includes(tiny))
   await rt.open()
   assert.deepEqual(await view(),image)
+})
+
+test('DSH render_ui presentationMeta is journaled for the GenUI toolview and replayed',async t=>{
+  const {rt,id,req}=await setup(t)
+  const spec={title:'Release',gap:12,items:[{type:'callout',tone:'success',content:'Ready'}]}
+  rt.fx.model.actions=[{trigger:'genui-meta-test',name:'dsh_render_ui',args:{spec}}]
+  rt.worker.tools={
+    catalog:()=>[{name:'render_ui',description:'Render card',parameters:{type:'object',properties:{spec:{type:'object'}},required:['spec']}}],
+    execute:async()=>({content:[{type:'text',text:'[genui-render]\nstatus=rendered\nrendered=1'}],meta:spec}),
+  }
+  await rt.prompt(id,'genui-meta-test')
+  const approval=await rt.take(e=>e.event==='approval/request','approval')
+  await rt.answer(approval.eventId,'allowed-once')
+  await rt.done(id)
+  const records=async()=>(await req('events')).records
+  const first=await records()
+  assert.equal(first.find(r=>r.event.type==='tool/call').event.data.name,'render_ui')
+  const result=first.find(r=>r.event.type==='tool/result')
+  assert.deepEqual(result.event.data.meta,spec)
+  assert.match(result.event.data.message.content[0].text,/status=rendered/)
+  await rt.open()
+  const replayed=(await records()).find(r=>r.event.type==='tool/result')
+  assert.deepEqual(replayed.event.data.meta,spec,'persisted tool-call spec rebuilds GenUI metadata on replay')
+})
+
+test('sidebar_open resolves against the active iCode cwd and emits a real sidebar request',async t=>{
+  const {rt,id,req}=await setup(t)
+  const file=join(rt.fx.cwd,'sidebar-note.txt')
+  writeFileSync(file,'note')
+  rt.fx.model.actions=[{trigger:'sidebar-open-test',name:'dsh_sidebar_open',args:{target:'sidebar-note.txt'}}]
+  rt.worker.tools={
+    catalog:()=>[{name:'sidebar_open',description:'Open in sidebar',parameters:{type:'object',properties:{target:{type:'string'},title:{type:'string'}},required:['target']}}],
+    execute:async()=>{throw new Error('sidebar_open must be adapted without a DSH Agent')},
+  }
+  await rt.prompt(id,'sidebar-open-test')
+  const approval=await rt.take(e=>e.event==='approval/request','approval')
+  await rt.answer(approval.eventId,'allowed-once')
+  await rt.done(id)
+  const call=(await req('events')).records.find(r=>r.event.type==='tool/call')
+  assert.equal(call.event.data.name,'sidebar_open')
+  const result=(await req('events')).records.find(r=>r.event.type==='tool/result')
+  assert.deepEqual(result.event.data.meta,{
+    kind:'file',target:realpathSync.native(file),title:'sidebar-note.txt',delivered:true,
+  })
+  assert.match(result.event.data.message.content[0].text,/Dispatched the sidebar request to open file "sidebar-note.txt"/)
+  await rt.open()
+  const replayed=(await req('events')).records.find(r=>r.event.type==='tool/result')
+  assert.equal(replayed.event.data.meta,undefined,'replaying history must not reopen the sidebar as a side effect')
 })
 
 test('real blocking user_prompt_submit hook calls into the DSH approval channel',async t=>{

@@ -28,6 +28,8 @@ function registry(entries=null) {
     ['document_render',definition('document_render')],
     ['sidebar_open',definition('sidebar_open',{host:'independent'})],
     ['render_ui',definition('render_ui')],
+    ['validate_dsh_ui',definition('validate_dsh_ui')],
+    ['write_visual_file',definition('write_visual_file')],
     ['read',definition('read',{host:'bound'})],
     ['glob',definition('glob',{host:'bound'})],
     ['load_workspace_dependencies',definition('load_workspace_dependencies')],
@@ -68,7 +70,8 @@ test('default catalog is open for portable plugin/registered tools; host/session
   assert.deepEqual(names,[
     'demo','load_workspace_dependencies','mcp__notion__search','mover_create_workspace',
     'mover_doctor','mover_list_sessions','mystery_plugin_tool','remote_ssh_exec',
-    'remote_ssh_profiles','skill','spare',
+    'remote_ssh_profiles','render_ui','sidebar_open','skill','spare','validate_dsh_ui',
+    'write_visual_file',
   ])
   const summary=tools.status().summary
   assert.equal(tools.status().mode,'default-open')
@@ -77,7 +80,7 @@ test('default catalog is open for portable plugin/registered tools; host/session
   assert.deepEqual(tools.status().deny,[])
   assert.match(summary,/默认开放可独立使用的 DSH 注册\/插件工具/)
   assert.match(summary,/deny/)
-  const hidden=['team_task_create','team_task_list','team_task_get','team_task_update','agent_teams_claim_task','agent_teams_update_task','session_search','terminal_open','bash','write','read','glob','cua_run_code','ops_grep','timeline_read','document_render','sidebar_open','render_ui','mover_move_session','mcp__notion__load_tools']
+  const hidden=['team_task_create','team_task_list','team_task_get','team_task_update','agent_teams_claim_task','agent_teams_update_task','session_search','terminal_open','bash','write','read','glob','cua_run_code','ops_grep','timeline_read','document_render','mover_move_session','mcp__notion__load_tools']
   for(const name of hidden) assert.ok(!names.includes(name),name+' must stay hidden by default')
 })
 
@@ -91,14 +94,28 @@ test('real DSH metadata shape: independent team_task_* host tools stay hidden by
   const opted=new DshTools(reg,{allow:['team_task_create','team_task_list','demo','spare'],deny:['team_task_list']})
   assert.deepEqual(opted.catalog().map(t=>t.name),['demo','spare','team_task_create'])
   await assert.rejects(new DshTools(reg,{allow:['team_task_create'],deny:['team_task_create']}).execute('team_task_create',{},new AbortController().signal),/不可用或未授权/)
-  for(const name of ['session_search','agent_teams_claim_task','terminal_open','ops_grep','mcp__notion__load_tools','schedule_create','subagent_fork','create_goal','present','read_image','timeline_tree','timeline_tasks','timeline_read','sidebar_open','document_render','mover_move_session','web_search','send_message']) {
+  for(const name of ['session_search','agent_teams_claim_task','terminal_open','ops_grep','mcp__notion__load_tools','schedule_create','subagent_fork','create_goal','present','read_image','timeline_tree','timeline_tasks','timeline_read','document_render','mover_move_session','web_search','send_message']) {
     const hidden=new DshTools({get:()=>({name,host:'independent'}),getAll:()=>[{name,host:'independent'}]})
     assert.deepEqual(hidden.catalog(),[],name+' must stay hidden by default despite independent metadata')
   }
-  for(const name of ['remote_ssh_profiles','remote_ssh_exec','mcp__notion__search','skill','mover_list_sessions','mover_doctor','mover_create_workspace','load_workspace_dependencies']) {
+  for(const name of ['remote_ssh_profiles','remote_ssh_exec','mcp__notion__search','skill','mover_list_sessions','mover_doctor','mover_create_workspace','load_workspace_dependencies','render_ui','validate_dsh_ui','write_visual_file','sidebar_open']) {
     const portable=new DshTools({get:()=>({name,host:'independent'}),getAll:()=>[{name,host:'independent'}]})
     assert.deepEqual(portable.catalog().map(t=>t.name),[name],name+' must remain available without manual allow')
   }
+})
+
+test('DSH presentationMeta crosses the bridge for rendered GenUI tools', async () => {
+  const reg=registry()
+  const spec={title:'Release',gap:12,items:[{type:'callout',content:'Ready',tone:'success'}]}
+  reg.map.get('render_ui').executeResult=()=>({isError:false,value:'rendered',
+    content:[{type:'text',text:'[genui-render]\nstatus=rendered\nrendered=1'}],meta:spec})
+  reg.map.get('demo').executeResult=()=>({isError:false,value:'plain',content:[{type:'text',text:'plain'}]})
+  const tools=new DshTools(reg)
+  const result=await tools.execute('render_ui',{spec},new AbortController().signal)
+  assert.deepEqual(result.meta,spec)
+  assert.match(result.content[0].text,/status=rendered/)
+  // Tools without presentationMeta keep their existing plain-text return.
+  assert.equal(await tools.execute('demo',{},new AbortController().signal),'plain')
 })
 
 test('explicit allow/deny/disabled/unload/abort enforced; allow narrows default-open to a whitelist', async () => {

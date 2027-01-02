@@ -368,7 +368,7 @@ class Chat(SessionActions, Activity, Journal):
         child = [s for s in tools if s["name"] in self.child_tools]
         if child:
             register_child_provider()
-        token = child_tools.set((self.app.tools, child) if child else None)
+        token = child_tools.set((self.app.tools, child, self.cwd) if child else None)
         try:
             return await self.stream_turn(msg, item, tools)
         finally:
@@ -380,7 +380,7 @@ class Chat(SessionActions, Activity, Journal):
         refs = await references.resolve(self, body)
         if self.stopping:
             return CANCELLED
-        DshProvider(self.app.tools, tools, self.media, refs).install(host)
+        DshProvider(self.app.tools, tools, self.media, refs, cwd=self.cwd).install(host)
         shortcut = item.get("shortcut")
         if not item["retry"] and self.app.save_history:
             # Save the typed shortcut, never the expanded contents or
@@ -413,8 +413,9 @@ class Chat(SessionActions, Activity, Journal):
                 self.tool(event.call_id, event.tool_name, event.args)
                 answered = False
             elif isinstance(event, ev.InvocationToolCallResult):
-                self.result(event.call_id, event.result, bool(event.metadata.get("failed") or event.metadata.get("is_error")),
-                            images=event.image_contents)
+                metadata = event.metadata if isinstance(event.metadata, dict) else {}
+                self.result(event.call_id, event.result, bool(metadata.get("failed") or metadata.get("is_error")),
+                            images=event.image_contents, meta=metadata.get("dsh_icode_meta"))
                 for key, pending in list(self.pending.items()):
                     if getattr(pending, "call_id", None) == event.call_id:
                         self.withdraw(key)

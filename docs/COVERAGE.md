@@ -6,7 +6,7 @@
 
 - **当前验证**：t43 Round 2 独立最终验证在 `82bdb04` / 代码 `e4d00f24` 上为 **FAIL 148 pass / 5 fail / 1 blocked（154）**，唯一产品阻塞 R2-01 为语言重建后 Web composer inert（见 [ACCEPTANCE.md](ACCEPTANCE.md) 与 [Round 2 报告](compat/VERIFICATION-FINAL-ROUND2.md)）。
 - **R2-01 修复**：`4ed6a72` 已修复并推送，本地快速真实 `surfaces` 连续 3 次 exit0；**完整双 Node 独立复验 t64 未完成**，5 项红待确认；`BASE-09` 未通过。t62 hosted run `53091293554`（代码 `e4d00f24`）全绿仅作托管证据。
-- **双语**：完整 en/zh-Hans 由 t49/t50/t52/t54 实现：英文元数据/详情 [DETAIL.en.md](DETAIL.en.md)、DSH 官方 Locale 的 1745 个 zh/en 字典键、后端原生消息/手册/指南/错误本地化、`/language` 与 DSH locale 一致不改写外壳。边界：英文详情浓缩改写版；显式热切换约 1600ms 去抖后仅重建隔离 iframe 一次（外层 DSH React 不重载）；Desktop outer/inner 启动瞬时 official 可短暂不同；旧文档历史诊断不原地重翻；DSH 其它 locale 插件回退英文、不回落中文。
+- **双语**：完整 en/zh-Hans 由 t49/t50/t52/t54 实现：英文元数据/详情 [DETAIL.en.md](DETAIL.en.md)、DSH 官方 Locale 的 1746 个 zh/en 字典键、后端原生消息/手册/指南/错误本地化、`/language` 与 DSH locale 一致不改写外壳。边界：英文详情浓缩改写版；显式热切换约 1600ms 去抖后仅重建隔离 iframe 一次（外层 DSH React 不重载）；Desktop outer/inner 启动瞬时 official 可短暂不同；旧文档历史诊断不原地重翻；DSH 其它 locale 插件回退英文、不回落中文。
 - **设置字段**：iCode 0.43.0 实测 85 个可持久化字段（`tests/configuration.test.js` 精确键集合）；旧 0.42.0 的 83 项为历史口径。
 - **证据约束**：测试/真机证据使用隔离 fixture 或托管一次性 runner；t49 事故披露见 [TEST-ISOLATION-INCIDENT.md](compat/TEST-ISOLATION-INCIDENT.md)，wet 数据不作验证证据。
 
@@ -50,7 +50,7 @@
 
 - `/retry`、`/inject`、`/steer`：重试中断/失败任务、补充重试说明、插入/撤回/立即调整指令；「运行状态」可跳过休眠。
 - `/tasks`：待办/工具参数与结果/子 Agent 树/暂停重试/命令转后台/输出与停止/分别隐藏已结束项。
-- `/tools`：DSH 工具按会话、子 Agent、工作流授权。**默认 `default-open` 开放可独立执行的 DSH 注册/插件工具，无需预先写 `allow`；不按前缀整类隐藏：`skill`、普通 `mcp__*` 工具、`remote_ssh_*`、`mover_list_sessions`/`mover_doctor`/`mover_create_workspace` 默认保留。按依赖隐藏：DSH 宿主 UI（`render_ui`/`sidebar_open`/`present`）、Agent 必需（`web_search`/`web_fetch`/goal/team/`send_message`、`timeline_*`/`document_*`、MCP `__load_tools`）、`host:bound` 文件与 Shell 工具（`read`/`write`/`edit`/`glob`/`grep`/`bash`/`pwsh`）、会话/终端/任务状态类、审批门控的 `mover_move_session`/`mover_repair_sessions`/`mover_rename_workspace`；需显式 `allow` 才暴露（独立执行报错或无界面的边界不变）。`deny` 优先，`allow: []`/`enabled:false` 可关闭，显式 `allow` 可收敛为白名单；安全模式强制关闭桥接**。iCode agentless 桥遇 DSH each-ask 为 `APPROVAL_UNAVAILABLE` fail-closed；真实 Host 审批/拒绝、guard/hook、附件回传有证据；超时仅受控短超时/取消，生产 300s 未等满。
+- `/tools`：DSH 工具按会话、子 Agent、工作流授权。**默认 `default-open` 开放可独立执行的 DSH 注册/插件工具，无需预先写 `allow`；不按前缀整类隐藏：`skill`、普通 `mcp__*` 工具、`remote_ssh_*`、`mover_list_sessions`/`mover_doctor`/`mover_create_workspace` 默认保留。`render_ui`/`validate_dsh_ui`/`write_visual_file` 与 `sidebar_open` 已适配：GenUI 的 `presentationMeta` 进入 iCode journal 的 `tool/result.meta`（DSH GenUI 客户端按 `render_ui` toolview 渲染，刷新/重放时从持久化的调用参数重建 spec），sidebar 请求由当前 iCode cwd 解析后通过客户端 toolview 打开 better-sidebar 文件/文件夹/浏览器页，重放不重复触发。按依赖隐藏：仍属 DSH 宿主专用语义的工具（如 `present`）、Agent 必需（`web_search`/`web_fetch`/goal/team/`send_message`、`timeline_*`/`document_*`、MCP `__load_tools`）、`host:bound` 文件与 Shell 工具（`read`/`write`/`edit`/`glob`/`grep`/`bash`/`pwsh`）、会话/终端/任务状态类、审批门控的 `mover_move_session`/`mover_repair_sessions`/`mover_rename_workspace`；需显式 `allow` 才暴露（独立执行报错或无界面的边界不变）。`deny` 优先，`allow: []`/`enabled:false` 可关闭，显式 `allow` 可收敛为白名单；安全模式强制关闭桥接**。iCode agentless 桥遇 DSH each-ask 为 `APPROVAL_UNAVAILABLE` fail-closed；真实 Host 审批/拒绝、guard/hook、附件回传有证据；超时仅受控短超时/取消，生产 300s 未等满。
 - `/trajectory`、`/export`、`/logs`：关键路径/等待/诊断/明细；导出 JSON/Perfetto/CSV/会话 ZIP/复制 Markdown；只读查看原始 `session.json` 与过滤进程日志。
 - `/history`、`/editor`：提示历史；标准/Emacs/Vim 草稿编辑、任务导入、查找、引用移动与预览。
 - `/diagram`、`/guide`、`/diagnostics`：离线 Mermaid 子集；本机 en/zh 指南；集成自检/降级项/启动告警/模块日志。

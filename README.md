@@ -52,8 +52,8 @@
 
 ## 工具桥（默认开放）
 
-- **`default-open`**：默认开放可独立执行的 DSH 注册/插件工具，无需预先写 `allow`；`/tools` 列出这些工具并按会话控制共享范围。不按名称前缀整类隐藏插件工具：`skill`、普通 `mcp__<server>__<tool>`、`remote_ssh_*`（显式传 `profileId` 或 `host+user`）、`mover_list_sessions`/`mover_doctor`/`mover_create_workspace` 都在默认规则内。按实测依赖隐藏：DSH 宿主 UI（`render_ui`/`sidebar_open`/`present` 等）、Agent 必需工具（`web_search`/`web_fetch`/goal/team/`send_message`、`timeline_*`/`document_*`、MCP `__load_tools`）、宿主绑定文件工具（`host:bound` 的 `read`/`write`/`edit`/`glob`/`grep`、`bash`/`pwsh`）、会话/终端/团队/任务状态类及需 DSH 审批的 `mover_move_session`/`mover_repair_sessions`/`mover_rename_workspace`。这些可用显式 `allow` 纳入，但独立执行报错或无宿主机界面的边界不变。`deny` 始终优先；`allow: []` 或 `enabled: false` 关闭；安全模式强制关闭桥接。
-- 显式 `allow` 后可在 `/tools` 按会话控制主会话/子 Agent 共享范围；工作流节点按次授权。未知第三方工具需显式 `allow`，其风险属合同边界。
+- **`default-open`**：默认开放可独立执行的 DSH 注册/插件工具，无需预先写 `allow`；`/tools` 列出这些工具并按会话控制共享范围。不按名称前缀整类隐藏插件工具：`skill`、普通 `mcp__<server>__<tool>`、`remote_ssh_*`（显式传 `profileId` 或 `host+user`）、`mover_list_sessions`/`mover_doctor`/`mover_create_workspace` 都在默认规则内。`render_ui`、`validate_dsh_ui`、`write_visual_file` 与 `sidebar_open` 已适配到 iCode 标签：GenUI `presentationMeta` 经工具桥写入 `tool/result.meta` 由 DSH GenUI 卡片渲染（刷新会话时从调用参数重建），sidebar 请求由 iCode 当前工作目录解析并打开真实侧栏页。按实测依赖隐藏：仍是 DSH 宿主专用语义的工具（如 `present`）、Agent 必需工具（`web_search`/`web_fetch`/goal/team/`send_message`、`timeline_*`/`document_*`、MCP `__load_tools`）、宿主绑定文件工具（`host:bound` 的 `read`/`write`/`edit`/`glob`/`grep`、`bash`/`pwsh`）、会话/终端/团队/任务状态类及需 DSH 审批的 `mover_move_session`/`mover_repair_sessions`/`mover_rename_workspace`。这些可用显式 `allow` 纳入，但独立执行报错或无宿主机界面的边界不变。`deny` 始终优先；`allow: []` 或 `enabled: false` 关闭；安全模式强制关闭桥接。
+- 显式 `allow` 或 `deny` 可在 `/tools` 按会话控制主会话/子 Agent 共享范围；工作流节点按次授权。未知第三方工具默认按可独立规则开放，其风险属合同边界，可用 `allow`/`deny` 收紧。
 - 配置示例（存为 `tools.yml` 后 `npm start -- --patch .\tools.yml`，或写入 DSH profile 的插件配置）：
 
 ```yaml
@@ -71,7 +71,7 @@
 
 ## 双语（en / zh-Hans）
 
-- DSH 官方 Locale 注册插件字典（1745 个 zh/en 键）与 bind 驱动；英文元数据与真实英文详情 [DETAIL.en.md](docs/DETAIL.en.md) 可读；后端命令/手册/指南/设置标签/错误按当前 locale 使用原生 Localizer。
+- DSH 官方 Locale 注册插件字典（1746 个 zh/en 键）与 bind 驱动；英文元数据与真实英文详情 [DETAIL.en.md](docs/DETAIL.en.md) 可读；后端命令/手册/指南/设置标签/错误按当前 locale 使用原生 Localizer。
 - /language 先持久化 iCode ui.locale 再调用 DSH setLocale，与外壳一致但不改写外壳；DSH zh 对应 zh-Hans，en 与其他 DSH locale（ja/es/fr/de/ru/pt/自定义）插件回退英文、不回落中文。
 - 边界：英文详情为浓缩改写版；显式热切换约 1600ms 去抖后仅重建隔离 iframe 一次以刷新模块常量，外层 DSH React 不重载；Desktop outer/inner 启动瞬时 official 可短暂不同；旧文档历史诊断不原地重翻而新文档按收敛语言生成。中文基线不回归。
 

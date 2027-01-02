@@ -29,9 +29,8 @@ const SHARED_STATE_NAMES = new Set([
   'get_goal', 'create_goal', 'update_goal', 'web_search', 'web_fetch', 'bash',
   'pwsh', 'write', 'edit', 'apply_patch', 'str_replace_editor', 'read', 'glob',
   'grep', 'todo_write', 'present', 'plugin_manager', 'cordis_inspect',
-  'sidebar_open', 'read_mcp_resource',
+  'read_mcp_resource',
   'list_mcp_resources', 'list_mcp_resource_templates', 'cua_run_code',
-  'render_ui', 'validate_dsh_ui', 'write_visual_file',
   // workspace-mover's read-only/create tools run without an Agent, but these
   // mutating tools request DSH approval with exec.agent and fail agentless.
   'mover_move_session', 'mover_repair_sessions', 'mover_rename_workspace',
@@ -205,6 +204,13 @@ export class DshTools {
       error:result.error ? {message:result.error.message, code:result.error.info?.code, reason:result.error.info?.reason} : null,
       content:result.content.map(part=>({type:part.type, text:part.type==='text'?part.text.slice(0,240):undefined,
         ref:part.attachment ? {name:part.attachment.name, bytes:part.attachment.bytes, offloaded:part.offloaded===true} : undefined}))})
+    // Only the post-policy model-visible projection and the tool's optional
+    // presentation metadata cross this boundary. GenUI projects its repaired
+    // spec into `result.meta`; the iCode journal forwards it as the DSH
+    // tool/result `data.meta` so the existing DSH GenUI toolview can render
+    // the card inside the iCode document.
+    const presentationMeta = result.meta !== undefined && result.meta !== null && typeof result.meta === 'object'
+      ? result.meta : null
     // Only the post-policy model-visible projection crosses this boundary.
     const text = result.content.filter(x => x.type === 'text').map(x => x.text).join('\n')
     if (result.isError) {
@@ -255,7 +261,8 @@ export class DshTools {
         content.push({type:'text',text:summary})
       }
     }
-    if(content.some(p=>p.type!=='text'))return {content}
+    if(content.some(p=>p.type!=='text'))return presentationMeta ? {content, meta:presentationMeta} : {content}
+    if(presentationMeta)return {content, meta:presentationMeta}
     return content.map(p=>p.text).join('\n') || 'Tool completed without text output.'
   }
 }

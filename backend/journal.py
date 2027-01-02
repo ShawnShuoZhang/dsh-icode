@@ -27,6 +27,39 @@ def text_of(blocks):
     return "".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
 
 
+def projection_tool_name(name):
+    """Use DSH's real toolview keys for the two adapted host tools.
+
+    iCode prefixes every shared DSH tool with dsh_ for its model schema.
+    DSH's GenUI client registers its keyed toolview under render_ui, and the
+    iCode client registers the sidebar opener under sidebar_open, so only
+    those projection events use the unprefixed wire name. The model schema
+    and iCode native transcript keep dsh_render_ui / dsh_sidebar_open.
+    """
+    return {"dsh_render_ui": "render_ui", "dsh_sidebar_open": "sidebar_open"}.get(name, name)
+
+
+def replayed_presentation_meta(name, arguments, failed):
+    """Rebuild GenUI presentation metadata from the persisted tool call."""
+    if failed or name not in ("dsh_render_ui", "render_ui"):
+        return None
+    args = arguments
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(args, dict):
+        return None
+    spec = args.get("spec")
+    if isinstance(spec, str):
+        try:
+            spec = json.loads(spec)
+        except (TypeError, ValueError):
+            return None
+    return spec if isinstance(spec, dict) and spec.get("items") else None
+
+
 def summary_text(text):
     """Show reference labels in plain-text titles, even for truncated native previews."""
     def label(match):
@@ -304,13 +337,14 @@ class Journal:
             return
         self.settle()
         self.start_step()
+        shown = projection_tool_name(name)
         raw = arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False)
-        self.assistant([{"type": "tool-call", "id": call_id, "name": name, "arguments": raw}])
+        self.assistant([{"type": "tool-call", "id": call_id, "name": shown, "arguments": raw}])
         seq = self.event("tool/call", {"turn": self.turn, "step": self.step, "callId": call_id,
-                                        "name": name, "arguments": raw})
+                                        "name": shown, "arguments": raw})
         self.calls[call_id] = (seq, self.step)
 
-    def result(self, call_id, text, failed=False, images=()):
+    def result(self, call_id, text, failed=False, images=(), meta=None):
         if call_id not in self.calls:
             return
         seq, step = self.calls.pop(call_id)
@@ -318,7 +352,10 @@ class Journal:
         extra = self.media.replay(parts, "") if parts else []
         message = {"role": "tool", "source": {"kind": "tool", "callId": call_id}, "id": str(uuid4()),
                    "toolCallId": call_id, "isError": failed, "content": [text_block(text[:65536]), *extra]}
-        self.event("tool/result", {"turn": self.turn, "step": step, "message": message},
+        data = {"turn": self.turn, "step": step, "message": message}
+        if meta is not None and not failed:
+            data["meta"] = meta
+        self.event("tool/result", data,
                    surfaceOp="append", sourceEventSeqs=[seq])
         if not self.calls:
             self.end_step()
@@ -394,7 +431,8 @@ class Journal:
                             value, images = replay_result({"result": part.result})
                             failed = (part.canonical_status in ("failed", "interrupted") or
                                       any((part.metadata or {}).get(k) for k in ("failed", "is_error")))
-                            self.result(key, value, bool(failed), images=part.image_contents or images)
+                            self.result(key, value, bool(failed), images=part.image_contents or images,
+                                        meta=replayed_presentation_meta(part.name, part.arguments, bool(failed)))
                             if part.duration_ms is not None:
                                 self.timings["toolMs"] += part.duration_ms
             if started:

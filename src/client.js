@@ -438,6 +438,39 @@
   // and fallback chain (other shipped locales fall back to English).
   const i18n=globalThis.__DSH_ICODE_I18N__
   const locale=ctx.locale??(typeof ctx.get==='function'?ctx.get('locale'):undefined)
+  // Client services used by the adapted sidebar_open toolview. They belong
+  // to the inner iCode document's DSH shell, so only this plugin's closure
+  // keeps them; the model-facing tool stays in the iCode backend bridge.
+  const sidebarClients={better:null,right:null}
+  const openedSidebarRequests=new Set()
+  function SidebarOpenToolView({sessionId,block}){
+    const meta=block&&typeof block==='object'&&block.meta&&typeof block.meta==='object'?block.meta:null
+    useEffect(()=>{
+      if(!meta||meta.delivered===false)return
+      const {kind,target,title}=meta
+      if(typeof target!=='string'||!target||!['file','folder','url'].includes(kind))return
+      const key=[sessionId||'',block?.callId||'',kind,target].join('|')
+      if(openedSidebarRequests.has(key))return
+      try{
+        if(kind==='url'){
+          const right=sidebarClients.right
+          if(typeof right?.openTab!=='function')throw new Error('sidebarRight.openTab unavailable')
+          right.openTab('browser',{params:{url:target}})
+        }else{
+          const sidebar=sidebarClients.better
+          if(kind==='folder'){
+            if(typeof sidebar?.openTab!=='function')throw new Error('betterSidebar.openTab unavailable')
+            sidebar.openTab({type:'editor',title,path:target,id:'editor:'+target,meta:{dir:true}},{sessionId})
+          }else{
+            if(typeof sidebar?.openFile!=='function')throw new Error('betterSidebar.openFile unavailable')
+            sidebar.openFile({sessionId},target,title)
+          }
+        }
+        openedSidebarRequests.add(key)
+      }catch(error){api.panel?.notify?.(tr('k1744')+(error?.message||error))}
+    },[meta?.kind,meta?.target,meta?.title,meta?.delivered,block?.callId,sessionId])
+    return null
+  }
   if(i18n&&locale&&typeof locale.register==='function'&&typeof locale.bind==='function'&&typeof locale.getSnapshot==='function'){
     try{
       ctx.effect(()=>locale.register('dsh-icode',{zh:i18n.ZH,en:i18n.EN}),'dsh-icode: locale dictionaries')
@@ -680,6 +713,16 @@
           },()=>h('span',{className:'di-placeholder'},
             tr('k0184'),
             h('span',null,tr('k0185')))))
+          if(isIcode) injectSlot('tool.call.toolview',()=>ctx.slots.register({
+            name:'tool.call.toolview',key:'sidebar_open',
+          },SidebarOpenToolView))
+          ctx.inject(['betterSidebar'],scope=>{
+            scope.effect(()=>{
+              const service=scope.betterSidebar??(typeof scope.get==='function'?scope.get('betterSidebar'):undefined)??null
+              sidebarClients.better=service
+              return ()=>{if(sidebarClients.better===service)sidebarClients.better=null}
+            },'dsh-icode: sidebar_open client service')
+          })
           injectSlot('conversation.input.model.options',()=>ctx.slots.register({
             name:'conversation.input.model.options',id:'dsh-icode-profiles',order:60,
           },ModelActions))
@@ -709,6 +752,11 @@
           })
           ctx.effect(api.panel.linkStats,'dsh-icode: expand native composer statistics')
           ctx.inject(['sidebarRightTabs','sidebarRight'],scope=>{
+            scope.effect(()=>{
+              const service=scope.sidebarRight??null
+              sidebarClients.right=service
+              return ()=>{if(sidebarClients.right===service)sidebarClients.right=null}
+            },'dsh-icode: sidebar_open right service')
             const rightTabs=scope.sidebarRightTabs
             if(typeof rightTabs?.register!=='function'){
               report('sidebarRightTabs',tr('k0192'))

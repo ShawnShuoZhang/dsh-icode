@@ -5,11 +5,14 @@ from contextvars import ContextVar
 from functools import wraps
 import hashlib
 import re
+from pathlib import Path
+from urllib.parse import urlparse
 from uuid import uuid4
 
 from chrys.foundation.tool_approval import declare_requires_approval
-from chrys.kernel import FunctionTool, Content, Message
+from chrys.kernel import FunctionTool, Content, Message, FunctionInvocationContext
 from chrys.kernel.sessions import ContextProvider
+from chrys.service.tools.result_metadata import tool_result_metadata
 
 
 workflow_tools = ContextVar("dsh_workflow_tools", default=None)
@@ -36,9 +39,10 @@ def register_provider(builder, scope):
     def create_runtime(owner, shared, *args, **kwargs):
         runtime = original(owner, shared, *args, **kwargs)
         if current := scope.get():
-            bridge, schemas = current
+            bridge, schemas, *rest = current
+            cwd = rest[0] if rest else None
             occupied = {getattr(tool, "name", None) for tool in shared.tools}
-            provider = DshProvider(bridge, [s for s in schemas if public_name(s["name"]) not in occupied])
+            provider = DshProvider(bridge, [s for s in schemas if public_name(s["name"]) not in occupied], cwd=cwd)
             if provider.tools:
                 runtime.agent.context_providers.append(provider)
         return runtime
@@ -81,20 +85,74 @@ class ToolBridge:
 
 
 class DshProvider(ContextProvider):
-    def __init__(self, bridge, tools, media=None, references=""):
+    def __init__(self, bridge, tools, media=None, references="", cwd=None):
         super().__init__("dsh-icode")
         self.bridge = bridge
         self.media = media
         self.references = references
+        self.cwd = cwd
         self.tools = [self.wrap(t) for t in tools]
+
+    @staticmethod
+    def attach_meta(meta):
+        """Carry DSH's presentation metadata into the live tool-result event."""
+        metadata = tool_result_metadata.get(None)
+        if isinstance(metadata, dict):
+            metadata["dsh_icode_meta"] = meta
+
+    def sidebar_open(self, args):
+        raw = args.get("target")
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError("sidebar_open requires a non-empty target")
+        raw = raw.strip()
+        title = args.get("title")
+        title = title.strip() if isinstance(title, str) else ""
+        parsed = urlparse(raw)
+        if parsed.scheme in ("http", "https"):
+            if not parsed.hostname:
+                raise ValueError("sidebar_open URL needs a host")
+            kind, target = "url", raw
+            if not title:
+                title = parsed.hostname
+        elif parsed.scheme:
+            raise ValueError("sidebar_open accepts only local paths or http(s) URLs")
+        else:
+            path = Path(raw).expanduser()
+            if not path.is_absolute():
+                path = Path(self.cwd or ".") / path
+            try:
+                target = str(path.resolve(strict=True))
+            except (OSError, RuntimeError) as exc:
+                raise ValueError("sidebar_open target not found: " + raw) from exc
+            if path.is_dir():
+                kind = "folder"
+            elif path.is_file():
+                kind = "file"
+            else:
+                raise ValueError("sidebar_open target is not a file or folder: " + raw)
+            if not title:
+                title = path.name or target
+        meta = {"kind": kind, "target": target, "title": title, "delivered": True}
+        text = (f'Dispatched the sidebar request to open {kind} "{title}" '
+                f'({target}). Tab visibility is unconfirmed.')
+        return {"content": [{"type": "text", "text": text}], "meta": meta}
 
     def wrap(self, schema):
         name = schema["name"]
 
-        async def invoke(**kwargs):
-            result = await self.bridge.call(name, kwargs)
+        async def invoke(context: FunctionInvocationContext, **kwargs):
+            # sidebar_open is in better-sidebar, whose native execution needs
+            # a DSH Agent/session. Its wire request is already a pure data
+            # record, so resolve and emit it here for the active iCode cwd and
+            # let the iCode client toolview open the real better-sidebar tab.
+            if name == "sidebar_open":
+                result = self.sidebar_open(kwargs)
+            else:
+                result = await self.bridge.call(name, kwargs)
             if not isinstance(result, dict):
                 return result
+            if "meta" in result and result["meta"] is not None:
+                self.attach_meta(result["meta"])
             items = []
             for part in result.get("content", []):
                 if part["type"] == "text":
