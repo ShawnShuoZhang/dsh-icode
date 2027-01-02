@@ -1,0 +1,7 @@
+{
+  "_comment": "Copy this file to .local/test-env/live-llm.json (gitignored) and fill in your API key to run real-LLM functional acceptance via `node tests/qa/run.mjs accept-live`.",
+  "provider": "deepseek",
+  "apiKey": "sk-REPLACE_ME",
+  "baseURL": "https://api.deepseek.com/v1",
+  "model": "deepseek-chat"
+}
