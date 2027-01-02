@@ -115,8 +115,9 @@ function safeTraceFile(file) {
 }
 
 export class DshTools {
-  constructor(registry, options = {}, attachments, logger) {
+  constructor(registry, options = {}, attachments, logger, hostRuntime = null) {
     this.registry = registry
+    this.hostRuntime = hostRuntime
     this.attachments = attachments
     this.logger = logger
     this.safeMode = options.safeMode === true
@@ -171,7 +172,12 @@ export class DshTools {
     }
   }
 
-  catalog() {
+  projectCatalog(all) {
+    return (all || []).filter(definition => this.allowed(definition))
+      .map(({name, description, parameters}) => ({name, description, parameters}))
+  }
+
+  catalog(context = {}) {
     if (this.safeMode) {
       // Safety mode is a runtime decision, not a transient registry problem:
       // catalog() must never erase its explanation from status().
@@ -180,25 +186,48 @@ export class DshTools {
     }
     this.problem = ''
     if (!this.enabled) return []
+    // The real agent-scoped tool registry is the source of truth: standard
+    // DSH tools live in the agent preset, not in the root plugin scope.
+    if (this.hostRuntime?.available?.(context)) {
+      return this.hostRuntime.catalog(context).then(all => {
+        this.problem = ''
+        return this.projectCatalog(all)
+      }).catch(e => {
+        this.note((e?.message || String(e)).slice(0, 300))
+        return []
+      })
+    }
     let all
     try { all = this.registry.getAll() } catch (e) {
       this.note((e?.message || String(e)).slice(0, 300))
       return []
     }
-    return all.filter(definition => this.allowed(definition))
-      .map(({name, description, parameters}) => ({name, description, parameters}))
+    return this.projectCatalog(all)
   }
 
-  async execute(name, args, signal) {
+  async execute(name, args, signal, context = {}) {
     signal.throwIfAborted()
     let definition
-    try { definition = this.registry.get(name) } catch (e) {
+    try {
+      definition = this.hostRuntime?.available?.(context)
+        ? (await this.hostRuntime.definition(name, context)) ?? this.registry.get(name)
+        : this.registry.get(name)
+    } catch (e) {
       throw new Error(tr('k1279') + (e?.message || String(e)).slice(0, 300))
     }
     if (!this.allowed(definition)) throw new Error(tr('k1280'))
     this.trace({phase:'execute-start', name, args})
-    const calls = [{ type:'tool-call', id:randomUUID(), name, arguments: JSON.stringify(args) }]
-    const { results } = await this.registry.execute({calls, signal})
+    const calls = [{ type:'tool-call', id:context.callId || randomUUID(), name, arguments: JSON.stringify(args) }]
+    let outcome
+    if (this.hostRuntime?.available?.(context)) {
+      // Real DSH Host pipeline with the iCode session's shadow Agent. This
+      // supplies exec.agent/session, scoped root tools, guards and native
+      // presentation metadata without faking an Agentless execution.
+      outcome = await this.hostRuntime.execute(name, args, signal, {...context, callId:calls[0].id})
+    } else {
+      outcome = await this.registry.execute({calls, signal})
+    }
+    const { results } = outcome
     const {result} = results[0]
     this.trace({phase:'execute-result', name, isError:result.isError,
       error:result.error ? {message:result.error.message, code:result.error.info?.code, reason:result.error.info?.reason} : null,

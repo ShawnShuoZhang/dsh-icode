@@ -368,7 +368,7 @@ class Chat(SessionActions, Activity, Journal):
         child = [s for s in tools if s["name"] in self.child_tools]
         if child:
             register_child_provider()
-        token = child_tools.set((self.app.tools, child, self.cwd) if child else None)
+        token = child_tools.set((self.app.tools, child, self.cwd, self.id) if child else None)
         try:
             return await self.stream_turn(msg, item, tools)
         finally:
@@ -380,7 +380,7 @@ class Chat(SessionActions, Activity, Journal):
         refs = await references.resolve(self, body)
         if self.stopping:
             return CANCELLED
-        DshProvider(self.app.tools, tools, self.media, refs, cwd=self.cwd).install(host)
+        DshProvider(self.app.tools, tools, self.media, refs, cwd=self.cwd, session_id=self.id).install(host)
         shortcut = item.get("shortcut")
         if not item["retry"] and self.app.save_history:
             # Save the typed shortcut, never the expanded contents or

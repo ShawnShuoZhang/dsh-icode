@@ -124,11 +124,11 @@ export class Worker {
   }
 
   async execute(proc, message) {
-    const {id, name, args} = message
+    const {id, name, args, sessionId, cwd} = message
     const controller = new AbortController()
     this.calls.set(id, controller)
     try {
-      const result = await this.tools.execute(name, args, controller.signal)
+      const result = await this.tools.execute(name, args, controller.signal, {sessionId, cwd, callId:id})
       if (this.child === proc) this.write({kind:'tool-result', id, result})
     } catch (e) {
       if (this.child === proc) this.write({kind:'tool-result', id, error:e.message})
@@ -141,7 +141,7 @@ export class Worker {
     if (this.child?.stdin.writable) this.child.stdin.write(JSON.stringify(message) + '\n')
   }
 
-  call(method, args, signal) {
+  async call(method, args, signal) {
     signal?.throwIfAborted()
     const i18n=globalThis.__DSH_ICODE_I18N__
     const requestedLocale=args&&typeof args==='object'&&typeof args.locale==='string'?args.locale:null
@@ -150,7 +150,11 @@ export class Worker {
     this.ensure()
     const wantsTools = ['session/prompt', 'session/retry', 'session/tools', 'commands/execute', 'backend/info',
       'icode/runtime', 'workflow/start', 'workflow/retry'].includes(method)
-    const tools = wantsTools ? this.tools.catalog() : undefined
+    const request=args?.request??args??{}
+    const context={sessionId:args?.sessionId??request?.sessionId??'', cwd:args?.cwd??request?.cwd??''}
+    let tools = wantsTools ? this.tools.catalog(context) : undefined
+    if (tools && typeof tools.then === 'function') tools = await tools
+    signal?.throwIfAborted()
     const toolStatus = wantsTools ? this.tools.status?.() : undefined
     if (toolStatus?.problem) this.logger?.warn?.('[dsh-icode] ' + toolStatus.summary)
     if (tools && process.env.DSH_ICODE_DEBUG === '1') this.logger.info('iCode tools: ' + tools.map(t => t.name).join(', '))

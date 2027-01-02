@@ -41,8 +41,9 @@ def register_provider(builder, scope):
         if current := scope.get():
             bridge, schemas, *rest = current
             cwd = rest[0] if rest else None
+            session_id = rest[1] if len(rest) > 1 else None
             occupied = {getattr(tool, "name", None) for tool in shared.tools}
-            provider = DshProvider(bridge, [s for s in schemas if public_name(s["name"]) not in occupied], cwd=cwd)
+            provider = DshProvider(bridge, [s for s in schemas if public_name(s["name"]) not in occupied], cwd=cwd, session_id=session_id)
             if provider.tools:
                 runtime.agent.context_providers.append(provider)
         return runtime
@@ -63,11 +64,13 @@ class ToolBridge:
         self.send = send
         self.pending = {}
 
-    async def call(self, name, args):
+    async def call(self, name, args, session_id=None, cwd=None):
         uid = str(uuid4())
         future = self.pending[uid] = asyncio.get_running_loop().create_future()
         try:
-            self.send(kind="tool", id=uid, name=name, args=args)
+            self.send(kind="tool", id=uid, name=name, args=args,
+                      **({"sessionId": session_id} if session_id else {}),
+                      **({"cwd": cwd} if cwd else {}))
             async with asyncio.timeout(300):
                 return await future
         finally:
@@ -85,12 +88,13 @@ class ToolBridge:
 
 
 class DshProvider(ContextProvider):
-    def __init__(self, bridge, tools, media=None, references="", cwd=None):
+    def __init__(self, bridge, tools, media=None, references="", cwd=None, session_id=None):
         super().__init__("dsh-icode")
         self.bridge = bridge
         self.media = media
         self.references = references
         self.cwd = cwd
+        self.session_id = session_id
         self.tools = [self.wrap(t) for t in tools]
 
     @staticmethod
@@ -150,7 +154,7 @@ class DshProvider(ContextProvider):
             if name == "sidebar_open":
                 result = self.sidebar_open(kwargs)
             else:
-                result = await self.bridge.call(name, kwargs)
+                result = await self.bridge.call(name, kwargs, session_id=self.session_id, cwd=self.cwd)
             if not isinstance(result, dict):
                 return result
             if "meta" in result and result["meta"] is not None:

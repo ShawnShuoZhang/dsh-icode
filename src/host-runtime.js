@@ -1,0 +1,109 @@
+// Real DSH Host execution context for iCode's DSH tools.
+//
+// The iCode bridge used to call ctx.tools.execute() without an Agent. Many
+// DSH tools legitimately need exec.agent (session tree, team board, goals,
+// timeline, sidebar, questions), so they failed even though their schemas
+// were registered. Create one idle DSH Agent per iCode session and dispatch
+// the same raw tool call through the real host tool pipeline with that Agent.
+// iCode remains the model/conversation owner; this shadow Agent only supplies
+// the DSH host's session/agent scope and native tool runtime.
+export class DshHostRuntime {
+  constructor(tools, logger) {
+    this.tools = tools
+    this.logger = logger
+    this.agents = null
+    this.defaultModel = null
+    this.agentPresets = null
+    this.handles = new Map()
+    this.creating = new Map()
+    this.closed = false
+    this.catalogCache = null
+    this.catalogPending = null
+  }
+
+  attach(scope) {
+    this.agents = scope.agents ?? (typeof scope.get === 'function' ? scope.get('agents') : undefined)
+    this.defaultModel = scope.agentDefaultModel ?? (typeof scope.get === 'function' ? scope.get('agentDefaultModel') : undefined)
+    this.agentPresets = scope.agentPresets ?? (typeof scope.get === 'function' ? scope.get('agentPresets') : undefined)
+  }
+
+  available(context) {
+    return !this.closed && !!this.agents && typeof context?.sessionId === 'string' && context.sessionId.length > 0
+  }
+
+  async createAgent(sessionId, cwd) {
+    const selection = this.defaultModel?.currentSelection?.()
+    const agentOptions = selection && selection.provider && selection.model
+      ? {provider:selection.provider, model:selection.model, ...(selection.reasoningEffort ? {reasoningEffort:selection.reasoningEffort} : {})}
+      : undefined
+    let agentPreset
+    let setup
+    if (this.agentPresets && typeof this.agentPresets.resolve === 'function' && typeof this.agentPresets.mount === 'function') {
+      const resolved = await this.agentPresets.resolve()
+      agentPreset = resolved.id
+      setup = async agentCtx => { await this.agentPresets.mount(agentCtx, agentPreset) }
+    }
+    const handle = await this.agents.create({
+      sessionId,
+      ...(cwd || agentPreset ? {meta:{...(cwd ? {cwd} : {}), ...(agentPreset ? {agentPreset} : {})}} : {}),
+      ...(agentOptions ? {agentOptions} : {}),
+      ...(setup ? {setup} : {}),
+    })
+    if (this.closed) { await handle.dispose(); throw new Error('iCode DSH host runtime is closed') }
+    return handle
+  }
+
+  async agentFor(sessionId, cwd) {
+    if (!this.agents) throw new Error('DSH host agents service unavailable')
+    const existing = this.handles.get(sessionId)
+    if (existing) return existing.agent
+    if (this.creating.has(sessionId)) return this.creating.get(sessionId)
+    const pending = (async () => {
+      const handle = await this.createAgent(sessionId, cwd)
+      this.handles.set(sessionId, {handle, agent:handle.agent, cwd:cwd || ''})
+      return handle.agent
+    })()
+    this.creating.set(sessionId, pending)
+    try { return await pending } finally { this.creating.delete(sessionId) }
+  }
+
+  async catalog() {
+    // Catalog queries may run before the Python tool-call message supplies a
+    // cwd. Use one throwaway preset-mounted Agent to read the visible schema
+    // set, never the real per-session id (which would block later execution).
+    if (this.catalogCache) return this.catalogCache
+    if (this.catalogPending) return this.catalogPending
+    this.catalogPending = (async () => {
+      const sid = `icode-catalog-${process.pid}-${Date.now()}`
+      let handle
+      try {
+        handle = await this.createAgent(sid, undefined)
+        const all = this.tools.getAll(handle.agent)
+        this.catalogCache = Array.isArray(all) ? [...all] : [...all]
+        return this.catalogCache
+      } finally {
+        this.catalogPending = null
+        if (handle) await handle.dispose().catch(() => {})
+      }
+    })()
+    return this.catalogPending
+  }
+
+  async definition(name, context) {
+    const agent = await this.agentFor(context.sessionId, context.cwd)
+    return this.tools.get(name, agent)
+  }
+
+  async execute(name, args, signal, context) {
+    const agent = await this.agentFor(context.sessionId, context.cwd)
+    const calls = [{type:'tool-call', id:context.callId || `icode-${Date.now()}-${Math.random().toString(16).slice(2)}`, name, arguments:JSON.stringify(args ?? {})}]
+    return this.tools.execute({calls, signal, agent})
+  }
+
+  async dispose() {
+    this.closed = true
+    const handles = [...this.handles.values()]
+    this.handles.clear()
+    await Promise.allSettled(handles.map(({handle}) => handle?.dispose?.()))
+  }
+}

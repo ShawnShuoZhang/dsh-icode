@@ -349,7 +349,7 @@ class Live:
 
     async def execute(self, prepared, text, timeout, tools, children):
         self.entered = True
-        token = workflow_tools.set((self.app.tools, tools, self.cwd) if tools else None)
+        token = workflow_tools.set((self.app.tools, tools, self.cwd, self.id) if tools else None)
         sub = child_tools.set(workflow_tools.get() if children else None)
         try:
             if self.stop_requested:

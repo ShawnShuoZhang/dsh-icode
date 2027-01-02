@@ -54,6 +54,7 @@
 
 - **`default-open`**：默认开放可独立执行的 DSH 注册/插件工具，无需预先写 `allow`；`/tools` 列出这些工具并按会话控制共享范围。不按名称前缀整类隐藏插件工具：`skill`、普通 `mcp__<server>__<tool>`、`remote_ssh_*`（显式传 `profileId` 或 `host+user`）、`mover_list_sessions`/`mover_doctor`/`mover_create_workspace` 都在默认规则内。`render_ui`、`validate_dsh_ui`、`write_visual_file` 与 `sidebar_open` 已适配到 iCode 标签：GenUI `presentationMeta` 经工具桥写入 `tool/result.meta` 由 DSH GenUI 卡片渲染（刷新会话时从调用参数重建），sidebar 请求由 iCode 当前工作目录解析并打开真实侧栏页。按实测依赖隐藏：仍是 DSH 宿主专用语义的工具（如 `present`）、Agent 必需工具（`web_search`/`web_fetch`/goal/team/`send_message`、`timeline_*`/`document_*`、MCP `__load_tools`）、宿主绑定文件工具（`host:bound` 的 `read`/`write`/`edit`/`glob`/`grep`、`bash`/`pwsh`）、会话/终端/团队/任务状态类及需 DSH 审批的 `mover_move_session`/`mover_repair_sessions`/`mover_rename_workspace`。这些可用显式 `allow` 纳入，但独立执行报错或无宿主机界面的边界不变。`deny` 始终优先；`allow: []` 或 `enabled: false` 关闭；安全模式强制关闭桥接。
 - 显式 `allow` 或 `deny` 可在 `/tools` 按会话控制主会话/子 Agent 共享范围；工作流节点按次授权。未知第三方工具默认按可独立规则开放，其风险属合同边界，可用 `allow`/`deny` 收紧。
+- **DSH Host 执行上下文**：每个 iCode 会话在 DSH Host 侧建立一个 idle 影子 Agent（标准 preset mount、真实 sessionId/cwd）；工具目录与执行走真实 `ctx.tools.execute({..., agent})`，不再是 agentless 裸调，`read`/`list_agents`/`subagent` 等 agent-scoped 工具已可运行。当前默认目录仍按已验证的独立/适配子集开放，其余等待统一能力表逐类验证后再放行。
 - 配置示例（存为 `tools.yml` 后 `npm start -- --patch .\tools.yml`，或写入 DSH profile 的插件配置）：
 
 ```yaml

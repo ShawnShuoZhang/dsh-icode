@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { WebSocketServer, WebSocket } from 'ws'
 import { Worker } from './worker.js'
 import { DshTools, safeModeGuidance } from './tools.js'
+import { DshHostRuntime } from './host-runtime.js'
 import {Config, normalizedConfig} from './config-schema.js'
 import { Terminals } from './terminal.js'
 import {fileRpc, watchFiles, binaryResponse} from './files.js'
@@ -154,7 +155,15 @@ function streams(ws, peer, worker, ctx, instanceId, terminals, tools) {
 export function apply(ctx, rawConfig = {}) {
   const config = normalizedConfig(rawConfig)
   const safeMode = process.env.DSH_ICODE_SAFE_MODE === '1'
-  const tools = new DshTools(ctx.get('tools'), safeMode ? {...config.tools, enabled:false, safeMode:true} : config.tools, ctx.get('attachments'), ctx.logger)
+  const rawTools = ctx.get('tools')
+  const hostRuntime = new DshHostRuntime(rawTools, ctx.logger)
+  const tools = new DshTools(rawTools, safeMode ? {...config.tools, enabled:false, safeMode:true} : config.tools, ctx.get('attachments'), ctx.logger, hostRuntime)
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['agents', 'agentDefaultModel', 'agentPresets'], scope => {
+      hostRuntime.attach(scope)
+      if (typeof scope.effect === 'function') scope.effect(() => () => hostRuntime.dispose(), 'dsh-icode: real DSH host agent runtime')
+    })
+  } else if (typeof ctx.get === 'function') hostRuntime.attach(ctx)
   if (safeMode) tools.note(safeModeGuidance())
   // Optional route API shapes are guarded per registration: a missing/changed
   // webServer method must not abort plugin activation or take down DSH's own
