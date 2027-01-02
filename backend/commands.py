@@ -224,8 +224,12 @@ async def execute(app, chat, line, tools, attachments=(), approved=False):
     if name == "permission" and args:
         mode = {"manual": "manual", "auto": "auto", "bypass": "bypass",
                 "danger-full-access": "bypass"}.get(args.removeprefix("icode-"))
-        if mode in ("auto", "bypass"):
-            return {"panel": "approval", "args": mode}
+        if mode is None:
+            return {"panel": "approval", "args": args}
+        # The DSH bottom permission selector calls /permission <option> directly.
+        # Selecting an option there is already an explicit user action, so apply
+        # it immediately and report the mode instead of opening an extra approval
+        # panel that makes the selector look like it did not switch.
         await action("approval", mode=mode)
         return {"notice": i18n.translate("iCode 审批模式 · ") + mode}
     if name == "reload":

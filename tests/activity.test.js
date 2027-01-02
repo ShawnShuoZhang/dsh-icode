@@ -289,8 +289,8 @@ test('native file approval, preview, valid session scope and stale reply guard',
   assert.deepEqual(await req('requests'),[])
   await rt.chat(id,'native-edit again')
   const result=await invoke('commands/execute',{line:'/permission danger-full-access'})
-  assert.equal(result.result.ui.panel,'approval')
-  assert.equal((await req('monitor')).mode,'manual')
+  assert.equal(result.result.ui.notice,'iCode 审批模式 · bypass')
+  assert.equal((await req('monitor')).mode,'bypass')
 })
 
 test('iCode native command registry, aliases, runtime, buddy, usage and five trajectory formats',async t=>{

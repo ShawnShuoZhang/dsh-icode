@@ -79,8 +79,6 @@ export async function navigation({page,ic,fx,visible,submit,tab,by,panel,close,v
   await ic.getByText('iCode 手动审批',{exact:true}).first().click()
   await log()
   await ic.getByText('iCode 自动审核',{exact:true}).last().click()
-  await view('approval').getByText('自动审核',{exact:true}).click()
-  await panel.waitFor({state:'hidden'})
   await until(async()=>(await monitor()).mode==='auto','DSH approval',12000)
   await visible(ic,'iCode 自动审核')
   await submit(ic,'/permission icode-manual')
