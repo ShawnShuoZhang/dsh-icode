@@ -24,7 +24,21 @@ function registry(entries=null) {
     ['write',definition('write',{host:'explicit'})],
     ['cua_run_code',definition('cua_run_code')],
     ['ops_grep',definition('ops_grep')],
+    ['timeline_read',definition('timeline_read')],
+    ['document_render',definition('document_render')],
+    ['sidebar_open',definition('sidebar_open',{host:'independent'})],
+    ['render_ui',definition('render_ui')],
+    ['read',definition('read',{host:'bound'})],
+    ['glob',definition('glob',{host:'bound'})],
+    ['load_workspace_dependencies',definition('load_workspace_dependencies')],
+    ['mover_list_sessions',definition('mover_list_sessions')],
+    ['mover_doctor',definition('mover_doctor')],
+    ['mover_create_workspace',definition('mover_create_workspace')],
+    ['mover_move_session',definition('mover_move_session')],
+    ['remote_ssh_profiles',definition('remote_ssh_profiles')],
     ['remote_ssh_exec',definition('remote_ssh_exec')],
+    ['mcp__notion__search',definition('mcp__notion__search')],
+    ['mcp__notion__load_tools',definition('mcp__notion__load_tools')],
     ['skill',definition('skill')],
     ['mystery_plugin_tool',definition('mystery_plugin_tool')],
   ])
@@ -50,8 +64,12 @@ function registry(entries=null) {
 
 test('default catalog is open for portable plugin/registered tools; host/session-state families stay hidden', () => {
   const tools=new DshTools(registry())
-  const names=tools.catalog().map(t=>t.name)
-  assert.deepEqual(names,['demo','spare','mystery_plugin_tool'])
+  const names=tools.catalog().map(t=>t.name).sort()
+  assert.deepEqual(names,[
+    'demo','load_workspace_dependencies','mcp__notion__search','mover_create_workspace',
+    'mover_doctor','mover_list_sessions','mystery_plugin_tool','remote_ssh_exec',
+    'remote_ssh_profiles','skill','spare',
+  ])
   const summary=tools.status().summary
   assert.equal(tools.status().mode,'default-open')
   assert.equal(tools.status().source,'dsh-icode config.tools')
@@ -59,7 +77,7 @@ test('default catalog is open for portable plugin/registered tools; host/session
   assert.deepEqual(tools.status().deny,[])
   assert.match(summary,/默认开放可独立使用的 DSH 注册\/插件工具/)
   assert.match(summary,/deny/)
-  const hidden=['team_task_create','team_task_list','team_task_get','team_task_update','agent_teams_claim_task','agent_teams_update_task','session_search','terminal_open','bash','write','cua_run_code','ops_grep','remote_ssh_exec','skill']
+  const hidden=['team_task_create','team_task_list','team_task_get','team_task_update','agent_teams_claim_task','agent_teams_update_task','session_search','terminal_open','bash','write','read','glob','cua_run_code','ops_grep','timeline_read','document_render','sidebar_open','render_ui','mover_move_session','mcp__notion__load_tools']
   for(const name of hidden) assert.ok(!names.includes(name),name+' must stay hidden by default')
 })
 
@@ -73,9 +91,13 @@ test('real DSH metadata shape: independent team_task_* host tools stay hidden by
   const opted=new DshTools(reg,{allow:['team_task_create','team_task_list','demo','spare'],deny:['team_task_list']})
   assert.deepEqual(opted.catalog().map(t=>t.name),['demo','spare','team_task_create'])
   await assert.rejects(new DshTools(reg,{allow:['team_task_create'],deny:['team_task_create']}).execute('team_task_create',{},new AbortController().signal),/不可用或未授权/)
-  for(const name of ['session_search','agent_teams_claim_task','terminal_open','ops_grep','mcp__notion__load_tools','schedule_create','subagent_fork','create_goal','present','read_image']) {
+  for(const name of ['session_search','agent_teams_claim_task','terminal_open','ops_grep','mcp__notion__load_tools','schedule_create','subagent_fork','create_goal','present','read_image','timeline_tree','timeline_tasks','timeline_read','sidebar_open','document_render','mover_move_session','web_search','send_message']) {
     const hidden=new DshTools({get:()=>({name,host:'independent'}),getAll:()=>[{name,host:'independent'}]})
     assert.deepEqual(hidden.catalog(),[],name+' must stay hidden by default despite independent metadata')
+  }
+  for(const name of ['remote_ssh_profiles','remote_ssh_exec','mcp__notion__search','skill','mover_list_sessions','mover_doctor','mover_create_workspace','load_workspace_dependencies']) {
+    const portable=new DshTools({get:()=>({name,host:'independent'}),getAll:()=>[{name,host:'independent'}]})
+    assert.deepEqual(portable.catalog().map(t=>t.name),[name],name+' must remain available without manual allow')
   }
 })
 

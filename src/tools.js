@@ -17,24 +17,32 @@ import {basename, dirname, join, resolve, sep} from 'node:path'
 // view; explicit allow can still opt them in, deny always wins.
 const SHARED_STATE_PREFIXES = [
   'agent_teams_', 'team_task_', 'session_', 'terminal_', 'user_terminal_',
-  'remote_ssh_', 'mover_', 'subagent_', 'job_', 'ops_', 'schedule_', 'mcp__',
-  'skill_',
+  'subagent_', 'job_', 'ops_', 'schedule_', 'timeline_', 'document_',
 ]
 // Exact DSH 0.4.0-rc.2 tool names whose state lives in the host, an Agent, a
 // session, a workspace, the UI or an approval flow (observed from the real
 // Tool.listTools surface; see docs/compat/WAVE1-ICODE.md round 3).
 const SHARED_STATE_NAMES = new Set([
   'enter_worktree', 'exit_worktree', 'list_agents', 'wait_agent',
-  'list_subagent_models', 'subagent_fork', 'read_image', 'ask_user_question',
+  'list_subagent_models', 'subagent_fork', 'send_message', 'interrupt_agent',
+  'read_image', 'ask_user_question',
   'get_goal', 'create_goal', 'update_goal', 'web_search', 'web_fetch', 'bash',
-  'pwsh', 'write', 'edit', 'apply_patch', 'skill', 'present', 'plugin_manager',
-  'cordis_inspect', 'sidebar_open', 'read_mcp_resource',
+  'pwsh', 'write', 'edit', 'apply_patch', 'str_replace_editor', 'read', 'glob',
+  'grep', 'todo_write', 'present', 'plugin_manager', 'cordis_inspect',
+  'sidebar_open', 'read_mcp_resource',
   'list_mcp_resources', 'list_mcp_resource_templates', 'cua_run_code',
   'render_ui', 'validate_dsh_ui', 'write_visual_file',
+  // workspace-mover's read-only/create tools run without an Agent, but these
+  // mutating tools request DSH approval with exec.agent and fail agentless.
+  'mover_move_session', 'mover_repair_sessions', 'mover_rename_workspace',
 ])
 
 function sharedStateTool(name) {
-  return typeof name === 'string' && (SHARED_STATE_NAMES.has(name) || SHARED_STATE_PREFIXES.some(prefix => name.startsWith(prefix)))
+  if (typeof name !== 'string') return false
+  // MCP on-demand loaders mutate an Agent's tool scope (exec.agent) and are
+  // not callable from this bridge; regular mcp__<server>__<tool> calls are.
+  if (/^mcp__.*__load_tools$/.test(name)) return true
+  return SHARED_STATE_NAMES.has(name) || SHARED_STATE_PREFIXES.some(prefix => name.startsWith(prefix))
 }
 
 // Real DSH 0.4.0-rc.2 `serviceAsk` fails closed before approval.request when
@@ -140,10 +148,13 @@ export class DshTools {
   allowed(definition) {
     if (!definition || !this.enabled || this.deny.has(definition.name)) return false
     if (this.allow) return this.allow.has(definition.name)
-    // DSH tool metadata host:'independent' does not guarantee standalone
-    // execution (render_ui/sidebar_open/goal/team tools still need the DSH
-    // conversation or an initiating Agent). Keep only the portable names in
-    // the default catalog; opt into host-bound families explicitly via allow.
+    // DSH host:'bound' tools require a live Agent scope (for example fs read/
+    // edit), and some tools advertise host:'independent' yet still require an
+    // Agent or DSH host UI (timeline_*, goal, team, web). Hide those known
+    // cases but do NOT hide other plugin families by prefix: remote_ssh_*,
+    // regular mcp__* calls, skill, and mover read-only/doctor tools work from
+    // the standalone registry. Explicit allow can still opt hidden names in.
+    if (definition.host === 'bound') return false
     return !sharedStateTool(definition.name)
   }
 

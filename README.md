@@ -52,7 +52,7 @@
 
 ## 工具桥（默认开放）
 
-- **`default-open`**：默认开放可独立使用的 DSH 注册/插件工具，无需预先写 `allow`；`/tools` 列出这些工具并按会话控制共享范围。DSH 宿主 UI（如 `render_ui`/`sidebar_open`）、Agent 编排、会话/终端/团队状态类默认隐藏——它们独立执行会报 `requires an initiating agent` 或只在 DSH 原生会话渲染，可用显式 `allow` 纳入（边界不变）。`deny` 始终优先；`allow: []` 或 `enabled: false` 关闭；安全模式强制关闭桥接。
+- **`default-open`**：默认开放可独立执行的 DSH 注册/插件工具，无需预先写 `allow`；`/tools` 列出这些工具并按会话控制共享范围。不按名称前缀整类隐藏插件工具：`skill`、普通 `mcp__<server>__<tool>`、`remote_ssh_*`（显式传 `profileId` 或 `host+user`）、`mover_list_sessions`/`mover_doctor`/`mover_create_workspace` 都在默认规则内。按实测依赖隐藏：DSH 宿主 UI（`render_ui`/`sidebar_open`/`present` 等）、Agent 必需工具（`web_search`/`web_fetch`/goal/team/`send_message`、`timeline_*`/`document_*`、MCP `__load_tools`）、宿主绑定文件工具（`host:bound` 的 `read`/`write`/`edit`/`glob`/`grep`、`bash`/`pwsh`）、会话/终端/团队/任务状态类及需 DSH 审批的 `mover_move_session`/`mover_repair_sessions`/`mover_rename_workspace`。这些可用显式 `allow` 纳入，但独立执行报错或无宿主机界面的边界不变。`deny` 始终优先；`allow: []` 或 `enabled: false` 关闭；安全模式强制关闭桥接。
 - 显式 `allow` 后可在 `/tools` 按会话控制主会话/子 Agent 共享范围；工作流节点按次授权。未知第三方工具需显式 `allow`，其风险属合同边界。
 - 配置示例（存为 `tools.yml` 后 `npm start -- --patch .\tools.yml`，或写入 DSH profile 的插件配置）：
 
