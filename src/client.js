@@ -373,7 +373,6 @@
           return info
         }, () => {
           if (this.sessionInfoInFlight.get(sessionId) === task) this.sessionInfoInFlight.delete(sessionId)
-          this.sessionInfoFetched.add(sessionId)
           return null
         })
       this.sessionInfoInFlight.set(sessionId, task)
@@ -393,20 +392,21 @@
         ? Promise.resolve()
           .then(() => svc.composed(sessionId))
           .catch(err => { try { return svc.composed({ sessionId }) } catch { throw err } })
-          .then(res => extractPresetId(res), () => '')
-        : Promise.resolve('')
+          .then(res => ({ ok: true, id: extractPresetId(res) }), () => ({ ok: false, id: '' }))
+        : Promise.resolve({ ok: false, id: '' })
       const queryInfo = !this.sessionInfoFetched.has(sessionId) ? this.fetchSessionInfo(sessionId) : Promise.resolve(null)
-      const task = Promise.all([queryComposed, queryInfo]).then(([id, info]) => {
+      const task = Promise.all([queryComposed, queryInfo]).then(([composedRes, info]) => {
         this.inFlight.delete(sessionId)
-        const resolved = id || (info?.isIcode || info?.preset === 'icode'
+        const resolved = composedRes.id || (info?.isIcode || info?.preset === 'icode'
           ? 'icode'
           : (typeof info?.preset === 'string' && info.preset ? info.preset : ''))
-        this.composedCache.set(sessionId, resolved)
-        this.notify()
+        if (resolved || composedRes.ok || info !== null) {
+          const prev = this.composedCache.get(sessionId)
+          this.composedCache.set(sessionId, resolved)
+          if (prev !== resolved) this.notify()
+        }
       }, () => {
         this.inFlight.delete(sessionId)
-        this.composedCache.set(sessionId, '')
-        this.notify()
       })
       this.inFlight.set(sessionId, task)
     }
@@ -585,8 +585,15 @@
         else if (existed && !existsNow) { this.forget(sid); changed = true }
       }
       const cur = this.activeSessionId()
-      if (cur) this.resolveEngine(cur)
-      if (changed || cur) this.notify()
+      if (cur) {
+        const curSnapPreset = readSnapshotPreset(this.sessionsRef, cur)
+        if (curSnapPreset && this.composedCache.get(cur) !== curSnapPreset) {
+          this.composedCache.set(cur, curSnapPreset)
+          changed = true
+        }
+        this.resolveEngine(cur)
+      }
+      if (changed) this.notify()
     }
 
     useSessionEngine(sessionId) {
@@ -616,7 +623,7 @@
         api.reportCapability?.(feature, message)
       }
 
-      const UI_COMPONENT_EXPORTS = new Set(['Button', 'Pill', 'Switch', 'Input', 'Tooltip', 'Menu', 'UserMessageBubble'])
+      const UI_COMPONENT_EXPORTS = new Set(['Button', 'Pill', 'Switch', 'Input', 'Tooltip', 'Menu', 'UserMessageBubble', 'MarkdownText'])
 
       function createUiFallbacks() {
         const fallbackIcon = props => h('svg', {
@@ -710,6 +717,7 @@
           missing.push(name)
           out[name] = fallbacks[name] || fallbacks.fallbackIcon
         }
+        out.MarkdownText = isExport('MarkdownText', real.MarkdownText) ? real.MarkdownText : null
         if (loadError || missing.length) {
           report('ui.primitives', (loadError ? tr('k0086') + loadError + tr('k0087') : '') +
             tr('k0088') + missing.length + '/' + names.length + tr('k0089') +
@@ -767,12 +775,13 @@
       }
 
       function useLocaleTick() {
-        const [, bump] = useState(0)
+        const [tick, bump] = useState(0)
         useEffect(() => {
           const onLocale = () => bump(n => n + 1)
           window.addEventListener('icode:locale', onLocale)
           return () => window.removeEventListener('icode:locale', onLocale)
         }, [])
+        return tick
       }
 
       function ToolsListField({ label, attr, rows, value, disabled, onChange }) {
@@ -798,27 +807,30 @@
         const currentEnabled = tools.enabled !== false
         const allow = Array.isArray(tools.allow) ? tools.allow : []
         const deny = Array.isArray(tools.deny) ? tools.deny : []
+        const allowText = allow.join('\n')
+        const denyText = deny.join('\n')
         const [enabled, setEnabled] = useState(currentEnabled)
-        const [allowDraft, setAllowDraft] = useState(allow.join('\n'))
-        const [denyDraft, setDenyDraft] = useState(deny.join('\n'))
+        const [allowDraft, setAllowDraft] = useState(allowText)
+        const [denyDraft, setDenyDraft] = useState(denyText)
         const [saving, setSaving] = useState(false)
         const [message, setMessage] = useState('')
         const switchRowRef = useRef(null)
         const revision = state?.revision
         const resetDrafts = () => {
           setEnabled(currentEnabled)
-          setAllowDraft(allow.join('\n'))
-          setDenyDraft(deny.join('\n'))
+          setAllowDraft(allowText)
+          setDenyDraft(denyText)
         }
         useEffect(() => {
-          setEnabled(tools.enabled !== false)
-          setAllowDraft(allow.join('\n'))
-          setDenyDraft(deny.join('\n'))
-        }, [revision])
+          setEnabled(currentEnabled)
+          setAllowDraft(allowText)
+          setDenyDraft(denyText)
+        }, [revision, currentEnabled, allowText, denyText])
         useLayoutEffect(() => {
+          if (props?.view === 'summary') return
           const btn = switchRowRef.current?.querySelector('button[role="switch"]')
           if (btn) btn.setAttribute('data-config-enabled', '')
-        }, [])
+        }, [props?.view])
         if (props?.view === 'summary') return h('span', null, tr('k0128'))
         const writable = state?.writable !== false && !!form
         const save = async () => {
@@ -872,6 +884,9 @@
         const { setAgents, setCurrentAgent, setMode, setPendingCount, setStatus, setMeta, applyHeaderMeta } = setters
         useEffect(() => {
           let dead = false
+          setAgents([])
+          setCurrentAgent('')
+          setMode('manual')
           setMeta(EMPTY_HEADER_META)
           setStatus(api.running.has(sessionId) ? tr('k0094') : '')
           if (!sessionId) return
@@ -887,7 +902,8 @@
             if ('pendingCount' in state && state.pendingCount != null) {
               setPendingCount(Number(state.pendingCount || 0))
             }
-            if (state.running) setStatus(prev => prev || tr('k0094'))
+            if (state.running === true) setStatus(prev => prev || tr('k0094'))
+            else if (state.running === false) setStatus('')
             if ('branch' in state || 'sandbox' in state || 'toolCount' in state || 'hookCount' in state) {
               applyHeaderMeta(state)
               return true
@@ -930,7 +946,12 @@
           const timer = setInterval(readState, 8000)
           const onBridgeState = ev => {
             const detail = ev?.detail
-            if (detail && typeof detail === 'object' && (!detail.sessionId || detail.sessionId === sessionId)) {
+            if (detail && typeof detail === 'object') {
+              if (detail.restarted === true) {
+                void readState()
+                return
+              }
+              if (detail.sessionId && detail.sessionId !== sessionId) return
               applyBridgeState(detail)
             } else {
               void readState()
@@ -1142,11 +1163,20 @@
             syncSet(markedTabs, nextTabs, 'data-di-icode-only-tab')
           }
 
+          let raf = 0
+          const scheduleSync = () => {
+            if (!raf) {
+              raf = typeof requestAnimationFrame === 'function'
+                ? requestAnimationFrame(() => { raf = 0; sync() })
+                : (sync(), 0)
+            }
+          }
           sync()
-          const mo = typeof MutationObserver === 'function' ? new MutationObserver(sync) : null
+          const mo = typeof MutationObserver === 'function' ? new MutationObserver(scheduleSync) : null
           mo?.observe(scope || header, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-selected', 'data-state'] })
           return () => {
             mo?.disconnect()
+            if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
             syncSet(markedPresets, new Set(), 'data-di-superseded-preset')
             syncSet(markedTabs, new Set(), 'data-di-icode-only-tab')
           }
@@ -1157,12 +1187,26 @@
       function useAdaptiveHeaderTier(barRef, clusterRef, sessionId, contentKey) {
         const [tier, setTier] = useState(0)
         const tierRef = useRef(0)
-        tierRef.current = tier
+        const pendingTierRef = useRef(0)
         const overflowGuardRef = useRef({ minHeaderW: 0, minTier: 0 })
         const scheduleRef = useRef(null)
 
         useLayoutEffect(() => {
+          tierRef.current = tier
+          pendingTierRef.current = tier
+          const bar = barRef.current
+          if (!bar) return
+          bar.dataset.tier = String(tier)
+          if (tier >= 1) bar.dataset.compact = 'true'
+          else delete bar.dataset.compact
+          if (tier >= 2) bar.dataset.tight = 'true'
+          else delete bar.dataset.tight
+        }, [barRef, tier])
+
+        useLayoutEffect(() => {
           overflowGuardRef.current = { minHeaderW: 0, minTier: 0 }
+          tierRef.current = 0
+          pendingTierRef.current = 0
           setTier(0)
           const bar = barRef.current
           const cluster = clusterRef?.current || bar?.closest?.('.di-header-cluster')
@@ -1182,22 +1226,25 @@
             const guard = overflowGuardRef.current
             if (m.colliding) {
               // Avoid cascading multiple bumps from stale DOM before React commits the current tier.
+              if (pendingTierRef.current !== tierRef.current) return
               if (bar.dataset.tier && bar.dataset.tier !== String(tierRef.current)) return
-              setTier(prev => {
-                const bumped = Math.min(3, Math.max(nextTier, prev + 1))
-                guard.minTier = bumped
-                guard.minHeaderW = m.headerW + 24
-                return bumped
-              })
+              const bumped = Math.min(3, Math.max(nextTier, tierRef.current + 1))
+              overflowGuardRef.current = { minHeaderW: m.headerW + 24, minTier: bumped }
+              if (bumped !== tierRef.current) {
+                pendingTierRef.current = bumped
+                setTier(bumped)
+              }
               return
             }
             if (guard.minTier > 0 && m.headerW < guard.minHeaderW) {
               nextTier = Math.max(nextTier, guard.minTier)
             } else if (m.headerW >= guard.minHeaderW) {
-              guard.minTier = 0
-              guard.minHeaderW = 0
+              overflowGuardRef.current = { minHeaderW: 0, minTier: 0 }
             }
-            setTier(prev => (prev === nextTier ? prev : nextTier))
+            if (nextTier !== pendingTierRef.current) {
+              pendingTierRef.current = nextTier
+              setTier(nextTier)
+            }
           }
           const schedule = () => {
             if (!raf) raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(sync) : (sync(), 0)
@@ -1206,7 +1253,7 @@
           const ro = new ResizeObserver(schedule)
           ro.observe(header)
           ro.observe(cluster)
-          sync()
+          schedule()
           return () => {
             if (scheduleRef.current === schedule) scheduleRef.current = null
             ro.disconnect()
@@ -1217,16 +1264,6 @@
         useLayoutEffect(() => {
           scheduleRef.current?.()
         }, [contentKey])
-
-        useLayoutEffect(() => {
-          const bar = barRef.current
-          if (!bar) return
-          bar.dataset.tier = String(tier)
-          if (tier >= 1) bar.dataset.compact = 'true'
-          else delete bar.dataset.compact
-          if (tier >= 2) bar.dataset.tight = 'true'
-          else delete bar.dataset.tight
-        }, [barRef, tier])
 
         return tier
       }
@@ -1597,7 +1634,7 @@
         return h('span', { hidden: true, ref: anchor, 'data-di-anchor': 'buddy' }, createPortal(button, document.body))
       }
 
-      // [6] Model Picker Actions (/models & /agents inside DSH's native model menu)
+      // [6] Model Picker Actions (/agents inside DSH's native model menu)
       function ModelActions({ dismiss, sessionId }) {
         useLocaleTick()
         const manage = (page, label, key, icon) => h('button', {
@@ -1610,20 +1647,50 @@
           },
         }, h(icon, { size: 16 }), label, h('kbd', null, key))
         return h('div', { className: 'di-model-actions' },
-          manage('models', tr('k1769'), 'F4', ui.IconSlidersTwoOutlineRegular),
           manage('agents', tr('k1770'), 'F2', ui.IconAgentPresetOutlineRegular))
       }
 
       // [8a] Main Panel Host for all full iCode management pages
       function MainView() {
+        const localeTick = useLocaleTick()
         const host = useRef(null)
+        const [mdPortals, setMdPortals] = useState([])
+        const labelsCache = useRef(null)
+        if (!labelsCache.current || labelsCache.current.tick !== localeTick) {
+          labelsCache.current = {
+            tick: localeTick,
+            value: {
+              code: { copyLabel: tr('k0006'), copiedLabel: tr('k0005') },
+              footnotes: tr('k1800'),
+            },
+          }
+        }
+        const markdownLabels = labelsCache.current.value
         useLayoutEffect(() => api.panel?.attach(host.current), [])
+        useLayoutEffect(() => {
+          if (!ui.MarkdownText || typeof api.panel?.setMarkdownPortalSink !== 'function') return
+          api.panel.setMarkdownPortalSink(setMdPortals)
+          return () => api.panel?.setMarkdownPortalSink?.(null)
+        }, [])
+        let createPortal = null
+        if (ui.MarkdownText && mdPortals.length) {
+          try { createPortal = require('react-dom')?.createPortal || null } catch { createPortal = null }
+        }
+        const portals = createPortal
+          ? mdPortals
+            .filter(p => p?.container?.isConnected)
+            .map(p => createPortal(
+              h(ui.MarkdownText, { text: p.text, variant: p.variant || 'body', labels: markdownLabels }),
+              p.container,
+              p.id,
+            ))
+          : null
         return h('div', {
           className: 'di-main-host',
           'data-dsh-plugin': 'dsh-icode',
           'data-dsh-part': 'panel',
           ref: host,
-        })
+        }, portals)
       }
 
       function buildFooterMenuItems(workflowLabel) {
@@ -1631,7 +1698,7 @@
           { id: 'workflow', label: workflowLabel, icon: h(ui.IconHubOutlineRegular, { size: 14 }) },
           { id: 'sessions', label: tr('k1771'), icon: h(ui.IconClockOutlineRegular, { size: 14 }) },
           { type: 'separator', id: 'sep-profiles' },
-          { id: 'models', label: tr('k1772'), icon: h(ui.IconSlidersTwoOutlineRegular, { size: 14 }), shortcut: { keys: ['F4'] } },
+          { id: 'models', label: tr('k1772'), icon: h(ui.IconSlidersTwoOutlineRegular, { size: 14 }) },
           { id: 'agents', label: tr('k1773'), icon: h(ui.IconAgentPresetOutlineRegular, { size: 14 }), shortcut: { keys: ['F2'] } },
           { type: 'separator', id: 'sep-extensions' },
           { id: 'plugins', label: tr('k0111'), icon: h(ui.IconPluginPinwheelOutlineRegular, { size: 14 }) },

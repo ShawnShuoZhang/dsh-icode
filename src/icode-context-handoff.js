@@ -232,25 +232,32 @@ export function formatDshContextHandoff(unsyncedItems, maxChars = MAX_HANDOFF_CH
     } else if (chosenRecent.length === 0 && remaining > 64) {
       chosenRecent.unshift(truncateText(block, remaining))
       remaining = 0
+      omittedRecent = i
+      break
     } else {
-      omittedRecent++
+      omittedRecent = i + 1
+      break
     }
   }
 
   const chosenOlder = []
   let omittedOlder = 0
   if (olderRendered.length > 0) {
-    const noteReserve = 96
-    for (let i = olderRendered.length - 1; i >= 0; i--) {
-      const block = olderRendered[i]
-      const sep = (chosenOlder.length > 0 || chosenRecent.length > 0) ? 2 : 0
-      const needReserve = i > 0 ? noteReserve : 0
-      if (block.length + sep + needReserve <= remaining) {
-        chosenOlder.unshift(block)
-        remaining -= block.length + sep
-      } else {
-        omittedOlder = i + 1
-        break
+    if (omittedRecent > 0) {
+      omittedOlder = olderRendered.length
+    } else {
+      const noteReserve = 96
+      for (let i = olderRendered.length - 1; i >= 0; i--) {
+        const block = olderRendered[i]
+        const sep = (chosenOlder.length > 0 || chosenRecent.length > 0) ? 2 : 0
+        const needReserve = i > 0 ? noteReserve : 0
+        if (block.length + sep + needReserve <= remaining) {
+          chosenOlder.unshift(block)
+          remaining -= block.length + sep
+        } else {
+          omittedOlder = i + 1
+          break
+        }
       }
     }
   }

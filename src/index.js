@@ -1,13 +1,14 @@
 import './i18n.js'
 import { readFileSync } from 'node:fs'
 import { Worker } from './worker.js'
-import { DshTools, safeModeGuidance } from './tools.js'
+import { DshTools, agentlessAskGuidance, safeModeGuidance } from './tools.js'
 import { Config, normalizedConfig } from './config-schema.js'
 import { IcodeLlmAdapter } from './icode-llm-adapter.js'
 import { IcodeTurnBridge } from './icode-turn-bridge.js'
+import { DshLlmProxy } from './dsh-llm-proxy.js'
 import { FALLBACK_NATIVE_TOOL, NATIVE_TOOL_NAMES } from './icode-native-tools.js'
 import { registerIcodeCommands } from './icode-commands.js'
-import { isIcodeSessionAgent, sessionCwdOf, sessionPresetOf } from './bridge-utils.js'
+import { isIcodeSessionAgent, safeCall, sessionCwdOf, sessionPresetOf } from './bridge-utils.js'
 
 const i18n = globalThis.__DSH_ICODE_I18N__
 const tr = (key, params) => i18n.t(key, params)
@@ -322,7 +323,12 @@ function prepareWorkerForwardArgs(ctx, turnBridge, method, args) {
     }
     if (args.model === undefined) {
       const curModel = targetAgent.model?.current?.()
-      if (curModel?.provider === 'icode' && curModel.model) extras.model = curModel.model
+      if (curModel?.provider === 'icode' && curModel.model) {
+        extras.model = curModel.model
+        if (args.reasoningEffort === undefined && typeof curModel.reasoningEffort === 'string' && curModel.reasoningEffort) {
+          extras.reasoningEffort = curModel.reasoningEffort
+        }
+      }
     }
   }
   return Object.keys(extras).length > 0 ? { ...args, ...extras } : args
@@ -381,6 +387,8 @@ function createRpcHttpHandler({ ctx, worker, getTurnBridge, dispatchBridgeRpc, r
 function createSseHub({ ctx, worker, scheduleModelRefresh }) {
   const clients = new Set()
   let upstreamClose = null
+  let restarting = false
+  let lastLocale
 
   const broadcast = chunk => {
     for (const client of [...clients]) client.writeRaw(chunk)
@@ -399,9 +407,11 @@ function createSseHub({ ctx, worker, scheduleModelRefresh }) {
   }
 
   const ensureUpstream = locale => {
-    if (upstreamClose) return
+    if (locale) lastLocale = locale
+    if (upstreamClose) return true
+    if (restarting) return true
     try {
-      upstreamClose = worker.open('$events', locale ? { locale } : {}, {
+      upstreamClose = worker.open('$events', lastLocale ? { locale: lastLocale } : {}, {
         send(frame) {
           if (!isForwardableSseFrame(frame)) return
           if (frame.type === 'emit' && (frame.event === 'llm/models-updated' || frame.event === 'icode/models-updated')) {
@@ -414,11 +424,27 @@ function createSseHub({ ctx, worker, scheduleModelRefresh }) {
           }
           broadcast(`data: ${JSON.stringify(frame)}\n\n`)
         },
-        end() { dropAll(null) },
-        fail(error) { dropAll({ type: 'error', message: error?.message || String(error) }) },
+        end() {
+          if (restarting) {
+            upstreamClose = null
+            return
+          }
+          dropAll(null)
+        },
+        fail(error) {
+          if (restarting) {
+            upstreamClose = null
+            return
+          }
+          dropAll({ type: 'error', message: error?.message || String(error) })
+        },
       })
+      return true
     } catch (error) {
-      dropAll({ type: 'error', message: error?.message || String(error) })
+      if (clients.size > 0) {
+        dropAll({ type: 'error', message: error?.message || String(error) })
+      }
+      return false
     }
   }
 
@@ -429,9 +455,33 @@ function createSseHub({ ctx, worker, scheduleModelRefresh }) {
     try { close() } catch {}
   }
 
+  const prepareRestart = () => {
+    restarting = true
+    const close = upstreamClose
+    upstreamClose = null
+    try { close?.() } catch {}
+  }
+
+  const finishRestart = error => {
+    restarting = false
+    if (error) {
+      if (clients.size > 0) {
+        dropAll({ type: 'error', message: error?.message || String(error) })
+      }
+      return
+    }
+    if (clients.size > 0) {
+      ensureUpstream(lastLocale)
+    }
+  }
+
   return {
     get size() { return clients.size },
     broadcastEvent,
+    ensureUpstream,
+    closeUpstreamIfIdle,
+    prepareRestart,
+    finishRestart,
     add(client, locale) {
       clients.add(client)
       ensureUpstream(locale)
@@ -441,6 +491,7 @@ function createSseHub({ ctx, worker, scheduleModelRefresh }) {
       closeUpstreamIfIdle()
     },
     dispose() {
+      restarting = false
       const close = upstreamClose
       upstreamClose = null
       try { close?.() } catch {}
@@ -461,6 +512,14 @@ function createSseEventsHandler({ sseHub }) {
     const url = new URL(req.url ?? '/icode/events', 'http://localhost')
     const locale = url.searchParams.get('locale') || undefined
     if (locale) i18n.setActive(locale)
+
+    if (!sseHub.ensureUpstream(locale)) {
+      return res.writeHead(503, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Retry-After': '5',
+      }).end('iCode event stream unavailable')
+    }
 
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -512,6 +571,8 @@ function createSseEventsHandler({ sseHub }) {
     peer.signal.addEventListener('abort', cleanup, { once: true })
     if (writeRaw(': connected\n\n') && !closed) {
       sseHub.add(client, locale)
+    } else {
+      sseHub.closeUpstreamIfIdle()
     }
 
     return done
@@ -545,7 +606,7 @@ function createExportHandler({ ctx, worker, getTurnBridge }) {
 function mountWebRoutes(ctx, state) {
   const {
     worker, safeMode, logger, isIcodeSession, getTurnBridge, getLlmAdapter,
-    refreshAdapter, scheduleModelRefresh, restartWorker, setBroadcastSse,
+    refreshAdapter, scheduleModelRefresh, restartWorker, setBroadcastSse, setSseHub,
   } = state
   mountOptional(ctx, ['webServer'], scope => {
     const webServer = scope.webServer ?? scope.get?.('webServer')
@@ -556,8 +617,10 @@ function mountWebRoutes(ctx, state) {
     }
 
     const sseHub = createSseHub({ ctx, worker, scheduleModelRefresh })
+    setSseHub?.(sseHub)
     setBroadcastSse(sseHub.broadcastEvent)
     registerEffect(() => () => {
+      setSseHub?.(null, sseHub)
       setBroadcastSse(null, sseHub.broadcastEvent)
       sseHub.dispose()
     }, 'dsh-icode: sse cleanup')
@@ -630,12 +693,13 @@ function mountLlmAdapter(ctx, { worker, logger, setLlmAdapter }) {
   })
 }
 
-function mountTurnBridge(ctx, { worker, config, safeMode, logger, getLlmAdapter, getBroadcastSse, setTurnBridge }) {
+function mountTurnBridge(ctx, { worker, config, safeMode, logger, dshLlmProxy, getLlmAdapter, getBroadcastSse, setTurnBridge }) {
   mountOptional(ctx, ['llm', 'agents'], scope => {
     const bridge = new IcodeTurnBridge(scope, worker, {
       getToolsConfig: () => config.tools,
       getDefaultIcodeModel: () => getLlmAdapter()?.defaultModelId?.() ?? '',
       getBroadcastSse,
+      dshLlmProxy,
       safeMode,
       logger: scope.logger ?? logger,
       onDispose: () => setTurnBridge(null, bridge),
@@ -763,15 +827,26 @@ export function createNativeToolsView(ctx, getToolsConfig, safeMode = false) {
       const toolsCfg = readToolsConfig()
       const allow = Array.isArray(toolsCfg.allow) ? toolsCfg.allow : null
       const deny = Array.isArray(toolsCfg.deny) ? toolsCfg.deny : []
+      const enabled = !safeMode && toolsCfg.enabled !== false
+      const mode = safeMode
+        ? 'safe-mode'
+        : (!enabled ? 'disabled' : (allow ? 'explicit-allow' : 'native-open'))
+      const problem = safeMode ? safeModeGuidance() : ''
+      const summary = safeMode
+        ? tr('k1273')
+        : !enabled
+          ? tr('k1274')
+          : allow
+            ? tr('k1277') + agentlessAskGuidance()
+            : tr('k1278') + agentlessAskGuidance()
       return {
-        source: 'dsh-icode config.tools',
-        mode: safeMode
-          ? 'safe-mode'
-          : (toolsCfg.enabled === false ? 'disabled' : (allow ? 'explicit-allow' : 'native-open')),
-        enabled: !safeMode && toolsCfg.enabled !== false,
+        source: safeMode ? 'DSH_ICODE_SAFE_MODE=1' : 'dsh-icode config.tools',
+        mode,
+        enabled,
         allow,
         deny,
-        problem: false,
+        problem,
+        summary,
       }
     },
   }
@@ -785,8 +860,30 @@ function createWorkerToolsAdapter(ctx, config, safeMode, logger) {
   if (safeMode) toolsBridge.note(safeModeGuidance())
   bindToolsBridgeServices(ctx, toolsBridge)
   return {
-    catalog: context => nativeToolsView.catalog(context),
-    status: () => nativeToolsView.status(),
+    catalog: context => {
+      if (toolsBridge.hostRuntime?.available?.(context)) {
+        return nativeToolsView.catalog(context)
+      }
+      return nativeToolsView.catalog(context).filter(tool => {
+        const def = safeCall(() => toolsBridge.registry?.get?.(tool.name))
+        if (!def || def.host === 'bound') return false
+        return toolsBridge.allowed(def, context)
+      })
+    },
+    status: () => {
+      const viewStatus = nativeToolsView.status()
+      if (toolsBridge.hostRuntime) return viewStatus
+      const bridgeStatus = toolsBridge.status()
+      const problem = viewStatus.problem || bridgeStatus.problem || ''
+      return {
+        ...bridgeStatus,
+        ...viewStatus,
+        problem,
+        summary: viewStatus.problem
+          ? viewStatus.summary
+          : (bridgeStatus.problem ? bridgeStatus.summary : viewStatus.summary),
+      }
+    },
     execute: (toolName, args, signal, context) => toolsBridge.execute(toolName, args, signal, context),
   }
 }
@@ -798,7 +895,7 @@ function mountCommands(ctx, { worker, isIcodeSession, getTurnBridge, refreshAdap
       if (!bridge) throw new Error('iCode turn bridge is not active.')
       return bridge
     }
-    registerIcodeCommands(scope, worker, {
+    const dispose = registerIcodeCommands(scope, worker, {
       isIcodeSession,
       getSessionMeta: sessionId => getTurnBridge()?.getSessionMeta?.(sessionId),
       refreshModels: () => refreshAdapter(scope),
@@ -809,6 +906,7 @@ function mountCommands(ctx, { worker, isIcodeSession, getTurnBridge, refreshAdap
       syncIcodeModeToDsh: (sessionId, mode) => getTurnBridge()?.syncIcodeModeToDsh?.(sessionId, mode),
       restartWorker: signal => restartWorker(signal),
     })
+    scope.effect?.(() => () => dispose?.(), 'dsh-icode: commands')
   })
 }
 
@@ -819,9 +917,11 @@ export function apply(ctx, rawConfig = {}) {
   if (safeMode) logger.warn?.('[dsh-icode] ' + tr('k1749'))
 
   const worker = new Worker(createWorkerToolsAdapter(ctx, config, safeMode, logger), logger)
+  const dshLlmProxy = new DshLlmProxy(ctx, { logger })
   let llmAdapter = null
   let turnBridge = null
   let broadcastSseFn = null
+  let activeSseHub = null
 
   const getTurnBridge = () => turnBridge
   const getLlmAdapter = () => llmAdapter
@@ -837,18 +937,27 @@ export function apply(ctx, rawConfig = {}) {
 
   const restartWorker = async signal => {
     if (turnBridge?.activeTurns?.size > 0) throw new Error(tr('k1748'))
-    await worker.restart()
-    if (turnBridge) {
-      turnBridge.resetHydration()
-      await turnBridge.ensureHydrated()
+    const sseHub = activeSseHub
+    sseHub?.prepareRestart?.()
+    try {
+      await worker.restart()
+      sseHub?.finishRestart?.()
+      if (turnBridge) {
+        turnBridge.resetHydration()
+        await turnBridge.ensureHydrated()
+      }
+      await refreshAdapter(ctx)
+      const info = await worker.call('backend/info', { refresh: true }, signal)
+      const sandbox = info?.sandbox || null
+      broadcastSse('icode/bridge-state', { restarted: true, sandbox })
+      return { restarted: true, sandbox, version: info?.version || '' }
+    } catch (error) {
+      sseHub?.finishRestart?.(error)
+      throw error
     }
-    await refreshAdapter(ctx)
-    const info = await worker.call('backend/info', { refresh: true }, signal)
-    const sandbox = info?.sandbox || null
-    broadcastSse('icode/bridge-state', { restarted: true, sandbox })
-    return { restarted: true, sandbox, version: info?.version || '' }
   }
 
+  ctx.effect?.(() => () => dshLlmProxy.dispose(), 'dsh-icode: llm proxy')
   ctx.effect?.(() => async () => { cancelRefresh(); await worker.close() }, 'dsh-icode: worker')
 
   mountLlmAdapter(ctx, {
@@ -856,7 +965,7 @@ export function apply(ctx, rawConfig = {}) {
     setLlmAdapter: (next, expected) => { if (expected === undefined || llmAdapter === expected) llmAdapter = next },
   })
   mountTurnBridge(ctx, {
-    worker, config, safeMode, logger, getLlmAdapter, getBroadcastSse,
+    worker, config, safeMode, logger, dshLlmProxy, getLlmAdapter, getBroadcastSse,
     setTurnBridge: (next, expected) => { if (expected === undefined || turnBridge === expected) turnBridge = next },
   })
   mountCommands(ctx, { worker, isIcodeSession, getTurnBridge, refreshAdapter, restartWorker })
@@ -864,5 +973,6 @@ export function apply(ctx, rawConfig = {}) {
     worker, safeMode, logger, isIcodeSession, getTurnBridge, getLlmAdapter,
     refreshAdapter, scheduleModelRefresh, restartWorker,
     setBroadcastSse: (next, expected) => { if (expected === undefined || broadcastSseFn === expected) broadcastSseFn = next },
+    setSseHub: (next, expected) => { if (expected === undefined || activeSseHub === expected) activeSseHub = next },
   })
 }

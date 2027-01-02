@@ -1,10 +1,15 @@
 """One iCode session host per active chat. iCode owns the complete turn."""
 import asyncio
+import copy
+import dataclasses
+import importlib
 import json
 from collections import deque
 from contextlib import suppress
 from functools import partial
+from hashlib import sha256
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import i18n
@@ -39,6 +44,148 @@ def failure(message):
 
 
 CANCELLED = {"kind": "aborted", "reason": {"kind": "user"}}
+SYNTHETIC_MODEL_PREFIXES = ("__dsh__:", "__effort__:")
+
+
+def is_synthetic_model_id(mid) -> bool:
+    return isinstance(mid, str) and mid.startswith(SYNTHETIC_MODEL_PREFIXES)
+
+
+def _positive_int_or(value, default: int) -> int:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return int(value)
+    return default
+
+
+def _is_loopback_url(raw_url: str) -> bool:
+    try:
+        host = (urlsplit(raw_url).hostname or "").strip().lower()
+    except ValueError:
+        return False
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
+def register_synthetic_profile(app, profile) -> str:
+    """Register an in-memory synthetic ModelProfile without touching disk YAML sources."""
+    reg = getattr(app, "model_registry", None)
+    if reg is not None and isinstance(getattr(reg, "_profiles", None), dict):
+        reg._profiles[profile.id] = profile
+        reg.revision = getattr(reg, "revision", 0) + 1
+    app.models[profile.id] = profile
+    return profile.id
+
+
+def resolve_dsh_proxy_profile(app, dsh_proxy: dict) -> str:
+    """Build and register an in-memory ModelProfile routed through DSH's local proxy."""
+    if not isinstance(dsh_proxy, dict):
+        raise ValueError("Invalid dshProxy configuration")
+    base_url = dsh_proxy.get("baseUrl")
+    api_key = dsh_proxy.get("apiKey")
+    route_model = dsh_proxy.get("routeModel")
+    if not (isinstance(base_url, str) and base_url.strip()):
+        raise ValueError("dshProxy.baseUrl must be a non-empty string")
+    if not (isinstance(api_key, str) and api_key.strip()):
+        raise ValueError("dshProxy.apiKey must be a non-empty string")
+    if not (isinstance(route_model, str) and route_model.strip()):
+        raise ValueError("dshProxy.routeModel must be a non-empty string")
+
+    base_url = base_url.strip()
+    api_key = api_key.strip()
+    route_model = route_model.strip()
+    provider_name = str(dsh_proxy.get("provider") or "").strip()
+    model_name = str(dsh_proxy.get("model") or "").strip()
+    raw_effort = dsh_proxy.get("reasoningEffort")
+    effort = raw_effort.strip() if isinstance(raw_effort, str) and raw_effort.strip() else ""
+
+    digest_input = f"{base_url}|{route_model}|{provider_name}|{model_name}|{effort}"
+    pid = "__dsh__:" + sha256(digest_input.encode("utf-8")).hexdigest()[:16]
+
+    raw_name = dsh_proxy.get("name")
+    if isinstance(raw_name, str) and raw_name.strip():
+        display_name = raw_name.strip()
+    elif provider_name and model_name:
+        display_name = f"{provider_name}/{model_name}"
+    else:
+        display_name = model_name or route_model
+
+    raw_ctx = (
+        dsh_proxy.get("maxContextTokens")
+        if dsh_proxy.get("maxContextTokens") is not None
+        else dsh_proxy.get("contextWindow")
+    )
+    raw_out = (
+        dsh_proxy.get("maxOutputTokens")
+        if dsh_proxy.get("maxOutputTokens") is not None
+        else dsh_proxy.get("maxTokens")
+    )
+    max_ctx = _positive_int_or(raw_ctx, 200000)
+    max_out = _positive_int_or(raw_out, 32000)
+    chat_options = json.dumps({"reasoning_effort": effort}, ensure_ascii=False) if effort else ""
+
+    schema = importlib.import_module("chrys.service.profiles.models.schema")
+    profile = schema.ModelProfile(
+        id=pid,
+        name=display_name,
+        provider="deepseek-openai",
+        api_style="chat_completions",
+        model_id=route_model,
+        max_context_tokens=max_ctx,
+        max_output_tokens=max_out,
+        base_url=base_url,
+        api_key=api_key,
+        bypass_proxy=_is_loopback_url(base_url),
+        chat_options=chat_options,
+        stream=bool(dsh_proxy.get("stream", True)),
+        vision=bool(dsh_proxy.get("vision", False)),
+    )
+    if not schema.is_model_profile_selectable(profile):
+        raise ValueError("Invalid dshProxy model profile")
+    return register_synthetic_profile(app, profile)
+
+
+def resolve_effort_profile(app, base_model_id: str, reasoning_effort) -> str:
+    """Clone *base_model_id* into an in-memory ModelProfile with *reasoning_effort* applied."""
+    if not isinstance(reasoning_effort, str) or not reasoning_effort.strip():
+        return base_model_id
+    if not isinstance(base_model_id, str) or base_model_id not in app.models:
+        return base_model_id
+
+    effort = reasoning_effort.strip()
+    effective_base_id = base_model_id
+    if effective_base_id.startswith("__effort__:"):
+        inner = effective_base_id.removeprefix("__effort__:")
+        candidate, _, _ = inner.rpartition(":")
+        if candidate and candidate in app.models and not is_synthetic_model_id(candidate):
+            effective_base_id = candidate
+
+    base = app.models[effective_base_id]
+    raw_opts = getattr(base, "chat_options", "") or ""
+    merged = {}
+    if isinstance(raw_opts, str) and raw_opts.strip():
+        try:
+            parsed = json.loads(raw_opts)
+            if isinstance(parsed, dict):
+                merged = dict(parsed)
+        except ValueError:
+            merged = {}
+    merged["reasoning_effort"] = effort
+    new_chat_options = json.dumps(merged, ensure_ascii=False)
+    pid = f"__effort__:{effective_base_id}:{effort}"
+
+    if dataclasses.is_dataclass(base):
+        field_names = {f.name for f in dataclasses.fields(base)}
+        replace_kwargs = {"id": pid, "chat_options": new_chat_options}
+        if "reasoning_effort" in field_names:
+            replace_kwargs["reasoning_effort"] = effort
+        profile = dataclasses.replace(base, **replace_kwargs)
+    else:
+        profile = copy.copy(base)
+        profile.id = pid
+        profile.chat_options = new_chat_options
+        if hasattr(profile, "reasoning_effort"):
+            profile.reasoning_effort = effort
+
+    return register_synthetic_profile(app, profile)
 
 
 def chat_host(**options):
@@ -106,6 +253,9 @@ class Chat(SessionActions, Activity, Journal):
         if not profile:
             raise ValueError("当前 iCode Agent 不可用，请在 iCode 中检查配置。")
         model = self.app.models.get(self.model)
+        if not model and self.app.default_model and self.app.default_model in self.app.models:
+            self.model = self.app.default_model
+            model = self.app.models.get(self.model)
         if not model:
             raise ValueError("请先在 iCode 中配置模型并在界面中选择。")
         restoring = self.native_id is not None
@@ -116,7 +266,8 @@ class Chat(SessionActions, Activity, Journal):
         workspace = key if key in spaces.native else None
         host = chat_host(
             profile_name="" if restoring else profile.name, session_id=self.native_id,
-            loaded_settings=settings, state_store=self.app.store,
+            loaded_settings=settings, model_registry=self.app.model_registry,
+            state_store=self.app.store,
             approval_mode=ApprovalMode(self.mode), allow_user_interaction=True,
             cwd=None if restoring or workspace else self.cwd,
             workspace_id=None if restoring else workspace,
@@ -143,7 +294,8 @@ class Chat(SessionActions, Activity, Journal):
                 spaces.save()
             elif host.session_id != self.native_id:
                 raise ValueError("iCode 返回了不同的会话 ID")
-            if host.engine.active_model_profile and host.engine.active_model_profile.id != model.id:
+            active_id = host.engine.active_model_profile.id if host.engine.active_model_profile else None
+            if active_id != model.id:
                 await self.switch_host_model(host, model.id)
             record_directories(self.app, host.engine.workspace, self.native_id)
             self.host = host
@@ -160,6 +312,11 @@ class Chat(SessionActions, Activity, Journal):
             raise
 
     async def switch_host_model(self, host, model_id):
+        if model_id in self.app.models and is_synthetic_model_id(model_id):
+            host_reg = getattr(host, "_model_registry", None)
+            if host_reg is not None and isinstance(getattr(host_reg, "_profiles", None), dict):
+                if host_reg.get(model_id) != self.app.models[model_id]:
+                    host_reg._profiles[model_id] = self.app.models[model_id]
         await host.event_bus.publish(ev.SetModelProfile(session_id=host.session_id, profile_id=model_id))
         if not host.engine.active_model_profile or host.engine.active_model_profile.id != model_id:
             raise ValueError("iCode 未接受该模型选择，当前 Agent 可能固定了模型。")

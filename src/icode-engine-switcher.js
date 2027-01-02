@@ -68,6 +68,7 @@ export class IcodeEngineSwitcher {
     this._lastDshUserKey = new Map()
     this._localOverrideSessions = new Set()
     this._localDefaultEngineSet = false
+    this._switchingModel = new Set()
   }
 
   _broadcast(event, payload) {
@@ -98,22 +99,45 @@ export class IcodeEngineSwitcher {
     const normalized = normalizeModelRef(sel)
     if (!normalized) return null
     const mem = this._ensureModelMemory(sessionId)
-    if (normalized.provider === 'icode') mem.lastIcodeModel = normalized
-    else mem.lastDshModel = normalized
+    if (normalized.provider === 'icode') {
+      mem.lastIcodeModel = normalized
+    } else {
+      mem.lastDshModel = normalized
+      const effectiveEngine = this.engineOverrides.has(sessionId)
+        ? this.engineOverrides.get(sessionId)
+        : this.getEffectiveEngine(safeCall(() => this.ctx?.get?.('agents')?.get?.(sessionId)), sessionId)
+      if (effectiveEngine === 'icode' && !this._switchingModel.has(sessionId)) {
+        mem.lastIcodeModel = normalized
+      }
+    }
     return normalized
   }
 
-  _persistSyncState(sessionId, msgIds, incrementHandoff = false) {
+  collectTurnSyncIds(handoff, messages, newUserMessages) {
+    const allMessages = Array.isArray(messages) ? messages : []
+    const newUserKeys = (Array.isArray(newUserMessages) ? newUserMessages : []).map(msg => {
+      const idx = allMessages.indexOf(msg)
+      return messageKey(msg, idx >= 0 ? idx : allMessages.length)
+    })
+    const combined = [
+      ...(Array.isArray(handoff?.syncedIds) ? handoff.syncedIds : []),
+      ...newUserKeys,
+    ]
+    return [...new Set(combined.filter(id => typeof id === 'string' && id.length > 0))]
+  }
+
+  _persistSyncState(sessionId, msgIds, contextHandoffs = undefined) {
     if (!sessionId || typeof this.worker?.call !== 'function') return
     const cleaned = Array.isArray(msgIds)
       ? [...new Set(msgIds.filter(id => typeof id === 'string' && id.length > 0))]
       : []
-    if (cleaned.length === 0 && !incrementHandoff) return
+    const handoffs = nonNegativeInt(contextHandoffs)
+    if (cleaned.length === 0 && handoffs === undefined) return
     Promise.resolve()
       .then(() => this.worker.call('bridge/recordSync', {
         sessionId,
-        syncedMsgIds: cleaned,
-        ...(incrementHandoff ? { incrementHandoff: true } : {}),
+        syncedDshMsgIds: cleaned,
+        ...(handoffs !== undefined ? { contextHandoffs: handoffs } : {}),
       }))
       .catch(error => {
         this.logger?.debug?.('[dsh-icode] bridge/recordSync skipped: ' + (error?.message || String(error)))
@@ -155,6 +179,10 @@ export class IcodeEngineSwitcher {
     const handoffs = nonNegativeInt(entry.contextHandoffs ?? entry.context_handoffs)
     if (handoffs !== undefined && !this.contextHandoffs.has(sid)) {
       this.contextHandoffs.set(sid, handoffs)
+    }
+    const persistedMode = entry.mode ?? entry.approvalMode ?? entry.approval
+    if (typeof persistedMode === 'string' && persistedMode.trim()) {
+      this.syncHooks?.hydrateMode?.(sid, persistedMode)
     }
   }
 
@@ -210,6 +238,11 @@ export class IcodeEngineSwitcher {
     }
     if (!agent) return 'dsh'
     return sessionPresetOf(this.ctx, agent) === 'icode' ? 'icode' : 'dsh'
+  }
+
+  getEngine(sessionId, agentArg) {
+    const agent = agentArg ?? (sessionId ? safeCall(() => this.ctx?.get?.('agents')?.get?.(sessionId)) : undefined)
+    return this.getEffectiveEngine(agent, sessionId)
   }
 
   isIcodeAgent(agent) {
@@ -309,6 +342,13 @@ export class IcodeEngineSwitcher {
   }
 
   async _resolvePairedIcodeModel(mem, llm) {
+    if (mem.lastIcodeModel && mem.lastIcodeModel.provider !== 'icode') {
+      const providers = Array.isArray(safeCall(() => llm?.listProviders?.())) ? llm.listProviders() : []
+      const providerIds = new Set(providers.map(p => p?.id || p?.provider).filter(Boolean))
+      if (providerIds.size === 0 || providerIds.has(mem.lastIcodeModel.provider)) {
+        return { ...mem.lastIcodeModel }
+      }
+    }
     let catalog = null
     if (typeof llm?.listModels === 'function') {
       try {
@@ -350,27 +390,37 @@ export class IcodeEngineSwitcher {
   }
 
   async _switchPairedModel(agent, sessionId, targetEngine) {
-    const current = safeCall(() => agent?.model?.current?.())
-      ?? safeCall(() => agent?.model?.recordedSelection?.())
-    if (current) this.rememberModel(sessionId, current)
+    this._switchingModel.add(sessionId)
+    try {
+      const current = safeCall(() => agent?.model?.current?.())
+        ?? safeCall(() => agent?.model?.recordedSelection?.())
+      if (current) this.rememberModel(sessionId, current)
 
-    const mem = this._ensureModelMemory(sessionId)
-    const llm = this.ctx?.get?.('llm')
-    const nextModel = targetEngine === 'icode'
-      ? await this._resolvePairedIcodeModel(mem, llm)
-      : await this._resolvePairedDshModel(mem, llm)
+      const mem = this._ensureModelMemory(sessionId)
+      const llm = this.ctx?.get?.('llm')
+      const nextModel = targetEngine === 'icode'
+        ? await this._resolvePairedIcodeModel(mem, llm)
+        : await this._resolvePairedDshModel(mem, llm)
 
-    if (nextModel) {
-      if (typeof agent?.model?.select === 'function') {
-        try {
-          await Promise.resolve(agent.model.select(nextModel))
-        } catch (error) {
-          this.logger?.warn?.('[dsh-icode] agent.model.select failed during engine switch: ' + (error?.message || String(error)))
+      if (nextModel) {
+        const selection = {
+          provider: nextModel.provider,
+          model: nextModel.model,
+          ...(nextModel.reasoningEffort ? { reasoningEffort: nextModel.reasoningEffort } : {}),
         }
+        if (typeof agent?.model?.select === 'function') {
+          try {
+            await Promise.resolve(agent.model.select(selection))
+          } catch (error) {
+            this.logger?.warn?.('[dsh-icode] agent.model.select failed during engine switch: ' + (error?.message || String(error)))
+          }
+        }
+        this.rememberModel(sessionId, selection)
       }
-      this.rememberModel(sessionId, nextModel)
+      return nextModel
+    } finally {
+      this._switchingModel.delete(sessionId)
     }
-    return nextModel
   }
 
   async setDefaultEngine(engine) {
@@ -494,6 +544,7 @@ export class IcodeEngineSwitcher {
     if (current) this.rememberModel(agent.id, current)
     if (!this.engineOverrides.has(agent.id)) return
     const desired = this.engineOverrides.get(agent.id)
+    if (this.toolOverlays.get(agent.id)?.engine === desired) return
     const presets = this.ctx?.get?.('agentPresets')
     const actual = safeCall(() => presets?.composedPreset?.(agent.ctx))
     const desiredPreset = desired === 'icode' ? 'icode' : 'standard'
@@ -504,7 +555,12 @@ export class IcodeEngineSwitcher {
       && agent?.state !== 'running'
       && agent?.status !== 'running'
     ) {
-      await this._applyScopeForEngine(agent, desired)
+      const runScope = () => this._applyScopeForEngine(agent, desired)
+      if (typeof this.syncHooks?.runWithPresetSyncGuard === 'function') {
+        await this.syncHooks.runWithPresetSyncGuard(agent.id, runScope)
+      } else {
+        await runScope()
+      }
     }
   }
 
@@ -609,7 +665,7 @@ export class IcodeEngineSwitcher {
           newlySynced.push(key)
         }
       }
-      if (newlySynced.length > 0) this._persistSyncState(sessionId, newlySynced, false)
+      if (newlySynced.length > 0) this._persistSyncState(sessionId, newlySynced)
     }
 
     this.lastTurnEngine.set(sessionId, 'dsh')
@@ -635,29 +691,27 @@ export class IcodeEngineSwitcher {
   }
 
   commitIcodeTurnStart(sessionId, handoff, messages, newUserMessages) {
-    const allMessages = Array.isArray(messages) ? messages : []
-    const newUserKeys = (Array.isArray(newUserMessages) ? newUserMessages : []).map(msg => {
-      const idx = allMessages.indexOf(msg)
-      return messageKey(msg, idx >= 0 ? idx : allMessages.length)
-    })
+    const turnIds = this.collectTurnSyncIds(handoff, messages, newUserMessages)
     const synced = this._ensureSyncedSet(sessionId)
     const newlySynced = []
-    for (const key of [...handoff.syncedIds, ...newUserKeys]) {
+    for (const key of turnIds) {
       if (key && !synced.has(key)) {
         synced.add(key)
         newlySynced.push(key)
-      } else if (key && handoff.pureIcodeSync) {
+      } else if (key && handoff?.pureIcodeSync) {
         newlySynced.push(key)
       }
     }
     this.lastTurnEngine.set(sessionId, 'icode')
     this.hadDshTurnsSinceLastIcode.set(sessionId, false)
     this.pendingDshTurnCount.set(sessionId, 0)
-    if (handoff.text) {
-      this.contextHandoffs.set(sessionId, (this.contextHandoffs.get(sessionId) || 0) + 1)
+    let nextHandoffs
+    if (handoff?.text) {
+      nextHandoffs = (this.contextHandoffs.get(sessionId) || 0) + 1
+      this.contextHandoffs.set(sessionId, nextHandoffs)
     }
-    if (newlySynced.length > 0 || handoff.text) {
-      this._persistSyncState(sessionId, newlySynced, Boolean(handoff.text))
+    if (newlySynced.length > 0 || nextHandoffs !== undefined) {
+      this._persistSyncState(sessionId, newlySynced, nextHandoffs)
     }
   }
 
@@ -674,7 +728,7 @@ export class IcodeEngineSwitcher {
         newlySynced.push(key)
       }
     }
-    if (newlySynced.length > 0) this._persistSyncState(sessionId, newlySynced, false)
+    if (newlySynced.length > 0) this._persistSyncState(sessionId, newlySynced)
   }
 
   recordSessionMessageEvent(sessionId, event) {
@@ -691,7 +745,7 @@ export class IcodeEngineSwitcher {
           const synced = this._ensureSyncedSet(sessionId)
           if (!synced.has(msgId)) {
             synced.add(msgId)
-            this._persistSyncState(sessionId, [msgId], false)
+            this._persistSyncState(sessionId, [msgId])
           }
         }
       }
@@ -709,6 +763,7 @@ export class IcodeEngineSwitcher {
     this.hadDshTurnsSinceLastIcode.delete(sessionId)
     this.pendingDshTurnCount.delete(sessionId)
     this._lastDshUserKey.delete(sessionId)
+    this._switchingModel.delete(sessionId)
   }
 
   removeSession(sessionId) {
@@ -726,5 +781,6 @@ export class IcodeEngineSwitcher {
       try { entry?.dispose?.() } catch {}
     }
     this.toolOverlays.clear()
+    this._switchingModel.clear()
   }
 }

@@ -90,6 +90,7 @@ async def follow_job(app, uid, chat, req):
     offset = max(0, int(0 if raw_from is None else raw_from))
     decoder = codecs.getincrementaldecoder("utf8")(errors="replace")
     started = False
+    failed = False
     try:
         while uid in app.streams:
             task = chat.jobs.get(req["jobId"])
@@ -119,8 +120,11 @@ async def follow_job(app, uid, chat, req):
                 app.send(kind="data", id=uid, value={"type": "status", "job": view})
                 break
             await asyncio.sleep(0.25)
+    except BaseException:
+        failed = True
+        raise
     finally:
-        if uid in app.streams:
+        if not failed and uid in app.streams:
             app.streams.pop(uid, None)
             app.send(kind="end", id=uid)
 

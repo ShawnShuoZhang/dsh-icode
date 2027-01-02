@@ -96,6 +96,359 @@
   const card=(...children)=>e('div',{class:'di-card'},children)
   const title=text=>e('h3',{},text)
   const pre=(obj,cls='')=>e('pre',{class:cls},typeof obj==='string'?obj:JSON.stringify(obj,null,2))
+  // Safe pure-DOM GFM Markdown fallback (never uses innerHTML) + native ui.MarkdownText portal bridge.
+  function isSafeMarkdownUrl(raw){
+    const s=String(raw||'').trim()
+    if(!s||/[\u0000-\u001f\u007f]/.test(s))return false
+    try{
+      const parsed=new URL(s)
+      return parsed.protocol==='http:'||parsed.protocol==='https:'||parsed.protocol==='mailto:'
+    }catch{return false}
+  }
+  function appendInlineMarkdown(parent,raw,inLink=false){
+    const text=String(raw??'')
+    let i=0,buf=''
+    const flush=()=>{if(buf){parent.append(buf);buf=''}}
+    while(i<text.length){
+      const ch=text[i]
+      if(ch==='\\'&&i+1<text.length&&/[\\`*_{}[\]()#+\-.!~|]/.test(text[i+1])){
+        buf+=text[i+1];i+=2;continue
+      }
+      if(ch==='`'){
+        let ticks=1
+        while(text[i+ticks]==='`')ticks++
+        const fence='`'.repeat(ticks)
+        const end=text.indexOf(fence,i+ticks)
+        if(end>i+ticks){
+          flush()
+          let inner=text.slice(i+ticks,end)
+          if(ticks>1&&inner.startsWith(' ')&&inner.endsWith(' ')&&inner.trim())inner=inner.slice(1,-1)
+          parent.append(e('code',{},inner))
+          i=end+ticks
+          continue
+        }
+      }
+      if(ch==='['&&!inLink){
+        let depth=1,j=i+1
+        while(j<text.length&&depth>0){
+          if(text[j]==='\\'&&j+1<text.length){j+=2;continue}
+          if(text[j]==='[')depth++
+          else if(text[j]===']')depth--
+          j++
+        }
+        if(depth===0&&text[j]==='('){
+          let pDepth=1,k=j+1
+          while(k<text.length&&pDepth>0){
+            if(text[k]==='\\'&&k+1<text.length){k+=2;continue}
+            if(text[k]==='(')pDepth++
+            else if(text[k]===')')pDepth--
+            k++
+          }
+          if(pDepth===0){
+            const label=text.slice(i+1,j-1)
+            const url=text.slice(j+1,k-1).trim()
+            flush()
+            if(isSafeMarkdownUrl(url)){
+              const link=e('a',{href:url,target:'_blank',rel:'noopener noreferrer'})
+              appendInlineMarkdown(link,label,true)
+              parent.append(link)
+            }else{
+              appendInlineMarkdown(parent,label,true)
+            }
+            i=k
+            continue
+          }
+        }
+      }
+      if(ch==='*'&&text[i+1]==='*'){
+        const end=text.indexOf('**',i+2)
+        if(end>i+2){
+          flush()
+          const strong=e('strong',{})
+          appendInlineMarkdown(strong,text.slice(i+2,end),inLink)
+          parent.append(strong)
+          i=end+2
+          continue
+        }
+      }
+      if(ch==='~'&&text[i+1]==='~'){
+        const end=text.indexOf('~~',i+2)
+        if(end>i+2){
+          flush()
+          const del=e('del',{})
+          appendInlineMarkdown(del,text.slice(i+2,end),inLink)
+          parent.append(del)
+          i=end+2
+          continue
+        }
+      }
+      if(ch==='*'&&text[i+1]!=='*'&&text[i+1]&&!/\s/.test(text[i+1])){
+        let end=i+1
+        while(end<text.length){
+          end=text.indexOf('*',end)
+          if(end<0)break
+          if(text[end+1]==='*'){end+=2;continue}
+          if(end>i+1&&!/\s/.test(text[end-1]))break
+          end++
+        }
+        if(end>i+1){
+          flush()
+          const em=e('em',{})
+          appendInlineMarkdown(em,text.slice(i+1,end),inLink)
+          parent.append(em)
+          i=end+1
+          continue
+        }
+      }
+      if(ch==='_'&&text[i+1]!=='_'&&text[i+1]&&!/\s/.test(text[i+1])&&(i===0||!/[\w]/.test(text[i-1]))){
+        let end=i+1
+        while(end<text.length){
+          end=text.indexOf('_',end)
+          if(end<0)break
+          if(end>i+1&&!/\s/.test(text[end-1])&&(end+1>=text.length||!/[\w]/.test(text[end+1])))break
+          end++
+        }
+        if(end>i+1){
+          flush()
+          const em=e('em',{})
+          appendInlineMarkdown(em,text.slice(i+1,end),inLink)
+          parent.append(em)
+          i=end+1
+          continue
+        }
+      }
+      buf+=ch
+      i++
+    }
+    flush()
+  }
+  function splitMarkdownTableRow(line){
+    let s=String(line||'').trim()
+    if(s.startsWith('|'))s=s.slice(1)
+    if(s.endsWith('|')&&!s.endsWith('\\|'))s=s.slice(0,-1)
+    const cells=[]
+    let cur=''
+    for(let i=0;i<s.length;i++){
+      if(s[i]==='\\'&&s[i+1]==='|'){cur+='|';i++;continue}
+      if(s[i]==='|'){cells.push(cur.trim());cur='';continue}
+      cur+=s[i]
+    }
+    cells.push(cur.trim())
+    return cells
+  }
+  function isMarkdownTableSeparator(headerLine,sepLine){
+    if(!headerLine||!sepLine||!headerLine.includes('|')||!sepLine.includes('|'))return false
+    const sepCells=splitMarkdownTableRow(sepLine)
+    if(!sepCells.length)return false
+    if(!sepCells.every(c=>/^:?-{1,}:?$/.test(c)))return false
+    const headerCells=splitMarkdownTableRow(headerLine)
+    return headerCells.length>=2||headerLine.trim().startsWith('|')
+  }
+  function renderMarkdownFallback(container,rawText){
+    const lines=String(rawText??'').replace(/\r\n?/g,'\n').split('\n')
+    const isFence=line=>/^\s*(```|~~~)\s*([a-zA-Z0-9_+-]*)\s*$/.exec(line)
+    const isHeading=line=>/^\s*(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line)
+    const isHr=line=>/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)
+    const isQuote=line=>/^\s*>\s?(.*)$/.exec(line)
+    const isUl=line=>/^\s*[-*+]\s+(.*)$/.exec(line)
+    const isOl=line=>/^\s*(\d+)[.)]\s+(.*)$/.exec(line)
+    let i=0
+    while(i<lines.length){
+      const line=lines[i]
+      if(/^\s*$/.test(line)){i++;continue}
+      const fenceMatch=isFence(line)
+      if(fenceMatch){
+        const marker=fenceMatch[1],lang=fenceMatch[2]
+        const body=[]
+        i++
+        while(i<lines.length&&!(lines[i].trim().startsWith(marker)&&lines[i].trim().replace(new RegExp(marker[0],'g'),'')==='')){
+          body.push(lines[i++])
+        }
+        if(i<lines.length)i++
+        const codeNode=e('code',lang?{'data-lang':lang}:{},body.join('\n'))
+        container.append(e('pre',{class:'di-md-pre'},codeNode))
+        continue
+      }
+      const headingMatch=isHeading(line)
+      if(headingMatch){
+        const hNode=e('h'+headingMatch[1].length,{class:'di-md-h'})
+        appendInlineMarkdown(hNode,headingMatch[2])
+        container.append(hNode)
+        i++
+        continue
+      }
+      if(isHr(line)){
+        container.append(e('hr',{class:'di-md-hr'}))
+        i++
+        continue
+      }
+      if(isQuote(line)){
+        const qLines=[]
+        while(i<lines.length){
+          const qm=isQuote(lines[i])
+          if(!qm)break
+          qLines.push(qm[1])
+          i++
+        }
+        const bq=e('blockquote',{class:'di-md-quote'})
+        renderMarkdownFallback(bq,qLines.join('\n'))
+        container.append(bq)
+        continue
+      }
+      if(i+1<lines.length&&isMarkdownTableSeparator(line,lines[i+1])){
+        const headers=splitMarkdownTableRow(line)
+        const aligns=splitMarkdownTableRow(lines[i+1]).map(c=>
+          c.startsWith(':')&&c.endsWith(':')?'center':c.endsWith(':')?'right':c.startsWith(':')?'left':'')
+        i+=2
+        const theadRow=e('tr',{},headers.map((cell,idx)=>{
+          const th=e('th',aligns[idx]?{'data-align':aligns[idx]}:{})
+          appendInlineMarkdown(th,cell)
+          return th
+        }))
+        const tbody=e('tbody',{})
+        while(i<lines.length&&lines[i].trim()&&lines[i].includes('|')&&!isFence(lines[i])&&!isHeading(lines[i])&&!isHr(lines[i])){
+          const cols=splitMarkdownTableRow(lines[i])
+          const count=Math.max(headers.length,cols.length)
+          const trEl=e('tr',{},Array.from({length:count},(_,idx)=>{
+            const td=e('td',aligns[idx]?{'data-align':aligns[idx]}:{})
+            appendInlineMarkdown(td,cols[idx]??'')
+            return td
+          }))
+          tbody.append(trEl)
+          i++
+        }
+        container.append(e('div',{class:'di-md-table-wrap'},e('table',{class:'di-md-table'},e('thead',{},theadRow),tbody)))
+        continue
+      }
+      if(isUl(line)){
+        const ul=e('ul',{class:'di-md-list'})
+        while(i<lines.length){
+          const um=isUl(lines[i])
+          if(!um)break
+          const li=e('li',{})
+          appendInlineMarkdown(li,um[1])
+          ul.append(li)
+          i++
+        }
+        container.append(ul)
+        continue
+      }
+      const olFirst=isOl(line)
+      if(olFirst){
+        const startNum=Number(olFirst[1])
+        const ol=e('ol',startNum>1?{class:'di-md-list',start:startNum}:{class:'di-md-list'})
+        while(i<lines.length){
+          const om=isOl(lines[i])
+          if(!om)break
+          const li=e('li',{})
+          appendInlineMarkdown(li,om[2])
+          ol.append(li)
+          i++
+        }
+        container.append(ol)
+        continue
+      }
+      const paraLines=[]
+      while(i<lines.length&&!/^\s*$/.test(lines[i])){
+        if(paraLines.length&&(isFence(lines[i])||isHeading(lines[i])||isHr(lines[i])||isQuote(lines[i])||isUl(lines[i])||isOl(lines[i])||
+          (i+1<lines.length&&isMarkdownTableSeparator(lines[i],lines[i+1]))))break
+        paraLines.push(lines[i++])
+      }
+      const pNode=e('p',{class:'di-md-p'})
+      paraLines.forEach((pl,idx)=>{
+        if(idx>0)pNode.append(e('br',{}))
+        appendInlineMarkdown(pNode,pl)
+      })
+      container.append(pNode)
+    }
+  }
+  let mdPortalSeq=0
+  let mdPortalSink=null
+  let mdSyncScheduled=false
+  let mdLastEmittedKey=null
+  const mdPortals=new Map()
+  function emitMarkdownPortals(force=false){
+    if(!mdPortalSink)return
+    const active=[]
+    for(const entry of mdPortals.values()){
+      if(entry.container.isConnected){
+        active.push({id:entry.id,container:entry.container,text:entry.text,variant:entry.variant})
+      }
+    }
+    const nextKey=active.map(p=>p.id).join('\0')
+    if(!force&&nextKey===mdLastEmittedKey)return
+    mdLastEmittedKey=nextKey
+    mdPortalSink(active)
+  }
+  function pruneMarkdownPortals(force=false){
+    let removed=false
+    for(const [id,entry] of mdPortals){
+      if(!entry.container.isConnected){
+        mdPortals.delete(id)
+        removed=true
+      }
+    }
+    if(mdPortalSink&&(removed||force))emitMarkdownPortals(force)
+  }
+  function scheduleMarkdownSync(){
+    if(mdSyncScheduled)return
+    mdSyncScheduled=true
+    Promise.resolve().then(()=>{
+      mdSyncScheduled=false
+      for(const [id,entry] of mdPortals){
+        if(!entry.container.isConnected)mdPortals.delete(id)
+      }
+      if(mdPortalSink)emitMarkdownPortals(false)
+    })
+  }
+  function setMarkdownPortalSink(sink){
+    mdPortalSink=typeof sink==='function'?sink:null
+    mdLastEmittedKey=null
+    if(mdPortalSink){
+      for(const [id,entry] of mdPortals){
+        if(!entry.container.isConnected){
+          mdPortals.delete(id)
+        }else if(entry.fallback){
+          entry.container.replaceChildren()
+          entry.fallback=false
+        }
+      }
+      emitMarkdownPortals(true)
+    }else{
+      for(const [id,entry] of mdPortals){
+        if(!entry.container.isConnected)mdPortals.delete(id)
+      }
+      if(mdPortals.size){
+        Promise.resolve().then(()=>{
+          if(mdPortalSink)return
+          for(const [id,entry] of mdPortals){
+            if(!entry.container.isConnected){mdPortals.delete(id);continue}
+            if(!entry.fallback){
+              entry.container.replaceChildren()
+              renderMarkdownFallback(entry.container,entry.text)
+              entry.fallback=true
+            }
+          }
+        })
+      }
+    }
+  }
+  function markdown(text,opts={}){
+    const raw=String(text??'')
+    const variant=opts?.variant==='compact'?'compact':'body'
+    const props=variant==='compact'?{class:'di-md-body','data-variant':'compact'}:{class:'di-md-body'}
+    const container=e('div',props)
+    const id='di-md-'+(++mdPortalSeq)
+    if(mdPortalSink){
+      mdPortals.set(id,{id,container,text:raw,variant,fallback:false})
+      scheduleMarkdownSync()
+    }else{
+      renderMarkdownFallback(container,raw)
+      mdPortals.set(id,{id,container,text:raw,variant,fallback:true})
+      scheduleMarkdownSync()
+    }
+    return container
+  }
   const more=(label,...children)=>e('details',{},e('summary',{},label),children)
   const field=(label,input)=>e('label',{class:'di-field'},e('span',{},label),input)
   const input=(placeholder,value='',type='text')=>e('input',{placeholder,value,type,'aria-label':placeholder})
@@ -169,8 +522,20 @@
     ' ':ctrl=>ctrl.choose(ctrl.activeIndex,true),
   }
 
+  let selectUid=0
+  const openSelects=new Set()
+  function closeSelects(container){
+    for(const ctrl of [...openSelects]){
+      if(!ctrl.trigger.isConnected||(container&&container.contains(ctrl.trigger))){
+        ctrl.close(false)
+      }
+    }
+  }
+
   class CustomSelectController{
     constructor(options,value,onchange){
+      this.uid=++selectUid
+      this.listboxId='di-select-list-'+this.uid
       this.items=(options||[]).map(o=>Array.isArray(o)
         ?{value:String(o[0]??''),label:String(o[1]??o[0]??'')}
         :{value:String(o??''),label:String(o??'')})
@@ -185,10 +550,11 @@
       this.menu=null
       this.menuEvents=null
       this.onchangeHandler=null
+      this._suppressLabelClick=false
       this.labelSpan=e('span',{class:'di-select-label'})
       this.trigger=e('button',{
         type:'button',class:'di-select-trigger',role:'combobox',
-        'aria-haspopup':'listbox','aria-expanded':'false',
+        'aria-haspopup':'listbox','aria-expanded':'false','aria-controls':this.listboxId,
       },this.labelSpan,chevronSvg(14))
       this.node=e('div',{
         class:'di-select','data-dsh-plugin':'dsh-icode','data-dsh-part':'control',
@@ -197,6 +563,7 @@
       this._bindTriggerEvents()
       this._attachSelectAdapter(onchange)
     }
+    optionId(idx){return this.listboxId+'-opt-'+idx}
     syncLabel(){
       const cur=this.items[this.selectedIndex]
       this.labelSpan.textContent=cur?cur.label:''
@@ -216,10 +583,15 @@
     updateHighlight(){
       if(!this.menu)return
       const buttons=this.menu.querySelectorAll('.di-select-option')
+      let activeId=''
       buttons.forEach((btn,i)=>{
-        if(i===this.activeIndex)btn.dataset.active='true'
-        else delete btn.dataset.active
+        if(i===this.activeIndex){
+          btn.dataset.highlighted='true'
+          activeId=btn.id||''
+        }else delete btn.dataset.highlighted
       })
+      if(activeId)this.trigger.setAttribute('aria-activedescendant',activeId)
+      else this.trigger.removeAttribute('aria-activedescendant')
       buttons[this.activeIndex]?.scrollIntoView?.({block:'nearest'})
     }
     renderOptions(){
@@ -227,7 +599,7 @@
       this.menu.replaceChildren(...this.items.map((item,idx)=>{
         const selected=idx===this.selectedIndex
         return e('button',{
-          type:'button',role:'option',class:'di-select-option',
+          type:'button',id:this.optionId(idx),role:'option',class:'di-select-option',
           'aria-selected':String(selected),'data-value':item.value,
           onmouseenter:()=>{this.activeIndex=idx;this.updateHighlight()},
           onmousedown:ev=>ev.preventDefault(),
@@ -237,9 +609,15 @@
       this.updateHighlight()
     }
     close(restoreFocus=false){
-      if(!this.isOpen)return
+      openSelects.delete(this)
+      if(!this.isOpen){
+        this.menuEvents?.abort()
+        this.menuEvents=null
+        return
+      }
       this.isOpen=false
       this.trigger.setAttribute('aria-expanded','false')
+      this.trigger.removeAttribute('aria-activedescendant')
       delete this.node.dataset.open
       this.menuEvents?.abort()
       this.menuEvents=null
@@ -267,7 +645,8 @@
       }
     }
     _handleKeyDown(ev){
-      if(!this.isOpen)return
+      if(!this.isOpen||ev.isComposing||ev.keyCode===229)return
+      if(!this.trigger.isConnected){this.close(false);return}
       const command=Object.hasOwn(SELECT_KEY_COMMANDS,ev.key)?SELECT_KEY_COMMANDS[ev.key]:null
       if(command){
         const keepHandling=command(this)
@@ -289,7 +668,7 @@
       this.trigger.setAttribute('aria-expanded','true')
       this.node.dataset.open='true'
       const menu=this.menu=e('div',{
-        class:'di-select-menu',role:'listbox','data-dsh-plugin':'dsh-icode','data-dsh-part':'menu',
+        id:this.listboxId,class:'di-select-menu',role:'listbox','data-dsh-plugin':'dsh-icode','data-dsh-part':'menu',
       })
       const ariaLabel=this.trigger.getAttribute('aria-label')||this.node.getAttribute('aria-label')
       if(ariaLabel)menu.setAttribute('aria-label',ariaLabel)
@@ -297,11 +676,23 @@
       this.renderOptions()
       mountPopoverMenu(this.node,menu)
       this.place()
+      if(!this.isOpen)return
+      openSelects.add(this)
       this.updateHighlight()
       this.menuEvents=new AbortController()
       const {signal}=this.menuEvents
       document.addEventListener('pointerdown',ev=>{
-        if(!this.node.contains(ev.target)&&!this.menu?.contains(ev.target))this.close(false)
+        if(!this.trigger.isConnected){this.close(false);return}
+        if(!this.node.contains(ev.target)&&!this.menu?.contains(ev.target)){
+          const label=this.trigger.closest?.('label')
+          if(label&&label.contains(ev.target)&&(!label.control||label.control===this.trigger)){
+            this._suppressLabelClick=true
+            const clear=()=>{setTimeout(()=>{this._suppressLabelClick=false},0)}
+            document.addEventListener('pointerup',clear,{capture:true,once:true})
+            document.addEventListener('pointercancel',clear,{capture:true,once:true})
+          }
+          this.close(false)
+        }
       },{capture:true,signal})
       document.addEventListener('keydown',ev=>this._handleKeyDown(ev),{capture:true,signal})
       window.addEventListener('resize',()=>this.place(),{signal})
@@ -310,13 +701,15 @@
       },{capture:true,passive:true,signal})
     }
     _bindTriggerEvents(){
+      this.trigger.addEventListener('pointerdown',()=>{this._suppressLabelClick=false})
       this.trigger.addEventListener('click',ev=>{
         ev.preventDefault();ev.stopPropagation()
+        if(this._suppressLabelClick){this._suppressLabelClick=false;return}
         if(this.isOpen)this.close(true)
         else this.open()
       })
       this.trigger.addEventListener('keydown',ev=>{
-        if(this.isOpen||this.disabled)return
+        if(this.isOpen||this.disabled||ev.isComposing||ev.keyCode===229)return
         if(!['ArrowDown','ArrowUp',' ','Enter'].includes(ev.key))return
         ev.preventDefault();ev.stopPropagation()
         const start=ev.key==='ArrowDown'?Math.min(this.items.length-1,Math.max(0,this.selectedIndex))
@@ -400,8 +793,14 @@
   function notify(message){
     if(!message)return
     const box=api.notice(message,true)
-    const frame=topView()?.frame
-    if(frame?.isConnected)frame.append(box)
+    const stack=box?.parentElement
+    if(stack?.isConnected&&stack.classList?.contains('di-notice-stack')&&typeof HTMLElement!=='undefined'&&typeof HTMLElement.prototype?.showPopover==='function'){
+      try{
+        if(stack.getAttribute('popover')!=='manual')stack.setAttribute('popover','manual')
+        if(stack.matches?.(':popover-open'))try{stack.hidePopover()}catch{}
+        stack.showPopover()
+      }catch{}
+    }
     setTimeout(()=>box.remove(),2800)
   }
   const button=(label,run,cls='',help='')=>e('button',{type:'button',class:cls,title:help,
@@ -485,6 +884,16 @@
     const side=sidePages.has(name)
     const title=(tab&&Object.hasOwn(sessionViews,name)&&sessionViews[name])||titleOf(name)||name
     const contents=view.contents=e('div',{class:'di-body','data-view':name},p(tr('k0265')))
+    if(typeof MutationObserver==='function'){
+      const observer=new MutationObserver(mutations=>{
+        if(!mdPortals.size)return
+        for(const m of mutations){
+          if(m.removedNodes&&m.removedNodes.length){scheduleMarkdownSync();break}
+        }
+      })
+      observer.observe(contents,{childList:true,subtree:true})
+      view.mdObserver=observer
+    }
     const errorBar=view.errorBar=e('div',{class:'di-error',role:'alert',hidden:true})
     const closeButton=action('close',tr('k0658'),dismiss,{cls:'di-close',help:tr('k0659')})
     const refresh=action('refresh',tr('k0660'),()=>slot?view.remount(view.options):open(name,{...view.options,args:'',approved:false}),{cls:'di-refresh'})
@@ -500,14 +909,14 @@
     },!slot&&e('header',{},main&&toggle,e('h2',{},side&&icon(name==='btw'?'question':'files-diff'),title),
       !side&&!['editor','rename','forked','clear','copy','chdir','inject','steer','retry'].includes(name)&&refresh,closeButton),
       errorBar,e('div',{class:'di-scroll'},tab&&refresh,contents))
-    if(slot)slot.replaceChildren(root)
+    if(slot){closeSelects(slot);slot.replaceChildren(root)}
     else if(side){
       root.setAttribute('role','dialog')
       root.setAttribute('aria-modal','false')
       document.body.append(root)
       closeButton.focus({preventScroll:true})
     }else if(main){
-      if(host)host.replaceChildren(root)
+      if(host){closeSelects(host);host.replaceChildren(root)}
       const layout=services.layout
       if(typeof layout?.selectPanel==='function'&&nativeMainViewReady()){
         try{layout.selectPanel(key)}catch(error){api.panel?.error?.(tr('k0662')+(error?.message||error))}
@@ -529,6 +938,7 @@
         closeButton.setAttribute('aria-label',tr('k0663'))
         closeButton.title=tr('k0664')
         view.actions=e('div',{class:'di-setting-actions'})
+        closeSelects(root)
         root.replaceChildren(e('header',{},e('h2',{},title),view.actions,closeButton),errorBar,contents)
       }
       root.oncancel=ev=>{ev.preventDefault();close()}
@@ -540,12 +950,17 @@
   }
   function dispose(view){
     if(!view)return
+    closeSelects(view.frame)
+    view.mdObserver?.disconnect()
+    view.mdObserver=null
     view.abort.abort()
     if(view===overlayView)overlayView=null
     if(view===activeView)activeView=null
     if(view===sessionView)sessionView=null
     if(view.frame?.open)view.frame.close()
     view.frame?.remove()
+    closeSelects()
+    pruneMarkdownPortals(true)
     changed()
   }
   function close(){
@@ -555,6 +970,8 @@
     if(view?.isDirty?.()&&!confirm(tr('k0665')))return false
     const main=view?.main
     dispose(view)
+    closeSelects()
+    pruneMarkdownPortals()
     if(!main)return
     const layout=services.layout
     let activePanelId=null
@@ -774,7 +1191,13 @@
     const live=()=>!abort.signal.aborted
     const call=(method,data={})=>request(method,{sessionId,...data})
     const session=(key,data)=>call('session/'+key,data)
-    const show=(...nodes)=>{if(live())view.contents.replaceChildren(...nodes.flat(Infinity).filter(n=>n!=null&&n!==false))}
+    const show=(...nodes)=>{
+      if(!live())return
+      closeSelects(view.contents)
+      view.contents.replaceChildren(...nodes.flat(Infinity).filter(n=>n!=null&&n!==false))
+      closeSelects()
+      pruneMarkdownPortals(true)
+    }
     const go=(id,more={})=>live()?(id===name&&view.slot?view.remount(more):open(id,{sessionId,...more})):undefined
     const tick=(fn,interval=1100)=>{
       if(!live())return
@@ -891,7 +1314,7 @@
       services.layout?.toggleSidebar?.()
       return
     }
-    const shortcutPages={F1:'sessions',F2:'agents',F4:'models',F6:'diagnostics',F8:'guide',F9:'palette',F10:'settings',F12:'trajectory'}
+    const shortcutPages={F1:'sessions',F2:'agents',F6:'diagnostics',F8:'guide',F9:'palette',F10:'settings',F12:'trajectory'}
     if(!ev.altKey&&!ev.ctrlKey&&!ev.metaKey&&!ev.shiftKey&&shortcutPages[ev.code]&&
        !ev.target?.closest?.('.xterm')&&!document.querySelector('dialog[open],[role="dialog"][aria-modal="true"]')){
       ev.preventDefault()
@@ -924,6 +1347,7 @@
     await request('config/saveSettings',{sessionId,updates:{'ui.locale':native},confirm:true,revision:info.revision})
     globalThis.__DSH_ICODE_I18N__.rememberLocale(id)
     locale.setLocale(id)
+    pruneMarkdownPortals(true)
     return {id,native}
   }
   function refresh(){
@@ -951,6 +1375,7 @@
   api.panel={pages,titles,key,attach,dock,sessionViews,connectSession,observeDetails,linkStats,missingReports,conversation,leftMain,selectionChanged,clearBound,ensureBound,refresh,active:()=>topView()?.name,
     bind:value=>{services=value},service:key=>services.service?.(key),
     current,open,close,choose,chooseFork,handle,run,request,copy,draft,download,notify,error,status,activity,applyLanguage,print,lazyMap,
+    setMarkdownPortalSink,markdown,
     e,p,small,row,stack,card,title,pre,more,field,input,area,select,modelOptions,button,primary,danger,check,jump,
     icon,action,copyButton,pauseButton,backTo}
 })()

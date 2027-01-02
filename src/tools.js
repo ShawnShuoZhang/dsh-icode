@@ -213,8 +213,8 @@ export class DshTools {
   async _resolveDefinition(name, context) {
     try {
       return this.hostRuntime?.available?.(context)
-        ? (await this.hostRuntime.definition(name, context)) ?? this.registry.get(name)
-        : this.registry.get(name)
+        ? (await this.hostRuntime.definition(name, context)) ?? this.registry?.get?.(name)
+        : this.registry?.get?.(name)
     } catch (e) {
       throw new Error(tr('k1279') + (e?.message || String(e)).slice(0, 300))
     }

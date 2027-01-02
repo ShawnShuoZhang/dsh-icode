@@ -910,7 +910,7 @@
     "k0901": "点用户消息旁的撤回按钮可预览回滚范围，默认只回退对话。左侧会话菜单可交还终端。",
     "k0902": "常用快捷键",
     "k0903": "Ctrl+G 收放侧栏　Ctrl+Alt+, 设置",
-    "k0904": "F1 会话　F2 Agent　F4 模型　F6 日志　F8 指南　F9 终端配色　F10 设置　F12 执行轨迹",
+    "k0904": "F1 会话　F2 Agent　F6 日志　F8 指南　F9 终端配色　F10 设置　F12 执行轨迹",
     "k0905": "浏览器可能保留部分快捷键。可以改用界面菜单或斜杠命令。",
     "k0906": "恢复默认位置",
     "k0907": "还没有伙伴，先孵化一只再摸摸吧。",
@@ -1804,6 +1804,7 @@
     "k1797": "隔离检测通过",
     "k1798": "未预检；所选 Shell 后端将在首次执行命令时启动。",
     "k1799": "已降级",
+    "k1800": "脚注",
     "t0001": "请在 DSH 标签使用{p0}（iCode 标签未提供 {p1}；DSH 原标签不受影响）",
     "t0002": "{p0} (bundled 解包): {p1}",
   }
@@ -2711,7 +2712,7 @@
     "k0901": "Click the undo button beside a user message to preview the rollback range; only the conversation is rolled back by default. The session menu on the left can hand back the terminal.",
     "k0902": "Common shortcuts",
     "k0903": "Ctrl+G toggle sidebar  Ctrl+Alt+, settings",
-    "k0904": "F1 sessions  F2 Agent  F4 models  F6 logs  F8 guide  F9 terminal colors  F10 settings  F12 trajectory",
+    "k0904": "F1 sessions  F2 Agent  F6 logs  F8 guide  F9 terminal colors  F10 settings  F12 trajectory",
     "k0905": "The browser may intercept some shortcuts. Use interface menus or slash commands instead.",
     "k0906": "Restore default position",
     "k0907": "No buddy yet. Hatch one first, then pet it.",
@@ -3605,6 +3606,7 @@
     "k1797": "Confinement works",
     "k1798": "Not checked; the selected Shell backend starts on its first command.",
     "k1799": "Degraded",
+    "k1800": "Footnotes",
     "t0001": "Use the DSH tab for {p0} (the iCode tab does not provide {p1}; the original DSH tab is unaffected)",
     "t0002": "{p0} (bundled unpacked): {p1}",
   }

@@ -71,39 +71,47 @@ async function serializeMessages(messages, attachments, signal) {
   for (const msg of messages) {
     if (!msg || typeof msg !== 'object') continue
     const blocks = []
-    for (const block of Array.isArray(msg.content) ? msg.content : []) {
-      if (!block || typeof block !== 'object') continue
-      if (block.type === 'text') {
-        blocks.push({ type: 'text', text: String(block.text ?? '') })
-      } else if (block.type === 'reasoning') {
-        blocks.push({ type: 'reasoning', text: String(block.text ?? '') })
-      } else if (block.type === 'tool-call') {
-        blocks.push({
-          type: 'tool-call',
-          id: String(block.id ?? ''),
-          name: String(block.name ?? ''),
-          arguments: typeof block.arguments === 'string' ? block.arguments : JSON.stringify(block.arguments ?? {}),
-        })
-      } else if (block.type === 'image') {
-        if (!block.offloaded && block.attachment && typeof attachments?.readImage === 'function') {
-          try {
-            const stored = await attachments.readImage(block.attachment, signal)
-            blocks.push({
-              type: 'image',
-              data: Buffer.from(stored.data).toString('base64'),
-              mediaType: stored.ref?.mediaType || block.attachment.mediaType || 'image/png',
-              name: stored.ref?.name || block.attachment.name || 'image',
-            })
-            continue
-          } catch {
-            // Fall through to text placeholder if attachment bytes cannot be read.
-          }
+    if (typeof msg.content === 'string') {
+      blocks.push({ type: 'text', text: msg.content })
+    } else {
+      for (const block of Array.isArray(msg.content) ? msg.content : []) {
+        if (typeof block === 'string') {
+          blocks.push({ type: 'text', text: block })
+          continue
         }
-        blocks.push({ type: 'text', text: `[Image: ${block.attachment?.name || 'image'}]` })
-      } else if (block.type === 'file') {
-        const path = block.attachment ? safeCall(() => attachments?.fileHostPath?.(block.attachment)) : undefined
-        const label = [block.attachment?.name || 'file', path].filter(Boolean).join(' · ')
-        blocks.push({ type: 'text', text: `[File: ${label}]` })
+        if (!block || typeof block !== 'object') continue
+        if (block.type === 'text') {
+          blocks.push({ type: 'text', text: String(block.text ?? '') })
+        } else if (block.type === 'reasoning') {
+          blocks.push({ type: 'reasoning', text: String(block.text ?? '') })
+        } else if (block.type === 'tool-call') {
+          blocks.push({
+            type: 'tool-call',
+            id: String(block.id ?? ''),
+            name: String(block.name ?? ''),
+            arguments: typeof block.arguments === 'string' ? block.arguments : JSON.stringify(block.arguments ?? {}),
+          })
+        } else if (block.type === 'image') {
+          if (!block.offloaded && block.attachment && typeof attachments?.readImage === 'function') {
+            try {
+              const stored = await attachments.readImage(block.attachment, signal)
+              blocks.push({
+                type: 'image',
+                data: Buffer.from(stored.data).toString('base64'),
+                mediaType: stored.ref?.mediaType || block.attachment.mediaType || 'image/png',
+                name: stored.ref?.name || block.attachment.name || 'image',
+              })
+              continue
+            } catch {
+              // Fall through to text placeholder if attachment bytes cannot be read.
+            }
+          }
+          blocks.push({ type: 'text', text: `[Image: ${block.attachment?.name || 'image'}]` })
+        } else if (block.type === 'file') {
+          const path = block.attachment ? safeCall(() => attachments?.fileHostPath?.(block.attachment)) : undefined
+          const label = [block.attachment?.name || 'file', path].filter(Boolean).join(' · ')
+          blocks.push({ type: 'text', text: `[File: ${label}]` })
+        }
       }
     }
     serialized.push({
@@ -114,6 +122,29 @@ async function serializeMessages(messages, attachments, signal) {
     })
   }
   return serialized
+}
+
+function raceWithSignal(promise, signal) {
+  if (!signal) return promise
+  if (signal.aborted) {
+    return Promise.reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      error => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
 }
 
 function parseCatalogReply(reply) {
@@ -191,25 +222,22 @@ export class IcodeLlmAdapter {
   async _loadCatalog(signal, force = false) {
     signal?.throwIfAborted()
     if (this._loaded && !force) return this._order
-    if (this._inflight && !force) {
-      await this._inflight
-      signal?.throwIfAborted()
-      return this._order
+    let load = !force ? this._inflight : null
+    if (!load) {
+      load = (async () => {
+        try {
+          await this._fetchAndApplyCatalog(undefined)
+        } catch (error) {
+          this.logger?.warn?.('[dsh-icode] failed to load iCode model catalog: ' + (error?.message || String(error)))
+        }
+      })()
+      this._inflight = load
+      load.finally(() => {
+        if (this._inflight === load) this._inflight = null
+      })
     }
-    const load = (async () => {
-      try {
-        await this._fetchAndApplyCatalog(signal)
-      } catch (error) {
-        if (signal?.aborted) throw error
-        this.logger?.warn?.('[dsh-icode] failed to load iCode model catalog: ' + (error?.message || String(error)))
-      }
-    })()
-    this._inflight = load
-    try {
-      await load
-    } finally {
-      if (this._inflight === load) this._inflight = null
-    }
+    await raceWithSignal(load, signal)
+    signal?.throwIfAborted()
     return this._order
   }
 
@@ -290,10 +318,11 @@ export class IcodeLlmAdapter {
   }
 
   _buildStreamRequest(options, messages) {
+    const system = options.systemPrompt ?? options.system
     return {
       model: options.model,
       messages,
-      ...(options.system !== undefined ? { system: options.system } : {}),
+      ...(system !== undefined ? { system } : {}),
       ...(Array.isArray(options.tools) ? {
         tools: options.tools.map(t => ({
           name: t.name,

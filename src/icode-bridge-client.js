@@ -99,6 +99,18 @@
   }
 
   let noticeStack = null
+  function promoteNoticeStack(stack) {
+    if (!stack?.isConnected) return
+    if (typeof stack.showPopover !== 'function') return
+    try {
+      if (stack.getAttribute('popover') !== 'manual') stack.setAttribute('popover', 'manual')
+      if (stack.matches?.(':popover-open')) {
+        try { stack.hidePopover() } catch {}
+      }
+      stack.showPopover()
+    } catch {}
+  }
+
   function ensureNoticeStack() {
     if (noticeStack?.isConnected) return noticeStack
     const existing = typeof document?.querySelector === 'function'
@@ -136,12 +148,40 @@
       box.append(close)
     }
     stack.append(box)
+    promoteNoticeStack(stack)
     return box
   }
 
   // Declarative server-event dispatcher.
   const readSid = args => (typeof args[0] === 'string' ? args[0] : (args[0]?.sessionId || args[0]?.id || ''))
   const emitCustom = (type, detail) => window.dispatchEvent(new CustomEvent(type, { detail }))
+
+  function resetTransientState() {
+    const staleRunning = [...running]
+    const staleFlows = [...flows.values()]
+    const stalePending = [...pending.keys()]
+    running.clear()
+    flows.clear()
+    pending.clear()
+    const api = window.dshIcode
+    for (const sid of staleRunning) {
+      api?.panel?.status?.(sid, '')
+    }
+    for (const item of staleFlows) {
+      emitCustom('icode:workflow', { ...item, active: false, pending: false })
+    }
+    for (const sid of stalePending) {
+      emitCustom('icode:pending', { sessionId: sid, count: 0 })
+    }
+  }
+
+  const handleBridgeStateEvent = args => {
+    const detail = args[0] ?? null
+    if (detail && typeof detail === 'object' && detail.restarted === true) {
+      resetTransientState()
+    }
+    emitCustom('icode:bridge-state', detail)
+  }
 
   const SERVER_EVENT_HANDLERS = {
     'icode:buddy': args => emitCustom('icode:buddy', args[0]),
@@ -179,8 +219,8 @@
     },
     'icode:models-updated': args => emitCustom('icode:models-updated', args[0] ?? null),
     'llm:models-updated': args => emitCustom('icode:models-updated', args[0] ?? null),
-    'icode:bridge-state': args => emitCustom('icode:bridge-state', args[0] ?? null),
-    'bridge:state': args => emitCustom('icode:bridge-state', args[0] ?? null),
+    'icode:bridge-state': handleBridgeStateEvent,
+    'bridge:state': handleBridgeStateEvent,
     'icode:engine-changed': args => emitCustom('icode:engine-changed', args[0] ?? null),
     'icode:default-engine': args => emitCustom('icode:default-engine', args[0] ?? null),
     'api-session:status': (args, api) => {
@@ -237,8 +277,11 @@
   let eventAbort = null
   let eventSource = null
   let reconnectTimer = null
+  let healthyTimer = null
   let reconnectAttempt = 0
   let eventConsumers = 0
+  let needsReconnectResync = false
+  const SSE_HEALTHY_DURATION_MS = 2000
 
   const NAMED_SSE_EVENTS = [
     'icode:buddy', 'icode/buddy',
@@ -254,7 +297,38 @@
     'icode:session-status', 'icode/session-status', 'api-session/status',
   ]
 
+  function clearHealthyTimer() {
+    if (healthyTimer) {
+      clearTimeout(healthyTimer)
+      healthyTimer = null
+    }
+  }
+
+  function isHealthySsePayload(rawData) {
+    if (typeof rawData !== 'string') return Boolean(rawData)
+    const trimmed = rawData.trim()
+    if (!trimmed) return false
+    try {
+      const parsed = JSON.parse(trimmed)
+      if (parsed && typeof parsed === 'object' && parsed.type === 'error') return false
+    } catch {}
+    return true
+  }
+
+  function markSseHealthy() {
+    clearHealthyTimer()
+    reconnectAttempt = 0
+    clearCapability('events.sse')
+    if (needsReconnectResync) {
+      needsReconnectResync = false
+      resetTransientState()
+      emitCustom('icode:bridge-state', { restarted: true })
+    }
+  }
+
   function closeEventSource() {
+    clearHealthyTimer()
+    needsReconnectResync = false
     if (reconnectTimer) {
       clearTimeout(reconnectTimer)
       reconnectTimer = null
@@ -293,23 +367,37 @@
       return
     }
     eventSource = es
-    es.onopen = () => {
-      reconnectAttempt = 0
-      clearCapability('events.sse')
+    let confirmed = false
+    const confirmHealthy = () => {
+      if (confirmed || eventSource !== es) return
+      confirmed = true
+      markSseHealthy()
     }
-    es.onmessage = ev => dispatchServerEvent('', ev.data)
+    const handleMessage = (name, data) => {
+      if (eventSource !== es) return
+      if (isHealthySsePayload(data)) confirmHealthy()
+      dispatchServerEvent(name, data)
+    }
+    es.onopen = () => {
+      if (eventSource !== es) return
+      clearHealthyTimer()
+      healthyTimer = setTimeout(confirmHealthy, SSE_HEALTHY_DURATION_MS)
+    }
+    es.onmessage = ev => handleMessage('', ev.data)
     for (const name of NAMED_SSE_EVENTS) {
-      es.addEventListener(name, ev => dispatchServerEvent(name, ev.data))
+      es.addEventListener(name, ev => handleMessage(name, ev.data))
     }
     es.onerror = () => {
       if (eventSource !== es) return
+      clearHealthyTimer()
       try { es.close() } catch {}
       eventSource = null
+      needsReconnectResync = true
       scheduleReconnect()
     }
   }
 
-  function parseSseChunks(buffer, state, flush = false) {
+  function parseSseChunks(buffer, state, flush = false, onDataFrame = null) {
     let text = buffer
     let idx
     while ((idx = text.indexOf('\n')) >= 0) {
@@ -317,7 +405,11 @@
       text = text.slice(idx + 1)
       if (line.endsWith('\r')) line = line.slice(0, -1)
       if (line === '') {
-        if (state.data.length > 0) dispatchServerEvent(state.event, state.data.join('\n'))
+        if (state.data.length > 0) {
+          const payload = state.data.join('\n')
+          onDataFrame?.(payload)
+          dispatchServerEvent(state.event, payload)
+        }
         state.event = ''
         state.data.length = 0
         continue
@@ -331,7 +423,9 @@
       else if (field === 'data') state.data.push(value)
     }
     if (flush && state.data.length > 0) {
-      dispatchServerEvent(state.event, state.data.join('\n'))
+      const payload = state.data.join('\n')
+      onDataFrame?.(payload)
+      dispatchServerEvent(state.event, payload)
       state.event = ''
       state.data.length = 0
     }
@@ -339,6 +433,15 @@
   }
 
   async function pumpFetchEventStream(url, ac) {
+    let confirmed = false
+    const confirmHealthy = () => {
+      if (confirmed || eventAbort !== ac || ac.signal.aborted) return
+      confirmed = true
+      markSseHealthy()
+    }
+    const onDataFrame = payload => {
+      if (isHealthySsePayload(payload)) confirmHealthy()
+    }
     try {
       const response = await transportFetch(url.href, {
         method: 'GET',
@@ -354,8 +457,8 @@
         openFallbackEventSource(url)
         return
       }
-      reconnectAttempt = 0
-      clearCapability('events.sse')
+      clearHealthyTimer()
+      healthyTimer = setTimeout(confirmHealthy, SSE_HEALTHY_DURATION_MS)
       const reader = response.body.getReader()
       const decoder = new TextDecoder()
       const sseState = { event: '', data: [] }
@@ -364,11 +467,11 @@
         const { done, value } = await reader.read()
         if (done) break
         if (value) {
-          remainder = parseSseChunks(remainder + decoder.decode(value, { stream: true }), sseState, false)
+          remainder = parseSseChunks(remainder + decoder.decode(value, { stream: true }), sseState, false, onDataFrame)
         }
       }
       if (eventAbort === ac && !ac.signal.aborted) {
-        parseSseChunks(remainder + decoder.decode(), sseState, true)
+        parseSseChunks(remainder + decoder.decode(), sseState, true, onDataFrame)
       }
       try { await reader.cancel() } catch {}
     } catch (error) {
@@ -378,8 +481,12 @@
       }
     } finally {
       if (eventAbort === ac) {
+        clearHealthyTimer()
         eventAbort = null
-        if (!ac.signal.aborted && eventConsumers > 0) scheduleReconnect()
+        if (!ac.signal.aborted && eventConsumers > 0) {
+          needsReconnectResync = true
+          scheduleReconnect()
+        }
       }
     }
   }

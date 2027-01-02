@@ -150,16 +150,17 @@
       const values=enable
         ?{'sandbox.backend':chosen,'sandbox.enabled':true,'sandbox.files.enabled':chosen==='process'}
         :{'sandbox.enabled':false,'sandbox.files.enabled':false}
-      await call('config/saveSettings',{scope:'user',values})
-      notify(enable?tr('k1780')+chosen+tr('k1781'):tr('k1782'))
+      const settings=await call('config/settings')
+      await call('config/saveSettings',{updates:values,revision:settings.revision,confirm:true})
       await go('sandbox')
+      notify(enable?tr('k1780')+chosen+tr('k1781'):tr('k1782'))
     }
     const restartBackend=async()=>{
       if(!confirm(tr('k1783')))return
       const res=await call('bridge/restartWorker',{})
       const st=sandboxStateLabel(res?.sandbox?.state||'inactive')
-      notify(tr('k1784')+st)
       await go('sandbox')
+      notify(tr('k1784')+st)
     }
     const probe=async()=>{
       if(!confirm(tr('k0556')))return

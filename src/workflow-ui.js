@@ -3,7 +3,9 @@
   const api=window.dshIcode
   if(!api?.isIcode)return
   const {pages,e,row,stack,card,title,small,code,name,p,pre,more,field,input,area,select,check,button,
-    primary,danger,jump,choice,empty,warn,when,form,notify,action,backTo,copyButton,download,table,filler,pick,recentDirectories,print,lazyMap}=api.panel
+    primary,danger,jump,choice,empty,warn,when,form,notify,action,backTo,copyButton,download,table,filler,pick,recentDirectories,print,lazyMap,
+    markdown:panelMarkdown}=api.panel
+  const markdown=typeof panelMarkdown==='function'?panelMarkdown:(text=>p(text))
   const states=lazyMap({awaiting_retry:()=>tr('k1604'),running:()=>tr('k0094'),failed:()=>tr('k0841'),completed:()=>tr('k1605'),cancelled:()=>tr('k1009'),
     pending:()=>tr('k1606'),skipped:()=>tr('k1607'),waiting:()=>tr('k0002'),awaiting_user:()=>tr('k1608'),interrupted:()=>tr('k1609')})
   const state=value=>states[value]||value||'—'
@@ -145,7 +147,8 @@
         await send({approve:true,remember,reason:note.value,...(prompt?{prompt:prompt.value}:{})})
       })
       reuse.onchange=()=>approve.textContent=reuse.value?tr('k1641'):tr('k1639')
-      return card(row(title(item.tool),small(item.caller||'')),small(item.cwd||item.source||''),p(item.reason),
+      return card(row(title(item.tool),small(item.caller||'')),small(item.cwd||item.source||''),
+        item.reason?markdown(item.reason,{variant:'compact'}):null,
         item.judging?small(tr('k1642')):null,
         item.humanOnly?small(tr('k1643')):null,
         item.review?warn(tr('k1644')+(item.review.reason||item.review.failure||tr('k1645'))):null,
@@ -171,7 +174,7 @@
         const checked=options.filter(o=>o.box.checked).map(o=>o.box.value)
         return checked.length?{values:checked,note:text.value}:{values:[text.value.trim()]}
       })
-      return stack(name(q.question),options.map(o=>o.node),text)
+      return stack(markdown(q.question),options.map(o=>o.node),text)
     })
     return card(title(item.node?tr('k1657')+item.node:tr('k1658')),fields,
       row(primary(tr('k1659'),()=>send({answers:values.map(v=>v())}))))
@@ -199,8 +202,15 @@
   }
   const output=end=>end?[
     end.error?warn(end.error):null,end.reason?small(end.reason):null,
-    end.outputs.map(item=>card(row(name(item.node_id),filler(),copyButton(tr('k0006'),item.summary_text)),
-      pre(item.summary_text))),small(tr('k1661')+(end.duration||0).toFixed(2)+tr('k1311'))]:[]
+    ...(end.outputs||[]).map(item=>card(row(name(item.node_id),filler(),copyButton(tr('k0006'),item.summary_text)),
+      markdown(item.summary_text))),small(tr('k1661')+(end.duration||0).toFixed(2)+tr('k1311'))]:[]
+  const renderOutput=val=>{
+    if(typeof val==='string'&&val.trim())return markdown(val)
+    if(val&&typeof val==='object'&&typeof val.summary_text==='string'&&val.summary_text.trim()){
+      return [markdown(val.summary_text),more(tr('k1687'),pre(val))]
+    }
+    return pre(val)
+  }
   const events=rows=>stack([...rows].reverse().map(r=>more([name(r.node_id||r.tool||r.kind||r.state||r.seq+''),
     tr('k0263'),String(r.text||r.summary_text||r.message||r.error||r.answer||r.outcome||state(r.state)).slice(0,110)],pre(r))))
   pages.workflow=async({call,args,go,show,tick,key,id,runId,workflow,rollback,live})=>{
@@ -290,7 +300,7 @@
         if(seq!==attemptSeq||!live())return
         detail.replaceChildren(card(row(title(n.node_id),small(tr('k0777')+n.attempt+tr('k1675')),filler(),
           action('download',tr('k0497'),()=>download('node.json',print(data),'application/json'))),n.error?warn(n.error):null,
-          name(tr('k1676')),pre(data.input),name(tr('k0839')),pre(data.output),
+          name(tr('k1676')),pre(data.input),name(tr('k0839')),renderOutput(data.output),
           data.emits?.length?more(tr('k1677'),pre(data.emits)):null,
           data.diagnostics?more(tr('k0546'),pre(data.diagnostics)):null))
         detail.scrollIntoView({block:'nearest'})
@@ -386,7 +396,8 @@
           await view({key:task.key})
         }
         show(row(back(),backTo(tr('k1714'),()=>view({id,workflow}))),title(plan.manifest.title||workflow),
-          small(plan.manifest.description||''),row(code(plan.approval),name(plan.model||src.model),small(plan.workspace.primary_cwd)),
+          plan.manifest.description?markdown(plan.manifest.description,{variant:'compact'}):null,
+          row(code(plan.approval),name(plan.model||src.model),small(plan.workspace.primary_cwd)),
           field(tr('k1676'),text),field(tr('k1711'),timeout),
           plan.manifest.nodes.some(n=>n.kind==='agent')?[bridge.node,children.node]:null,
           plan.warnings.map(w=>warn(w.message||print(w))),

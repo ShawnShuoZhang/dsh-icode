@@ -203,6 +203,7 @@ def get_profile(reg, key):
 def profiles(app, chat):
     from chrys.service.profiles.agents.schema import DEFAULT_SUB_AGENT_CONCURRENCY
     from chrys.service.tools.packs import BUILTIN_PACKS
+    from engine import is_synthetic_model_id
     mr, ar = registry("model"), registry("agent")
     return {"agent": chat.preset, "model": chat.model, "defaultAgent": app.default_agent,
             "defaultModel": app.default_model, "marker": KEEP,
@@ -215,7 +216,8 @@ def profiles(app, chat):
                        for a in ar.list_profiles(include_sub_agent_only=True) if not a.acp],
             "models": [{"key": m.id, "id": m.id, "name": m.name, "provider": m.provider, "model": m.model_id,
                         "vision": m.vision, "selectable": is_model_profile_selectable(m),
-                        "context": m.max_context_tokens, "style": m.api_style} for m in mr.list_profiles()],
+                        "context": m.max_context_tokens, "style": m.api_style}
+                       for m in mr.list_profiles() if not is_synthetic_model_id(m.id)],
             "providers": sorted(VALID_PROVIDERS), "styles": sorted(VALID_API_STYLES),
             "thinking": sorted(VALID_THINKING_BLOCK_BINDINGS)}
 

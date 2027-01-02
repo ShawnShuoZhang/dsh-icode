@@ -90,10 +90,12 @@ class ToolBridge:
     def __init__(self, send):
         self.send = send
         self.pending = {}
+        self._pending_sessions = {}
 
     async def call(self, name, args, session_id=None, cwd=None, *, native_emit=None, call_id=None):
         uid = str(uuid4())
         future = self.pending[uid] = asyncio.get_running_loop().create_future()
+        self._pending_sessions[uid] = session_id
         effective_call_id = call_id or uid
         try:
             if native_emit is not None:
@@ -114,6 +116,7 @@ class ToolBridge:
                 return await future
         finally:
             self.pending.pop(uid, None)
+            self._pending_sessions.pop(uid, None)
             if future.cancelled():
                 if native_emit is not None:
                     native_emit({
@@ -135,11 +138,26 @@ class ToolBridge:
             else:
                 fut.set_result(message.get("result", ""))
 
+    def cancel_for_session(self, session_id, reason="Bridge stream closed"):
+        if not session_id:
+            return 0
+        cancelled = 0
+        for uid, sid in list(self._pending_sessions.items()):
+            if sid != session_id:
+                continue
+            self._pending_sessions.pop(uid, None)
+            fut = self.pending.pop(uid, None)
+            if fut is not None and not fut.done():
+                fut.set_exception(RuntimeError(reason))
+                cancelled += 1
+        return cancelled
+
     def close(self, reason="iCode worker shut down"):
         for fut in list(self.pending.values()):
             if not fut.done():
                 fut.set_exception(RuntimeError(reason))
         self.pending.clear()
+        self._pending_sessions.clear()
 
 
 def _normalize_instructions(instructions):

@@ -3,26 +3,26 @@
   const api=window.dshIcode
   if(!api?.isIcode)return
   const {pages,service,copyButton,action,backTo,pauseButton,download,notify,error,e,p,small,row,stack,card,title,pre,more,field,
-    input,select,button,primary,danger,jump,empty,warn,code,name,filler,choice,tiles,stat,form,table,fmt,when}=api.panel
+    input,select,button,primary,danger,jump,empty,warn,code,name,filler,choice,tiles,stat,form,table,fmt,when,lazyMap}=api.panel
   const groups=(object)=>stack(Object.entries(object).map(([key,items])=>row(name(key),items.map(code))))
   const details=(label,items)=>items&&(Array.isArray(items)?items.length:Object.keys(items).length)?
     more(label,pre(items)):null
-  const pretty={
-    SessionReady:tr('k0683'),AgentRuntimeUpdated:tr('k0684'),ProfileSwitched:tr('k0685'),
-    SessionSaved:tr('k0686'),TurnStarted:tr('k0687'),TurnFinished:tr('k0688'),
-    AgentLoadStarted:tr('k0689'),AgentLoadFinished:tr('k0690'),
-    InvocationToolCallStart:tr('k0583'),InvocationToolCallResult:tr('k0691'),InvocationToolCallProgress:tr('k0692'),
-    InvocationToolCallArgsUpdated:tr('k0693'),InvocationToolCallStatusUpdated:tr('k0694'),
-    InvocationPaused:tr('k0656'),InvocationResumed:tr('k0695'),InvocationAborted:tr('k0696'),InvocationCascadeAborted:tr('k0697'),
-    InvocationStarted:tr('k0698'),InvocationProgress:tr('k0699'),InvocationRetryAttempt:tr('k0678'),InvocationSteered:tr('k0681'),
-    UserInjectResult:tr('k0700'),SandboxAccessDenied:tr('k0701'),AgentLoadProgress:tr('k0702'),Error:tr('k0703'),Warning:tr('k0704'),
-    InvocationCompactionStarted:tr('k0680'),InvocationCompactionFinished:tr('k0705'),ContextCompressed:tr('k0706'),
-    InvocationCompactionCommitted:tr('k0707'),TodoListUpdated:tr('k0708'),SideQuestion:tr('k0709'),BackgroundTasksChanged:tr('k0710'),
-    InvocationCompactionProgress:tr('k0711'),CompactionProgress:tr('k0712'),ToolCompacted:tr('k0713'),
-    InvocationContextUpdate:tr('k0714'),InvocationMessage:tr('k0715'),ApprovalReviewed:tr('k0716'),
-    ImageAttachmentCompressionStarted:tr('k0717'),ImageAttachmentCompressionFinished:tr('k0718'),
-    UnansweredInputDropped:tr('k0719'),InvocationContextPressure:tr('k0720'),
-  }
+  const pretty=lazyMap({
+    SessionReady:()=>tr('k0683'),AgentRuntimeUpdated:()=>tr('k0684'),ProfileSwitched:()=>tr('k0685'),
+    SessionSaved:()=>tr('k0686'),TurnStarted:()=>tr('k0687'),TurnFinished:()=>tr('k0688'),
+    AgentLoadStarted:()=>tr('k0689'),AgentLoadFinished:()=>tr('k0690'),
+    InvocationToolCallStart:()=>tr('k0583'),InvocationToolCallResult:()=>tr('k0691'),InvocationToolCallProgress:()=>tr('k0692'),
+    InvocationToolCallArgsUpdated:()=>tr('k0693'),InvocationToolCallStatusUpdated:()=>tr('k0694'),
+    InvocationPaused:()=>tr('k0656'),InvocationResumed:()=>tr('k0695'),InvocationAborted:()=>tr('k0696'),InvocationCascadeAborted:()=>tr('k0697'),
+    InvocationStarted:()=>tr('k0698'),InvocationProgress:()=>tr('k0699'),InvocationRetryAttempt:()=>tr('k0678'),InvocationSteered:()=>tr('k0681'),
+    UserInjectResult:()=>tr('k0700'),SandboxAccessDenied:()=>tr('k0701'),AgentLoadProgress:()=>tr('k0702'),Error:()=>tr('k0703'),Warning:()=>tr('k0704'),
+    InvocationCompactionStarted:()=>tr('k0680'),InvocationCompactionFinished:()=>tr('k0705'),ContextCompressed:()=>tr('k0706'),
+    InvocationCompactionCommitted:()=>tr('k0707'),TodoListUpdated:()=>tr('k0708'),SideQuestion:()=>tr('k0709'),BackgroundTasksChanged:()=>tr('k0710'),
+    InvocationCompactionProgress:()=>tr('k0711'),CompactionProgress:()=>tr('k0712'),ToolCompacted:()=>tr('k0713'),
+    InvocationContextUpdate:()=>tr('k0714'),InvocationMessage:()=>tr('k0715'),ApprovalReviewed:()=>tr('k0716'),
+    ImageAttachmentCompressionStarted:()=>tr('k0717'),ImageAttachmentCompressionFinished:()=>tr('k0718'),
+    UnansweredInputDropped:()=>tr('k0719'),InvocationContextPressure:()=>tr('k0720'),
+  })
   const phase=value=>({running:tr('k0094'),done:tr('k0581'),completed:tr('k0581'),cancelled:tr('k0003'),canceled:tr('k0003'),
     succeeded:tr('k0721'),failed:tr('k0722'),aborted:tr('k0723'),paused:tr('k0724'),pending:tr('k0002'),error:tr('k0725')})[value]||value
   pages.debug=async({show,session,onActivity,live})=>{

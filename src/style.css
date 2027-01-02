@@ -484,16 +484,47 @@
 
 /* Plugin Manager ToolsConfigPage controls. */
 .di-dsh-tools-config {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 0;
   color: var(--dsw-alias-label-primary, inherit);
   font-family: var(--dsw-font-family, system-ui, sans-serif);
+  font-size: 13px;
+  line-height: 1.5;
 }
 .di-dsh-tools-config p {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary, inherit);
+}
+.di-config-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--dsw-alias-label-secondary, inherit);
+}
+.di-config-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.di-config-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--dsw-alias-label-primary, inherit);
+}
+.di-config-field > span {
+  font-weight: 500;
   color: var(--dsw-alias-label-secondary, inherit);
 }
 .di-dsh-tools-config input[type="checkbox"] {
   accent-color: var(--dsw-alias-brand-primary, light-dark(#1d60dc, #4a7dff));
 }
-.di-dsh-tools-config textarea {
+.di-dsh-tools-config textarea,
+.di-config-textarea {
   box-sizing: border-box;
   width: 100%;
   padding: 8px 10px;
@@ -506,9 +537,29 @@
   line-height: 1.5;
   resize: vertical;
 }
-.di-dsh-tools-config textarea:focus-visible {
+.di-dsh-tools-config textarea:focus-visible,
+.di-config-textarea:focus-visible {
   outline: 2px solid var(--dsw-alias-brand-primary, light-dark(#427bfc, #6b93ff));
   outline-offset: 1px;
+}
+.di-config-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.di-config-message {
+  font-size: 12.5px;
+  color: var(--dsw-alias-label-secondary, inherit);
+}
+.di-config-current {
+  margin: 0;
+  padding-top: 8px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 12%, transparent));
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-tertiary, inherit);
+  overflow-wrap: anywhere;
 }
 .di-dsh-tools-config button[data-config-save] {
   height: 30px;
@@ -599,6 +650,14 @@
   z-index: 2147483640;
   top: 52px;
   left: 50%;
+  right: auto;
+  bottom: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
   transform: translateX(-50%);
   display: flex;
   flex-direction: column;
@@ -615,6 +674,9 @@
   transform: none;
   max-width: 100%;
   pointer-events: auto;
+}
+.di-notice[data-level="warning"] {
+  border-color: var(--dsw-alias-state-warn-primary, color-mix(in srgb, currentColor 28%, transparent));
 }
 .di-notice {
   position: fixed;

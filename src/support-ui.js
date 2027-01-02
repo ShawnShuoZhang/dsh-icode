@@ -18,16 +18,48 @@
     setTimeout(()=>ctx.close().catch(()=>{}),500)
   }
   api.panel.alert=info=>{
-    const {sessionId,flow,sound,popup,suppress,type}=info
+    if(!info||typeof info!=='object')return
+    const {sessionId,flow,sound,popup,suppress,type,title:noticeTitle,message,page,level}=info
     const isActionPrompt=type==='approval_required'||type==='ask_user'
     const viewingTarget=!flow&&(!sessionId||sessionId===api.current)&&!api.panel?.active?.()
     if(suppress&&document.hasFocus()&&!document.hidden&&(!isActionPrompt||viewingTarget))return
+    const titleText=typeof noticeTitle==='string'?noticeTitle.trim():''
+    const messageText=typeof message==='string'?message.trim():''
+    const hasRichBody=Boolean(titleText||messageText)
+    if(!popup&&hasRichBody){
+      const isAlert=level==='warning'||level==='error'||type==='sandbox_denied'
+      const notice=api.notice('',!isAlert)
+      if(level)notice.dataset.level=String(level)
+      const closeBtn=notice.querySelector('button')
+      const content=e('span',{},
+        titleText&&messageText
+          ?[e('strong',{},titleText),' · ',messageText]
+          :(titleText||messageText))
+      if(closeBtn)notice.insertBefore(content,closeBtn)
+      else notice.append(content)
+      if(page&&typeof api.panel?.open==='function'){
+        const openPage=button(tr('k1131'),async()=>{
+          notice.remove()
+          window.top?.focus?.()
+          await api.panel.open(page,sessionId?{sessionId}:{})
+        })
+        if(closeBtn)notice.insertBefore(openPage,closeBtn)
+        else notice.append(openPage)
+      }
+      setTimeout(()=>{if(notice.isConnected)notice.remove()},isAlert?8000:5000)
+      if(sound&&navigator.userActivation?.hasBeenActive)try{tone()}catch{}
+      return
+    }
     const labels={approval_required:tr('k1126'),ask_user:tr('k1127'),turn_complete:tr('k1128'),turn_error:tr('k1129')}
-    const text=(flow?tr('k1130'):'iCode')+' · '+(labels[type]||type||'')
+    const richFallback=[titleText,messageText].filter(Boolean).join(' · ')
+    const text=labels[type]
+      ?(flow?tr('k1130'):'iCode')+' · '+labels[type]
+      :(richFallback||(flow?tr('k1130'):'iCode')+' · '+(type||''))
     if(popup){
       const select=async()=>{
         window.top?.focus?.()
         if(flow)await api.panel.open('workflow',{key:flow})
+        else if(page&&!isActionPrompt)await api.panel.open(page,sessionId?{sessionId}:{})
         else{
           await api.panel.choose(sessionId)
           if(isActionPrompt)await api.panel.open('requests',{sessionId})
@@ -40,7 +72,7 @@
           return
         }catch{ /* some WebViews do not implement Notification */ }
       }
-      if(api.selected()||isActionPrompt){
+      if(api.selected()||isActionPrompt||hasRichBody){
         const notice=api.notice(text,true)
         notice.append(button(tr('k1131'),select))
         setTimeout(()=>notice.remove(),isActionPrompt?8000:5000)

@@ -302,14 +302,20 @@ test('v2 nativeToolsView exposes agent-scoped DSH tools, excludes iCode native t
   const view = createNativeToolsView(ctx, () => cfg.tools, false)
   assert.deepEqual(view.catalog({sessionId: 'sess-1'}).map(t => t.name), ['web_search', 'dsh_memory'])
   assert.deepEqual(view.catalog({sessionId: 'sess-cordis'}).map(t => t.name), ['cordis_tool'])
-  assert.deepEqual(view.status(), {
-    source: 'dsh-icode config.tools',
-    mode: 'native-open',
-    enabled: true,
-    allow: null,
-    deny: [],
-    problem: false,
-  })
+  const st = view.status()
+  assert.deepEqual(
+    {source: st.source, mode: st.mode, enabled: st.enabled, allow: st.allow, deny: st.deny, problem: st.problem},
+    {
+      source: 'dsh-icode config.tools',
+      mode: 'native-open',
+      enabled: true,
+      allow: null,
+      deny: [],
+      problem: '',
+    },
+  )
+  assert.equal(typeof st.summary, 'string')
+  assert.ok(st.summary.length > 0)
 
   // Dynamic allow/deny and disabled updates take effect immediately.
   cfg.tools = {allow: ['dsh_memory'], deny: []}

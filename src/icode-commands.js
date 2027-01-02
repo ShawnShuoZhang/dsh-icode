@@ -560,15 +560,18 @@ async function runSandboxCommand({ ctx, worker, helpers, agent, rawInput, signal
     if (chosen !== 'process' && chosen !== 'jiuwenbox') {
       return fail('Usage: /icode-sandbox enable [process|jiuwenbox]')
     }
+    const values = {
+      'sandbox.backend': chosen,
+      'sandbox.enabled': true,
+      'sandbox.files.enabled': chosen === 'process',
+    }
+    const settings = await worker.call('config/settings', {}, signal)
     await worker.call(
       'config/saveSettings',
       {
-        scope: 'user',
-        values: {
-          'sandbox.backend': chosen,
-          'sandbox.enabled': true,
-          'sandbox.files.enabled': chosen === 'process',
-        },
+        updates: values,
+        revision: settings?.revision,
+        confirm: true,
       },
       signal,
     )
@@ -577,9 +580,15 @@ async function runSandboxCommand({ ctx, worker, helpers, agent, rawInput, signal
     )
   }
   if (sub === 'disable') {
+    const values = { 'sandbox.enabled': false, 'sandbox.files.enabled': false }
+    const settings = await worker.call('config/settings', {}, signal)
     await worker.call(
       'config/saveSettings',
-      { scope: 'user', values: { 'sandbox.enabled': false, 'sandbox.files.enabled': false } },
+      {
+        updates: values,
+        revision: settings?.revision,
+        confirm: true,
+      },
       signal,
     )
     return ok(

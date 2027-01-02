@@ -11,6 +11,13 @@ const tr = globalThis.__DSH_ICODE_I18N__.t
 
 const entry = fileURLToPath(new URL('../backend/main.py', import.meta.url))
 
+const WORKER_PASSTHROUGH_ENV = new Set([
+  'DSH_ICODE_DEBUG',
+  'DSH_ICODE_ADMIN_TIMEOUT_SECONDS',
+  'DSH_ICODE_MANAGE_FOREGROUND_SECONDS',
+  'DSH_ICODE_DISCOVER_TIMEOUT_SECONDS',
+])
+
 const TOOL_CATALOG_METHODS = new Set([
   'session/prompt',
   'session/retry',
@@ -83,7 +90,7 @@ export class Worker {
     if (this.child) return
     const env = { ...process.env, PYTHONUTF8: '1', PYTHONUNBUFFERED: '1' }
     for (const key of Object.keys(env)) {
-      if ((key.startsWith('DSH_') && key !== 'DSH_ICODE_DEBUG') ||
+      if ((key.startsWith('DSH_') && !WORKER_PASSTHROUGH_ENV.has(key)) ||
           key.startsWith('ELECTRON_') || ['PYTHONPATH', 'PYTHONHOME'].includes(key)) {
         delete env[key]
       }
@@ -95,15 +102,22 @@ export class Worker {
     const fail = error => {
       if (this.child !== proc) return
       this.child = undefined
-      if (proc.exitCode === null) proc.kill()
-      for (const item of this.pending.values()) item.reject(error)
-      for (const item of this.streams.values()) {
+      if (proc.exitCode === null) {
+        try { proc.kill() } catch { /* ignore already exited child */ }
+      }
+      const pendingItems = [...this.pending.values()]
+      const streamItems = [...this.streams.values()]
+      const activeCalls = [...this.calls.values()]
+      this.pending.clear()
+      this.streams.clear()
+      this.calls.clear()
+      for (const item of pendingItems) item.reject(error)
+      for (const item of streamItems) {
         try { item?.fail?.(error) } catch { /* ignore failing sink during teardown */ }
       }
-      for (const call of this.calls.values()) call.abort()
-      this.pending.clear()
-      this.calls.clear()
-      this.streams.clear()
+      for (const call of activeCalls) {
+        try { call.abort() } catch { /* ignore abort errors during teardown */ }
+      }
       if (!this.closed) this.logger?.warn?.(error.message)
     }
     proc.on('error', () => fail(new Error(tr('k1599'))))
@@ -256,15 +270,38 @@ export class Worker {
   }
 
   async _stopChild(timeoutMs) {
-    for (const call of this.calls.values()) call.abort()
+    for (const call of [...this.calls.values()]) {
+      try { call.abort() } catch { /* ignore abort errors during shutdown */ }
+    }
     const proc = this.child
     if (!proc) return
-    const done = new Promise(resolve => proc.once('close', resolve))
-    try { proc.stdin.end() } catch { /* ignore closed pipe */ }
+    if (proc.exitCode !== undefined && proc.exitCode !== null) {
+      if (this.child === proc) this.child = undefined
+      return
+    }
+    let onDone
+    const done = new Promise(resolve => {
+      let settled = false
+      onDone = () => {
+        if (settled) return
+        settled = true
+        proc.off?.('close', onDone)
+        proc.off?.('error', onDone)
+        resolve()
+      }
+      proc.once?.('close', onDone)
+      proc.once?.('error', onDone)
+    })
+    try { proc.stdin?.end?.() } catch { /* ignore closed pipe */ }
     const timer = setTimeout(() => {
-      try { proc.kill() } catch { /* ignore already exited child */ }
+      try { proc.kill?.() } catch { onDone?.() }
     }, timeoutMs)
-    try { await done } finally { clearTimeout(timer) }
+    timer.unref?.()
+    try { await done } finally {
+      clearTimeout(timer)
+      proc.off?.('close', onDone)
+      proc.off?.('error', onDone)
+    }
   }
 
   async restart() {

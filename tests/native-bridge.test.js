@@ -293,16 +293,43 @@ describe('Real DSH 0.4.0-rc.2 + Real iCode Native Bridge E2E', { skip: skipReaso
       async listModels(provider) {
         return [{ provider, id: 'std-model', name: 'Standard Model', inputModalities: ['text'] }]
       }
+      async resolveModel(provider, model) {
+        return {
+          provider,
+          id: model,
+          name: 'Standard Model',
+          inputModalities: ['text'],
+          reasoning: {
+            efforts: [
+              { id: 'low', name: 'Low' },
+              { id: 'medium', name: 'Medium' },
+              { id: 'high', name: 'High' },
+              { id: 'max', name: 'Max' },
+            ],
+            defaultEffort: 'medium',
+          },
+        }
+      }
       async *stream(options) {
         stdAdapterCalls.push({
           provider: options.provider,
           model: options.model,
+          reasoningEffort: options.reasoningEffort,
           sessionId: options.sessionId,
           messages: options.messages,
         })
-        yield { type: 'block-start', index: 0, blockType: 'text' }
-        yield { type: 'text-delta', index: 0, text: 'STD-DIRECT-OK' }
-        yield { type: 'block-end', index: 0, block: { type: 'text', text: 'STD-DIRECT-OK' } }
+        if (options.reasoningEffort) {
+          yield { type: 'block-start', index: 0, blockType: 'reasoning' }
+          yield { type: 'reasoning-delta', index: 0, text: `THINK-${options.reasoningEffort}` }
+          yield { type: 'block-end', index: 0, block: { type: 'reasoning', text: `THINK-${options.reasoningEffort}` } }
+          yield { type: 'block-start', index: 1, blockType: 'text' }
+          yield { type: 'text-delta', index: 1, text: 'STD-DIRECT-OK' }
+          yield { type: 'block-end', index: 1, block: { type: 'text', text: 'STD-DIRECT-OK' } }
+        } else {
+          yield { type: 'block-start', index: 0, blockType: 'text' }
+          yield { type: 'text-delta', index: 0, text: 'STD-DIRECT-OK' }
+          yield { type: 'block-end', index: 0, block: { type: 'text', text: 'STD-DIRECT-OK' } }
+        }
         yield { type: 'usage', usage: { inputTokens: 12, outputTokens: 4 } }
         yield { type: 'finish', reason: { kind: 'stop' } }
       }
@@ -1433,6 +1460,77 @@ describe('Real DSH 0.4.0-rc.2 + Real iCode Native Bridge E2E', { skip: skipReaso
       disposePrompt?.()
       disposeDynamic?.()
       await graftHandle.dispose()
+    }
+  })
+
+  test('14. Switching from a broken iCode model (HTTP 400) to a DSH model with reasoningEffort=max and back to working iCode succeeds cleanly', async () => {
+    const modelHandle = await ctx.agents.create({
+      meta: { cwd: fx.cwd },
+      agentOptions: { provider: 'icode', model: 'ic-test' },
+      setup: async agentCtx => {
+        await ctx.agentPresets.mount(agentCtx, 'icode')
+      },
+    })
+    const modelAgent = modelHandle.agent
+    try {
+      // Turn 1: simulate a broken iCode model returning HTTP 400 (like Trae CN qwen4-max error).
+      fx.model.failures = [{ trigger: 'trigger broken model', status: 400, remaining: 5 }]
+      modelAgent.followup(dsh.createUserMessage({
+        content: [{ type: 'text', text: 'trigger broken model' }],
+        source: { kind: 'user' },
+      }))
+      await modelAgent.whenIdle()
+      const errEvents = (await modelAgent.session.readEvents()).filter(e => e?.type === 'error' || e?.type === 'turn/end')
+      assert.ok(errEvents.length > 0, 'broken model turn should settle cleanly')
+
+      // Turn 2: switch in DSH native model picker to a DSH provider model with reasoningEffort='max'.
+      const stdCallsBefore = stdAdapterCalls.length
+      modelAgent.model.select({ provider: 'std-test', model: 'std-model', reasoningEffort: 'max' })
+      modelAgent.followup(dsh.createUserMessage({
+        content: [{ type: 'text', text: 'test reasoning effort on DSH model' }],
+        source: { kind: 'user' },
+      }))
+      await modelAgent.whenIdle()
+
+      const proxiedCalls = stdAdapterCalls.slice(stdCallsBefore)
+      assert.ok(proxiedCalls.length >= 1, 'real chrys must route DSH-provider turns through DshLlmProxy to std-test')
+      assert.equal(proxiedCalls[0].provider, 'std-test')
+      assert.equal(proxiedCalls[0].model, 'std-model')
+      assert.equal(proxiedCalls[0].reasoningEffort, 'max', 'DSH reasoningEffort=max must reach DSH LLM adapter')
+      assert.equal(proxiedCalls[0].sessionId, undefined, 'DshLlmProxy must not leak sessionId into re-entrant stream')
+
+      const assistantTextsAfterDsh = (await modelAgent.session.readEvents())
+        .filter(e => e?.type === 'assistant/message')
+        .map(e => extractText(e.data?.message?.content ?? e.data?.content))
+        .join('\n')
+      assert.match(assistantTextsAfterDsh, /STD-DIRECT-OK/, 'iCode turn must return DSH model response instead of sticking on broken model')
+
+      // Synthetic __dsh__ / __effort__ profiles must never leak into public model catalog.
+      const listed = await ctx.llm.listModels('icode')
+      assert.ok(!listed.some(m => String(m.id).startsWith('__dsh__:') || String(m.id).startsWith('__effort__:')), 'synthetic profiles must stay hidden')
+
+      // Turn 3: switch back to a working iCode model (ic-alt) and verify it runs cleanly on fx.model.
+      const fxCallsBefore = fx.model.calls.length
+      fx.model.sample = { prompt: 'confirm switched back to ic-alt', answer: 'BACK-TO-ICODE-ALT-OK' }
+      modelAgent.model.select({ provider: 'icode', model: 'ic-alt' })
+      modelAgent.followup(dsh.createUserMessage({
+        content: [{ type: 'text', text: 'confirm switched back to ic-alt' }],
+        source: { kind: 'user' },
+      }))
+      await modelAgent.whenIdle()
+
+      const altCalls = fx.model.calls.slice(fxCallsBefore)
+      assert.ok(altCalls.length >= 1, 'switching back to working iCode model ic-alt must call iCode LLM')
+      assert.equal(altCalls[altCalls.length - 1].model, 'ic-alt')
+      const assistantTextsAfterAlt = (await modelAgent.session.readEvents())
+        .filter(e => e?.type === 'assistant/message')
+        .map(e => extractText(e.data?.message?.content ?? e.data?.content))
+        .join('\n')
+      assert.match(assistantTextsAfterAlt, /BACK-TO-ICODE-ALT-OK/)
+    } finally {
+      fx.model.failures = []
+      fx.model.sample = null
+      await modelHandle.dispose()
     }
   })
 })

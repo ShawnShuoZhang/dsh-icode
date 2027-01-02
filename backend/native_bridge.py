@@ -20,6 +20,7 @@ import asyncio
 import base64
 import importlib
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,7 +31,12 @@ import i18n
 import references
 import reports
 import support
-from engine import Chat
+from engine import (
+    Chat,
+    is_synthetic_model_id,
+    resolve_dsh_proxy_profile,
+    resolve_effort_profile,
+)
 from helpers import safe_err_message, to_plain
 from interactions import normalized_question_answers
 from journal import now
@@ -39,7 +45,8 @@ from tools_bridge import DshProvider
 
 VALID_MODES = frozenset({"manual", "auto", "bypass"})
 VALID_ENGINES = frozenset({"dsh", "icode"})
-_REASONING_EFFORTS = ("low", "medium", "high")
+_REASONING_EFFORTS = ("low", "medium", "high", "max")
+_SAFE_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,256}$")
 _MAX_DSH_INSTRUCTION_ENTRIES = 64
 _MAX_DSH_INSTRUCTION_CHARS = 65536
 _MAX_DSH_RUNTIME_CONTEXT_CHARS = 32768
@@ -169,11 +176,26 @@ def _kernel():
     return importlib.import_module("chrys.kernel")
 
 
+def _validate_session_id(session_id: str) -> str:
+    if (
+        not isinstance(session_id, str)
+        or not session_id
+        or session_id in (".", "..")
+        or ".." in session_id
+        or "/" in session_id
+        or "\\" in session_id
+        or "\x00" in session_id
+        or not _SAFE_SESSION_ID_RE.fullmatch(session_id)
+    ):
+        raise ValueError("Invalid sessionId")
+    return session_id
+
+
 def _require_session_id(req: dict[str, Any]) -> str:
     session_id = req.get("sessionId")
     if not isinstance(session_id, str) or not session_id.strip():
         raise ValueError("Missing sessionId")
-    return session_id.strip()
+    return _validate_session_id(session_id.strip())
 
 
 def _positive_int(value: Any) -> int | None:
@@ -291,8 +313,8 @@ def _normalize_bridge_answers(event: Any, raw_answers: Any):
         if "selected" in first or "custom" in first:
             rows = [
                 {
-                    "id": str(row.get("id", i)) if isinstance(row, dict) else str(i),
-                    "selected": row.get("selected", []) if isinstance(row, dict) else [],
+                    "id": str(row["id"]) if isinstance(row, dict) and row.get("id") is not None else str(i),
+                    "selected": (row.get("selected") or []) if isinstance(row, dict) else [],
                     "custom": row.get("custom") if isinstance(row, dict) else None,
                 }
                 for i, row in enumerate(raw_answers)
@@ -301,8 +323,8 @@ def _normalize_bridge_answers(event: Any, raw_answers: Any):
         if "values" in first or "note" in first:
             rows = [
                 {
-                    "values": row.get("values", []) if isinstance(row, dict) else [],
-                    "note": row.get("note", "") if isinstance(row, dict) else "",
+                    "values": (row.get("values") or []) if isinstance(row, dict) else [],
+                    "note": ("" if row.get("note") is None else row.get("note")) if isinstance(row, dict) else "",
                 }
                 for row in raw_answers
             ]
@@ -614,8 +636,9 @@ class BindingStore:
         if req_mode:
             entry["mode"] = req_mode
         self._apply_model_refs(entry, req)
-        if isinstance(req.get("syncedDshMsgIds"), list):
-            entry["syncedDshMsgIds"] = _merge_synced_ids(entry.get("syncedDshMsgIds"), req["syncedDshMsgIds"])
+        incoming_sync = _merge_synced_ids(req.get("syncedDshMsgIds"), req.get("syncedMsgIds"))
+        if incoming_sync:
+            entry["syncedDshMsgIds"] = _merge_synced_ids(entry.get("syncedDshMsgIds"), incoming_sync)
         set_default = req.get("setDefault") is True
         if set_default:
             self.app.spaces.state["dshDefaultEngine"] = engine
@@ -631,12 +654,15 @@ class BindingStore:
         }
         return payload, set_default
 
-    def record_sync(self, session_id: str, req: dict[str, Any]) -> dict[str, Any]:
+    def record_sync(self, session_id: str, req: dict[str, Any], *, skip_increment: bool = False) -> dict[str, Any]:
         entry = self.ensure_entry(session_id)
-        entry["syncedDshMsgIds"] = _merge_synced_ids(entry.get("syncedDshMsgIds"), req.get("syncedDshMsgIds"))
+        incoming_ids = _merge_synced_ids(req.get("syncedDshMsgIds"), req.get("syncedMsgIds"))
+        entry["syncedDshMsgIds"] = _merge_synced_ids(entry.get("syncedDshMsgIds"), incoming_ids)
         raw_handoffs = req.get("contextHandoffs")
         if isinstance(raw_handoffs, int) and not isinstance(raw_handoffs, bool) and raw_handoffs >= 0:
             entry["contextHandoffs"] = max(_safe_handoff_count(entry.get("contextHandoffs")), raw_handoffs)
+        elif req.get("incrementHandoff") is True and not skip_increment:
+            entry["contextHandoffs"] = _safe_handoff_count(entry.get("contextHandoffs")) + 1
         self._apply_model_refs(entry, req)
         self._save_safely("persist context sync")
         return {
@@ -645,6 +671,15 @@ class BindingStore:
             "syncedCount": len(entry.get("syncedDshMsgIds") or []),
             "contextHandoffs": _safe_handoff_count(entry.get("contextHandoffs")),
         }
+
+    def ensure_handoffs_at_least(self, session_id: str, target: int) -> bool:
+        entry = self.ensure_entry(session_id)
+        current = _safe_handoff_count(entry.get("contextHandoffs"))
+        if target > current:
+            entry["contextHandoffs"] = target
+            self._save_safely("persist handoff count")
+            return True
+        return False
 
     def increment_handoffs(self, session_id: str) -> None:
         entry = self.ensure_entry(session_id)
@@ -666,16 +701,26 @@ class BindingStore:
 
     def persist(self, chat: Any) -> None:
         existing = self.get(chat.id)
+        persisted_model = chat.model
+        if is_synthetic_model_id(persisted_model):
+            existing_model = existing.get("model") if isinstance(existing, dict) else None
+            if isinstance(existing_model, str) and existing_model and not is_synthetic_model_id(existing_model):
+                persisted_model = existing_model
+            else:
+                persisted_model = self.app.default_model
         updates = {
             "nativeId": chat.native_id,
             "cwd": chat.cwd,
-            "model": chat.model,
+            "model": persisted_model,
             "agent": chat.preset,
             "mode": chat.mode,
         }
-        if getattr(chat, "custom_title", ""):
-            updates["customTitle"] = chat.custom_title
         merged = {**(existing or {}), **updates}
+        custom_title = getattr(chat, "custom_title", "")
+        if isinstance(custom_title, str) and custom_title:
+            merged["customTitle"] = custom_title
+        else:
+            merged.pop("customTitle", None)
         changed = False
         if existing != merged:
             self.entries[chat.id] = merged
@@ -890,6 +935,8 @@ class _TurnState:
     answered: bool = False
     answer_chunks: list[str] = field(default_factory=list)
     pending_sync_ids: list[str] | None = None
+    handoff_target: int | None = None
+    handoff_credited: bool = False
 
 
 _BRIDGE_ACTIONS = ActionRouter(
@@ -925,15 +972,21 @@ async def _bridge_set_engine(bridge: NativeBridge, req: dict[str, Any]):
     engine = _normalize_engine(req.get("engine"))
     if not engine:
         raise ValueError("不支持的引擎类型，请选择 dsh 或 icode。")
+    raw_mode = req.get("mode")
+    req_mode = _normalize_mode(raw_mode)
+    if raw_mode is not None and raw_mode != "" and req_mode is None:
+        raise ValueError("不支持的审批模式")
     chat = bridge.app.chats.get(session_id)
-    if chat and chat.running:
-        raise ValueError("请等待当前任务完成后再切换引擎。")
-    req_mode = _normalize_mode(req.get("mode"))
-    payload, set_default = bridge.store.set_engine(session_id, engine, req)
-    if req_mode and chat is not None and not chat.running and chat.mode != req_mode:
+    if chat is not None:
         async with chat.lock:
-            await chat.set_mode(req_mode)
+            if chat.running:
+                raise ValueError("请等待当前任务完成后再切换引擎。")
+            if req_mode and chat.mode != req_mode:
+                await chat.set_mode(req_mode)
+            payload, set_default = bridge.store.set_engine(session_id, engine, req)
             bridge.store.persist(chat)
+    else:
+        payload, set_default = bridge.store.set_engine(session_id, engine, req)
     bridge.app.stream_hub.emit_event("icode/engine-changed", [payload])
     if set_default:
         bridge.app.stream_hub.emit_event("icode/default-engine", [{"engine": engine}])
@@ -942,15 +995,24 @@ async def _bridge_set_engine(bridge: NativeBridge, req: dict[str, Any]):
 
 @_BRIDGE_ACTIONS.handle("recordSync")
 def _bridge_record_sync(bridge: NativeBridge, req: dict[str, Any]):
-    return bridge.store.record_sync(_require_session_id(req), req)
+    session_id = _require_session_id(req)
+    active_state = bridge._turn_states.get(session_id)
+    skip_increment = False
+    if req.get("incrementHandoff") is True and active_state is not None and active_state.handoff_credited:
+        active_state.handoff_credited = False
+        skip_increment = True
+    return bridge.store.record_sync(session_id, req, skip_increment=skip_increment)
 
 
 @_BRIDGE_ACTIONS.handle("bind")
 async def _bridge_bind(bridge: NativeBridge, req: dict[str, Any]):
+    session_id = _require_session_id(req)
     chat = await bridge.ensure_chat(
-        req["sessionId"],
+        session_id,
         cwd=req.get("cwd"),
         model=req.get("model"),
+        dsh_proxy=req.get("dshProxy"),
+        reasoning_effort=req.get("reasoningEffort"),
         agent=req.get("agent"),
         mode=req.get("mode"),
         title=req.get("title"),
@@ -961,22 +1023,29 @@ async def _bridge_bind(bridge: NativeBridge, req: dict[str, Any]):
 
 @_BRIDGE_ACTIONS.handle("state")
 async def _bridge_state(bridge: NativeBridge, req: dict[str, Any]):
-    sid = req.get("sessionId")
+    raw_sid = req.get("sessionId")
+    if raw_sid is not None and not isinstance(raw_sid, str):
+        raise ValueError("Invalid sessionId")
+    sid = raw_sid.strip() if isinstance(raw_sid, str) and raw_sid.strip() else None
+    if sid is not None:
+        _validate_session_id(sid)
     chat = await bridge.resolve_chat(sid) if sid else None
     return await bridge.state_snapshot(chat, session_id=sid, mode=req.get("mode"))
 
 
 @_BRIDGE_ACTIONS.handle("setMode")
 async def _bridge_set_mode(bridge: NativeBridge, req: dict[str, Any]):
+    session_id = _require_session_id(req)
     mode = _normalize_mode(req.get("mode"))
     if not mode:
         raise ValueError("不支持的审批模式")
-    chat = await bridge.ensure_chat(req["sessionId"], cwd=req.get("cwd"))
+    chat = await bridge.ensure_chat(session_id, cwd=req.get("cwd"))
     async with chat.lock:
         await chat.set_mode(mode)
         bridge.store.persist(chat)
-    bridge.app.stream_hub.emit_event("icode/bridge-state", [{"sessionId": chat.id, "mode": chat.mode}])
-    return await bridge.broadcast_state(chat)
+    snap = await bridge.state_snapshot(chat)
+    bridge.app.stream_hub.emit_event("icode/bridge-state", [snap])
+    return snap
 
 
 @_BRIDGE_ACTIONS.handle("setTitle")
@@ -985,16 +1054,21 @@ async def _bridge_set_title(bridge: NativeBridge, req: dict[str, Any]):
     cleaned = str(req.get("title") or "").strip()[:140]
     custom = req.get("custom") is not False
     chat = await bridge.resolve_chat(session_id)
-    bridge.store.set_title(session_id, cleaned, custom=custom, has_chat=chat is not None)
     if chat is not None:
-        await bridge.apply_title(chat, cleaned, custom=custom)
-        bridge.store.persist(chat)
+        async with chat.lock:
+            await bridge.apply_title(chat, cleaned, custom=custom)
+            bridge.store.set_title(session_id, cleaned, custom=custom, has_chat=True)
+            bridge.store.persist(chat)
+            native_id = chat.native_id
+    else:
+        bridge.store.set_title(session_id, cleaned, custom=custom, has_chat=False)
+        native_id = None
     return {
         "ok": True,
         "sessionId": session_id,
         "title": cleaned,
         "custom": custom,
-        "nativeId": chat.native_id if chat is not None else None,
+        "nativeId": native_id,
     }
 
 
@@ -1008,46 +1082,67 @@ async def _bridge_set_cwd(bridge: NativeBridge, req: dict[str, Any]):
     if not folder.is_dir():
         raise ValueError("目标目录不存在")
     cwd_str = str(folder)
-    bridge.store.set_cwd(session_id, cwd_str)
     chat = await bridge.resolve_chat(session_id)
-    if chat is not None and not chat.running:
-        try:
-            same_dir = Path(chat.cwd).resolve() == folder
-        except OSError:
-            same_dir = chat.cwd == cwd_str
-        if not same_dir:
-            async with chat.lock:
+    if chat is not None:
+        async with chat.lock:
+            if chat.running:
+                raise ValueError("请等待当前任务完成或停止任务后再操作。")
+            try:
+                same_dir = Path(chat.cwd).resolve() == folder
+            except OSError:
+                same_dir = chat.cwd == cwd_str
+            if not same_dir:
                 if chat.host or chat.native_id:
                     await chat.move({"cwd": cwd_str, "confirm": True})
                 else:
                     chat.cwd = cwd_str
                     bridge.app.spaces.mapping.pop(session_id, None)
                     bridge.store.ensure_workspace(session_id, chat.cwd)
-                bridge.store.persist(chat)
+            cwd_str = chat.cwd
+            bridge.store.persist(chat)
+    else:
+        bridge.store.set_cwd(session_id, cwd_str)
     return {"ok": True, "sessionId": session_id, "cwd": cwd_str}
 
 
 @_BRIDGE_ACTIONS.handle("unbind")
 async def _bridge_unbind(bridge: NativeBridge, req: dict[str, Any]):
-    session_id = str(req.get("sessionId") or "").strip()
-    if not session_id:
+    raw_sid = req.get("sessionId")
+    if raw_sid is not None and not isinstance(raw_sid, str):
+        raise ValueError("Invalid sessionId")
+    if not isinstance(raw_sid, str) or not raw_sid.strip():
         return {"ok": True, "removed": False}
-    chat = bridge.app.chats.pop(session_id, None)
-    if chat is not None:
-        try:
-            await chat.shutdown()
-        except Exception as exc:
-            bridge.app.debug("bridge/unbind shutdown failed:", type(exc).__name__, safe_err_message(exc)[:160])
-    bridge.store.unbind(session_id)
+    session_id = _validate_session_id(raw_sid.strip())
+    async with bridge._bind_lock:
+        if hasattr(bridge.app, "tools") and hasattr(bridge.app.tools, "cancel_for_session"):
+            bridge.app.tools.cancel_for_session(session_id, reason="Session unbound")
+        turn_task = bridge._turn_tasks.get(session_id)
+        if turn_task is not None and not turn_task.done():
+            active_chat = bridge.app.chats.get(session_id)
+            if active_chat is not None:
+                active_chat.stopping = True
+            turn_task.cancel()
+            try:
+                await asyncio.wait_for(asyncio.shield(turn_task), timeout=2.0)
+            except (asyncio.CancelledError, TimeoutError, Exception):
+                pass
+        chat = bridge.app.chats.pop(session_id, None)
+        if chat is not None:
+            try:
+                await chat.shutdown()
+            except Exception as exc:
+                bridge.app.debug("bridge/unbind shutdown failed:", type(exc).__name__, safe_err_message(exc)[:160])
+        bridge.store.unbind(session_id)
     return {"ok": True, "removed": True, "sessionId": session_id}
 
 
 @_BRIDGE_ACTIONS.handle("setAgent")
 async def _bridge_set_agent(bridge: NativeBridge, req: dict[str, Any]):
+    session_id = _require_session_id(req)
     agent = req.get("agent")
     if not isinstance(agent, str) or agent not in bridge.app.agents:
         raise ValueError("请选择可用的本地 iCode Agent")
-    chat = await bridge.ensure_chat(req["sessionId"], cwd=req.get("cwd"))
+    chat = await bridge.ensure_chat(session_id, cwd=req.get("cwd"))
     async with chat.lock:
         await chat.switch_agent(agent)
         bridge.store.persist(chat)
@@ -1056,10 +1151,15 @@ async def _bridge_set_agent(bridge: NativeBridge, req: dict[str, Any]):
 
 @_BRIDGE_ACTIONS.handle("setModel")
 async def _bridge_set_model(bridge: NativeBridge, req: dict[str, Any]):
-    model = _normalize_model_id(bridge.app, req.get("model"))
+    session_id = _require_session_id(req)
+    model = bridge._resolve_requested_model(
+        req.get("model"),
+        dsh_proxy=req.get("dshProxy"),
+        reasoning_effort=req.get("reasoningEffort"),
+    )
     if not model:
         raise ValueError("请在会话空闲时选择可用的 iCode 模型")
-    chat = await bridge.ensure_chat(req["sessionId"], cwd=req.get("cwd"))
+    chat = await bridge.ensure_chat(session_id, cwd=req.get("cwd"))
     async with chat.lock:
         await bridge.apply_model_selection(chat, model)
         bridge.store.persist(chat)
@@ -1091,6 +1191,8 @@ class NativeBridge:
         self.pending_replies: dict[tuple[str, str], tuple[Chat, Any]] = {}
         self._bind_lock = asyncio.Lock()
         self._stream_chats: dict[str, Chat] = {}
+        self._turn_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._turn_states: dict[str, _TurnState] = {}
         self._llm_tasks: dict[str, asyncio.Task[Any]] = {}
 
     @property
@@ -1142,7 +1244,116 @@ class NativeBridge:
             self.app.debug("list_sessions fallback failed:", type(exc).__name__, safe_err_message(exc)[:120])
             return None
 
-    async def _sync_chat_options(self, chat: Chat, *, mode=None, agent=None, model=None) -> None:
+    def _resolve_requested_model(
+        self,
+        req_or_model: Any = None,
+        *,
+        dsh_proxy: Any = None,
+        reasoning_effort: Any = None,
+    ) -> str | None:
+        if isinstance(req_or_model, dict):
+            model = req_or_model.get("model")
+            if dsh_proxy is None:
+                dsh_proxy = req_or_model.get("dshProxy")
+            if reasoning_effort is None:
+                reasoning_effort = req_or_model.get("reasoningEffort")
+        else:
+            model = req_or_model
+
+        if isinstance(dsh_proxy, dict):
+            base_url = dsh_proxy.get("baseUrl")
+            api_key = dsh_proxy.get("apiKey")
+            route_model = dsh_proxy.get("routeModel")
+            if (
+                isinstance(base_url, str) and base_url.strip()
+                and isinstance(api_key, str) and api_key.strip()
+                and isinstance(route_model, str) and route_model.strip()
+            ):
+                eff = dsh_proxy.get("reasoningEffort")
+                if (
+                    not (isinstance(eff, str) and eff.strip())
+                    and isinstance(reasoning_effort, str)
+                    and reasoning_effort.strip()
+                ):
+                    dsh_proxy = {**dsh_proxy, "reasoningEffort": reasoning_effort.strip()}
+                return resolve_dsh_proxy_profile(self.app, dsh_proxy)
+
+        base = _normalize_model_id(self.app, model)
+        if not base:
+            return None
+        if isinstance(reasoning_effort, str) and reasoning_effort.strip():
+            return resolve_effort_profile(self.app, base, reasoning_effort.strip())
+        return base
+
+    async def _switch_chat_model_safely(self, chat: Chat, target_model: str) -> None:
+        """Switch *chat* (and live host) to *target_model*, resetting a wedged host on any failure."""
+        has_host = chat.host is not None
+        has_engine = has_host and hasattr(chat.host, "engine")
+        active_profile = (
+            getattr(chat.host.engine, "active_model_profile", None)
+            if has_engine
+            else None
+        )
+        active_host_model = getattr(active_profile, "id", None) if active_profile is not None else None
+        target_profile = self.app.models.get(target_model)
+        synthetic_profile_updated = (
+            has_engine
+            and active_profile is not None
+            and target_profile is not None
+            and is_synthetic_model_id(target_model)
+            and active_profile != target_profile
+        )
+        needs_switch = (
+            target_model != chat.model
+            or (has_engine and active_host_model != target_model)
+            or synthetic_profile_updated
+        )
+        if not needs_switch:
+            return
+
+        if has_host:
+            try:
+                await chat.switch_host_model(chat.host, target_model)
+                if hasattr(chat.host, "engine"):
+                    post_profile = getattr(chat.host.engine, "active_model_profile", None)
+                    post_id = getattr(post_profile, "id", None) if post_profile is not None else None
+                    if post_id != target_model:
+                        raise ValueError(f"Host active model stayed on {post_id!r}, expected {target_model!r}")
+                chat.sync_choices(model=target_model)
+            except Exception as exc:
+                self.app.debug(
+                    "Model switch failed on live host; resetting host for clean start:",
+                    target_model,
+                    type(exc).__name__,
+                    safe_err_message(exc)[:160],
+                )
+                try:
+                    await chat.shutdown()
+                except Exception as shutdown_exc:
+                    self.app.debug(
+                        "Host shutdown during model reset failed:",
+                        type(shutdown_exc).__name__,
+                        safe_err_message(shutdown_exc)[:160],
+                    )
+                    chat.host = None
+                if hasattr(chat, "sync_choices"):
+                    chat.sync_choices(model=target_model)
+                chat.model = target_model
+        else:
+            if hasattr(chat, "sync_choices"):
+                chat.sync_choices(model=target_model)
+            chat.model = target_model
+
+    async def _sync_chat_options(
+        self,
+        chat: Chat,
+        *,
+        mode=None,
+        agent=None,
+        model=None,
+        dsh_proxy=None,
+        reasoning_effort=None,
+    ) -> None:
         """Apply validated mode/agent/model updates without duplicating transition logic."""
         req_mode = _normalize_mode(mode)
         if req_mode and req_mode != chat.mode:
@@ -1158,29 +1369,33 @@ class NativeBridge:
             else:
                 chat.preset = req_agent
 
-        req_model = _normalize_model_id(self.app, model)
-        if req_model and req_model != chat.model and not chat.running:
-            if chat.host:
-                await chat.switch_host_model(chat.host, req_model)
-                chat.sync_choices(model=req_model)
-            else:
-                chat.model = req_model
+        target_model = self._resolve_requested_model(
+            model,
+            dsh_proxy=dsh_proxy,
+            reasoning_effort=reasoning_effort,
+        )
+        if target_model and not chat.running:
+            await self._switch_chat_model_safely(chat, target_model)
 
-    async def apply_model_selection(self, chat: Chat, model: str) -> None:
+    async def apply_model_selection(
+        self,
+        chat: Chat,
+        model: str,
+        *,
+        dsh_proxy: Any = None,
+        reasoning_effort: Any = None,
+    ) -> None:
         """Apply an explicit model selection while holding ``chat.lock``."""
         if chat.running:
             raise ValueError("请在会话空闲时选择可用的 iCode 模型")
-        if chat.host:
-            if model != chat.model:
-                await chat.switch_host_model(chat.host, model)
-            chat.sync_choices(model=model)
-        elif chat.blank or not chat.native_id:
-            chat.sync_choices(model=model)
-        else:
-            try:
-                await chat.select(model)
-            except ValueError:
-                chat.sync_choices(model=model)
+        target_model = self._resolve_requested_model(
+            model,
+            dsh_proxy=dsh_proxy,
+            reasoning_effort=reasoning_effort,
+        ) or (model if isinstance(model, str) and model in self.app.models else None)
+        if not target_model:
+            raise ValueError("请在会话空闲时选择可用的 iCode 模型")
+        await self._switch_chat_model_safely(chat, target_model)
 
     async def broadcast_state(self, chat: Chat) -> dict[str, Any]:
         snap = await self.state_snapshot(chat)
@@ -1189,8 +1404,9 @@ class NativeBridge:
 
     async def resolve_chat(self, session_id: Any) -> Chat | None:
         """Return an existing or dshBindings-hydrated Chat without creating an unbound session."""
-        if not isinstance(session_id, str) or not session_id:
+        if not isinstance(session_id, str) or not session_id.strip():
             return None
+        session_id = _validate_session_id(session_id.strip())
         if session_id in self.app.chats:
             return self.app.chats[session_id]
         if not self.store.has_chat_binding(session_id):
@@ -1255,7 +1471,12 @@ class NativeBridge:
         else:
             resolved_cwd = str(Path.cwd())
 
-        bound_model = _normalize_model_id(self.app, binding.get("model"))
+        raw_bound_model = binding.get("model")
+        bound_model = (
+            _normalize_model_id(self.app, raw_bound_model)
+            if not is_synthetic_model_id(raw_bound_model)
+            else None
+        )
         resolved_model = req_model or bound_model or self.app.default_model
 
         bound_agent = binding.get("agent") if binding.get("agent") in self.app.agents else None
@@ -1300,6 +1521,8 @@ class NativeBridge:
         *,
         cwd=None,
         model=None,
+        dsh_proxy=None,
+        reasoning_effort=None,
         agent=None,
         mode=None,
         title=None,
@@ -1307,11 +1530,15 @@ class NativeBridge:
     ) -> Chat:
         if not isinstance(session_id, str) or not session_id.strip():
             raise ValueError("Missing sessionId")
-        session_id = session_id.strip()
+        session_id = _validate_session_id(session_id.strip())
         if getattr(self.app.spaces, "snapshot", None) is None:
             await self.app.spaces.refresh()
 
-        req_model = _normalize_model_id(self.app, model)
+        req_model = self._resolve_requested_model(
+            model,
+            dsh_proxy=dsh_proxy,
+            reasoning_effort=reasoning_effort,
+        )
         req_agent = agent if isinstance(agent, str) and agent in self.app.agents else None
         req_mode = _normalize_mode(mode)
         req_title = title.strip()[:140] if isinstance(title, str) and title.strip() else None
@@ -1338,9 +1565,23 @@ class NativeBridge:
 
         # Apply any requested updates under chat.lock (outside _bind_lock) so
         # concurrent bridge/turn or bridge/setMode calls cannot race.
-        if mode is not None or agent is not None or model is not None or req_title:
+        if (
+            mode is not None
+            or agent is not None
+            or model is not None
+            or dsh_proxy is not None
+            or reasoning_effort is not None
+            or req_title
+        ):
             async with chat.lock:
-                await self._sync_chat_options(chat, mode=mode, agent=agent, model=model)
+                await self._sync_chat_options(
+                    chat,
+                    mode=mode,
+                    agent=agent,
+                    model=model,
+                    dsh_proxy=dsh_proxy,
+                    reasoning_effort=reasoning_effort,
+                )
                 if req_title:
                     if title_custom and req_title != chat.custom_title:
                         await self.apply_title(chat, req_title, custom=True)
@@ -1355,7 +1596,7 @@ class NativeBridge:
         return {
             "defaultModel": self.app.default_model,
             "defaultAgent": self.app.default_agent,
-            "models": [_model_entry(m) for m in self.app.models.values()],
+            "models": [_model_entry(m) for m in self.app.models.values() if not is_synthetic_model_id(m.id)],
             "agents": self.app.presets(),
         }
 
@@ -1383,7 +1624,7 @@ class NativeBridge:
             "defaultMode": effective_mode,
             "mode": effective_mode,
             "agents": self.app.presets(),
-            "models": [_model_entry(m) for m in self.app.models.values()],
+            "models": [_model_entry(m) for m in self.app.models.values() if not is_synthetic_model_id(m.id)],
             **self._sandbox_meta(),
             **self.store.engine_meta(session_id),
         }
@@ -1413,7 +1654,7 @@ class NativeBridge:
             "title": chat.title or "",
             "customTitle": chat.custom_title or "",
             "agents": self.app.presets(),
-            "models": [_model_entry(m) for m in self.app.models.values()],
+            "models": [_model_entry(m) for m in self.app.models.values() if not is_synthetic_model_id(m.id)],
             "running": bool(chat.running),
             "pendingCount": len(chat.pending),
             "branch": branch_name,
@@ -1429,10 +1670,14 @@ class NativeBridge:
 
     def on_stream_closed(self, stream_id: str | None) -> None:
         chat = self._stream_chats.get(stream_id) if stream_id is not None else None
-        if chat is not None and chat.running:
-            task = asyncio.create_task(self._cancel_safely(chat))
-            self.app.ops.add(task)
-            task.add_done_callback(self.app.ops.discard)
+        if chat is not None:
+            if hasattr(self.app, "tools") and hasattr(self.app.tools, "cancel_for_session"):
+                self.app.tools.cancel_for_session(chat.id, reason="Bridge stream closed")
+            if chat.running:
+                chat.stopping = True
+                task = asyncio.create_task(self._cancel_safely(chat))
+                self.app.ops.add(task)
+                task.add_done_callback(self.app.ops.discard)
         llm_task = self._llm_tasks.get(stream_id) if stream_id is not None else None
         if llm_task is not None and not llm_task.done():
             llm_task.cancel()
@@ -1582,16 +1827,26 @@ class NativeBridge:
         body = "\n".join(filter(None, [effective_prompt, *extra_lines]))
         return body, None
 
+    def _emit_session_status(self, chat: Any, running: bool) -> None:
+        if hasattr(chat, "notify"):
+            chat.notify("status", chat.id, running)
+        else:
+            self.app.publish("$events", {"type": "emit", "event": "api-session/status", "args": [chat.id, running]})
+
     async def _setup_turn(self, state: _TurnState, session_id: str, req: dict[str, Any]) -> tuple[str, list[Any] | None]:
         chat = await self.ensure_chat(
             session_id,
             cwd=req.get("cwd"),
             model=req.get("model"),
+            dsh_proxy=req.get("dshProxy"),
+            reasoning_effort=req.get("reasoningEffort"),
             agent=req.get("agent"),
             mode=req.get("mode"),
             title=req.get("title"),
             title_custom=bool(req.get("titleCustom")),
         )
+        if state.stream_id not in self.app.streams:
+            raise asyncio.CancelledError()
         state.chat = chat
 
         # Hold chat.lock only during short setup, never across the streaming turn loop,
@@ -1604,14 +1859,19 @@ class NativeBridge:
                 mode=req.get("mode"),
                 agent=req.get("agent"),
                 model=req.get("model"),
+                dsh_proxy=req.get("dshProxy"),
+                reasoning_effort=req.get("reasoningEffort"),
             )
             chat.running = True
             chat.stopping = False
             state.marked_running = True
             self._stream_chats[state.stream_id] = chat
             chat.interaction_delegate = state.delegate
+            self._emit_session_status(chat, True)
 
             await chat.start()
+            if state.stream_id not in self.app.streams or chat.stopping or self.app.chats.get(chat.id) is not chat:
+                raise asyncio.CancelledError()
             raw_turn_title = req.get("title")
             if isinstance(raw_turn_title, str) and raw_turn_title.strip() and chat.native_id:
                 if req.get("titleCustom") is True:
@@ -1628,11 +1888,19 @@ class NativeBridge:
             except ValueError:
                 refs = ""
 
+            if state.stream_id not in self.app.streams or chat.stopping or self.app.chats.get(chat.id) is not chat:
+                raise asyncio.CancelledError()
+
             dsh_instructions = _sanitize_dsh_instructions(req.get("dshInstructions"))
             dsh_runtime_context = _sanitize_dsh_runtime_context(req.get("dshRuntimeContext"))
+            raw_dsh_tools = [
+                t for t in (req.get("dshTools") or [])
+                if isinstance(t, dict) and isinstance(t.get("name"), str) and t["name"]
+            ]
+            filtered_dsh_tools = chat.selected_tools(raw_dsh_tools)
             provider = DshProvider(
                 self.app.tools,
-                req.get("dshTools") or [],
+                filtered_dsh_tools,
                 chat.media,
                 refs,
                 cwd=chat.cwd,
@@ -1644,17 +1912,18 @@ class NativeBridge:
             )
             provider.install(chat.host)
             state.dsh_exposed = set(provider.exposed_names)
-            raw_sync = req.get("syncedDshMsgIds")
-            state.pending_sync_ids = raw_sync if isinstance(raw_sync, list) else None
+            incoming_sync = _merge_synced_ids(req.get("syncedDshMsgIds"), req.get("syncedMsgIds"))
+            state.pending_sync_ids = incoming_sync or None
             return body, prepared_contents
 
     def _open_turn_event_stream(
         self,
-        chat: Chat,
+        state: _TurnState,
         req: dict[str, Any],
         body: str,
         prepared_contents: list[Any] | None,
     ):
+        chat = state.chat
         ev = _ev()
         is_retry = bool(req.get("retry"))
         if not is_retry and self.app.save_history and str(req.get("prompt") or "").strip():
@@ -1672,9 +1941,9 @@ class NativeBridge:
             prepared_contents=prepared_contents,
         )
         events = chat.host.iter_turn_events(message)
-        raw_handoff = req.get("contextHandoff")
-        if isinstance(raw_handoff, str) and raw_handoff.strip():
-            self.store.increment_handoffs(chat.id)
+        if state.handoff_target is not None:
+            if self.store.ensure_handoffs_at_least(chat.id, state.handoff_target):
+                state.handoff_credited = True
         return events
 
     @staticmethod
@@ -1837,7 +2106,10 @@ class NativeBridge:
 
         if chat.stopping or (outcome is not None and outcome.kind == "cancelled"):
             status = "cancelled"
-        elif outcome is not None and outcome.kind != "end_turn":
+        elif outcome is None:
+            status = "error"
+            error_msg = "iCode turn ended without outcome"
+        elif outcome.kind != "end_turn":
             status = "error"
             err_obj = getattr(outcome, "error", None)
             error_msg = getattr(err_obj, "message", None) or str(err_obj or "iCode turn failed")
@@ -1848,7 +2120,7 @@ class NativeBridge:
                 state.emit({"type": "delta", "channel": "answer", "text": final_text})
 
         if status == "completed":
-            if state.pending_sync_ids:
+            if state.pending_sync_ids and self.app.chats.get(chat.id) is chat:
                 self.store.merge_synced_ids(chat.id, state.pending_sync_ids)
             await self._record_buddy_turn()
 
@@ -1863,6 +2135,8 @@ class NativeBridge:
         self._stream_chats.pop(state.stream_id, None)
         chat = state.chat
         if chat is not None and state.marked_running:
+            if hasattr(self.app, "tools") and hasattr(self.app.tools, "cancel_for_session"):
+                self.app.tools.cancel_for_session(chat.id, reason="iCode turn ended")
             chat.clear_questions(turn_only=False)
             self._clear_chat_pending_replies(chat)
             if chat.interaction_delegate is state.delegate:
@@ -1872,12 +2146,15 @@ class NativeBridge:
             chat.sleeps.clear()
             chat.paused.clear()
             chat.pause_ids.clear()
+            chat.injections.clear()
             chat.wait_id = ""
             chat.running = False
             chat.updated = now()
             if chat.native_id:
                 chat.loaded = False
-            self.store.persist(chat)
+            if self.app.chats.get(chat.id) is chat:
+                self.store.persist(chat)
+            self._emit_session_status(chat, False)
         if state.stream_id in self.app.streams:
             self.app.send(kind="end", id=state.stream_id)
             self.app.streams.pop(state.stream_id, None)
@@ -1889,14 +2166,40 @@ class NativeBridge:
             return
         self.app.streams[stream_id] = ("bridge/turn", session_id)
         emit = self._stream_emitter(stream_id)
+        existing_task = self._turn_tasks.get(session_id)
+        if existing_task is not None and not existing_task.done():
+            emit({
+                "type": "turn-end",
+                "status": "error",
+                "finalText": "",
+                "error": i18n.translate("请等待当前任务完成或停止任务后再操作。"),
+            })
+            if stream_id in self.app.streams:
+                self.app.send(kind="end", id=stream_id)
+                self.app.streams.pop(stream_id, None)
+            return
+        raw_handoff = req.get("contextHandoff")
+        has_handoff = isinstance(raw_handoff, str) and bool(raw_handoff.strip())
+        handoff_target = (
+            _safe_handoff_count((self.store.get(session_id) or {}).get("contextHandoffs")) + 1
+            if has_handoff
+            else None
+        )
         state = _TurnState(
             stream_id=stream_id,
             delegate=NativeInteractionDelegate(self.app, self.pending_replies, emit),
             emit=emit,
+            handoff_target=handoff_target,
         )
+        current_task = asyncio.current_task()
+        if current_task is not None:
+            self._turn_tasks[session_id] = current_task
+        self._turn_states[session_id] = state
         try:
             body, prepared_contents = await self._setup_turn(state, session_id, req)
-            events = self._open_turn_event_stream(state.chat, req, body, prepared_contents)
+            if stream_id not in self.app.streams or (state.chat is not None and state.chat.stopping):
+                raise asyncio.CancelledError()
+            events = self._open_turn_event_stream(state, req, body, prepared_contents)
             await self._stream_turn_events(state, events)
             await self._finalize_turn(state)
         except asyncio.CancelledError:
@@ -1911,6 +2214,10 @@ class NativeBridge:
             })
         finally:
             self._cleanup_turn(state)
+            if current_task is not None and self._turn_tasks.get(session_id) is current_task:
+                self._turn_tasks.pop(session_id, None)
+            if self._turn_states.get(session_id) is state:
+                self._turn_states.pop(session_id, None)
 
     def _resolve_llm_profile(self, req: dict[str, Any]) -> Any:
         model_id = _normalize_model_id(self.app, req.get("model")) or (
@@ -2015,6 +2322,11 @@ class NativeBridge:
             self._llm_tasks.pop(stream_id, None)
 
     def shutdown(self) -> None:
+        for task in list(self._turn_tasks.values()):
+            if not task.done():
+                task.cancel()
+        self._turn_tasks.clear()
+        self._turn_states.clear()
         for task in list(self._llm_tasks.values()):
             if not task.done():
                 task.cancel()

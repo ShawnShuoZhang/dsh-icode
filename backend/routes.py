@@ -326,21 +326,43 @@ def _global_tools_view(ctx: RpcContext, sid: str) -> dict:
     """Expose and persist DSH tool filters for unbound / welcome sessions."""
     key_id = sid or "__global__"
     tools = ctx.tools or []
+    spaces = ctx.app.spaces
     if ctx.req.get("save"):
         require_confirm(ctx.req)
         names = {t["name"] for t in tools}
-        allow = names if ctx.req.get("all") is True else set(ctx.req.get("main", []))
-        if not allow <= names:
+        raw_main = ctx.req.get("main", [])
+        raw_children = ctx.req.get("children", [])
+        if ctx.req.get("all") is not True and (
+            not isinstance(raw_main, list) or not all(isinstance(x, str) for x in raw_main)
+        ):
+            raise ValueError("工具列表参数无效。")
+        if not isinstance(raw_children, list) or not all(isinstance(x, str) for x in raw_children):
+            raise ValueError("工具列表参数无效。")
+        allow = names if ctx.req.get("all") is True else set(raw_main)
+        child = set(raw_children)
+        if not child <= allow <= names:
             raise ValueError("工具列表已变化，请刷新后再选择。")
         if ctx.req.get("all") is True:
-            ctx.app.spaces.tool_filters.pop(key_id, None)
+            if key_id != "__global__" and "__global__" in spaces.tool_filters:
+                spaces.tool_filters[key_id] = sorted(names)
+            else:
+                spaces.tool_filters.pop(key_id, None)
         else:
-            ctx.app.spaces.tool_filters[key_id] = sorted(allow)
-        ctx.app.spaces.save()
-    enabled = ctx.app.spaces.tool_filters.get(key_id)
+            spaces.tool_filters[key_id] = sorted(allow)
+        spaces.save()
+    enabled = spaces.tool_filters.get(key_id)
+    if enabled is None and key_id != "__global__":
+        enabled = spaces.tool_filters.get("__global__")
     active = {t["name"] for t in tools} if enabled is None else set(enabled)
+    is_all = enabled is None or (
+        key_id != "__global__"
+        and key_id in spaces.tool_filters
+        and "__global__" in spaces.tool_filters
+        and bool(tools)
+        and active >= {t["name"] for t in tools}
+    )
     return {
-        "all": key_id not in ctx.app.spaces.tool_filters,
+        "all": is_all,
         "items": [
             {
                 "key": t["name"],
@@ -426,8 +448,10 @@ def _register_session_query_routes(router: RpcRouter) -> None:
         return await references.collect(ctx.chat, ctx.req["mention"])
 
     @router.command("session/monitor")
-    @session_route(history=True)
-    def session_monitor(ctx: RpcContext):
+    @session_route()
+    async def session_monitor(ctx: RpcContext):
+        if not ctx.chat.running:
+            await ctx.chat.history()
         return ctx.chat.monitor()
 
     @router.command("session/jobLog")

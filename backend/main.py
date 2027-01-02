@@ -57,7 +57,7 @@ from chrys.service.profiles.models.resolver import resolve_active_profile  # noq
 from chrys.service.profiles.models.schema import is_model_profile_selectable  # noqa: E402
 from chrys.service.state.store import JsonFileStateStore  # noqa: E402
 from configuration import Configuration  # noqa: E402
-from engine import Chat  # noqa: E402
+from engine import Chat, is_synthetic_model_id  # noqa: E402
 from flows import Flows  # noqa: E402
 from management import Management  # noqa: E402
 from migration import Migration  # noqa: E402
@@ -138,22 +138,30 @@ class Backend:
 
     async def reload_catalogs(self, loaded=None):
         loaded = loaded or load_settings(workdir=Path.cwd())
-        ar, mr = AgentProfileRegistry(), ModelProfileRegistry()
+        ar = AgentProfileRegistry()
         ar.load_all()
-        mr.load_all()
-        self.model_registry = mr
+        if self.model_registry is not None:
+            mr_view = self.model_registry.reload_base()
+            mr_view.load_all()
+            self.model_registry.install_reload(mr_view)
+            mr = self.model_registry
+        else:
+            mr = ModelProfileRegistry()
+            mr.load_all()
+            self.model_registry = mr
         self.agents = {a.name: a for a in ar.list_profiles() if not a.acp}
         self.save_history = loaded.settings.prompt_history_enabled
         self.settings = loaded.settings
         self.models = {m.id: m for m in mr.list_profiles() if is_model_profile_selectable(m)}
+        real_models = [mid for mid in self.models if not is_synthetic_model_id(mid)]
         agent = resolve_launch_profile(ar, loaded.settings.default_agent)
         self.default_agent = agent.name if agent and agent.name in self.agents else next(iter(self.agents), "Code")
         try:
             self.default_model = resolve_active_profile(mr, loaded.settings).id
         except (KeyError, ValueError, RuntimeError):
-            self.default_model = next(iter(self.models), "")
-        if self.default_model not in self.models:
-            self.default_model = next(iter(self.models), "")
+            self.default_model = real_models[0] if real_models else ""
+        if self.default_model not in self.models or is_synthetic_model_id(self.default_model):
+            self.default_model = real_models[0] if real_models else ""
 
     @staticmethod
     def _chat_is_busy(chat):
@@ -186,16 +194,48 @@ class Backend:
         if chat and self._chat_is_busy(chat):
             return
         sid = chat.id if chat else self.spaces.aliases.get(meta.session_id, "icode-" + meta.session_id)
+        existing = chat or self.chats.get(sid)
+        if existing and self._chat_is_busy(existing):
+            return
         self.spaces.assign(meta, sid)
         if chat and chat.updated == ms_timestamp(meta.updated_at):
             return
-        path = meta.primary_cwd or str(Path.cwd())
-        model = meta.model_profile_id if meta.model_profile_id in self.models else self.default_model
-        previous = chat
-        chat = Chat(self, sid, path, model, meta.agent_profile or self.default_agent, meta)
-        binding = self.native_bridge.bindings.get(sid)
-        if isinstance(binding, dict) and binding.get("mode") in ("manual", "auto", "bypass"):
+        raw_binding = self.native_bridge.bindings.get(sid)
+        binding = raw_binding if isinstance(raw_binding, dict) else {}
+
+        raw_cwd = binding.get("cwd")
+        if isinstance(raw_cwd, str) and raw_cwd.strip() and Path(raw_cwd).is_dir():
+            path = raw_cwd
+        else:
+            path = meta.primary_cwd or str(Path.cwd())
+
+        raw_model = binding.get("model")
+        norm_model = raw_model.strip() if isinstance(raw_model, str) else ""
+        if norm_model and norm_model not in self.models:
+            norm_model = norm_model.removeprefix("icode/")
+        if norm_model in self.models and not is_synthetic_model_id(norm_model):
+            model = norm_model
+        elif meta.model_profile_id in self.models and not is_synthetic_model_id(meta.model_profile_id):
+            model = meta.model_profile_id
+        else:
+            model = self.default_model
+
+        raw_agent = binding.get("agent")
+        if isinstance(raw_agent, str) and raw_agent in self.agents:
+            agent = raw_agent
+        elif meta.agent_profile and meta.agent_profile in self.agents:
+            agent = meta.agent_profile
+        else:
+            agent = meta.agent_profile or self.default_agent
+
+        previous = existing
+        chat = Chat(self, sid, path, model, agent, meta)
+        if binding.get("mode") in ("manual", "auto", "bypass"):
             chat.mode = binding["mode"]
+        raw_custom_title = binding.get("customTitle")
+        if isinstance(raw_custom_title, str) and raw_custom_title.strip():
+            chat.custom_title = raw_custom_title.strip()[:140]
+            chat.title = chat.custom_title
         if previous:
             self._copy_web_state(previous, chat)
         self.chats[sid] = chat
@@ -251,7 +291,8 @@ class Backend:
         """Return display metadata only. Profile ids remain the selection values."""
         return [
             {"id": m.id, "name": m.name or m.model_id or m.id, "model": m.model_id}
-            for m in self.models.values() if not vision or m.vision
+            for m in self.models.values()
+            if not is_synthetic_model_id(m.id) and (not vision or m.vision)
         ]
 
     def models_catalog(self):
@@ -333,8 +374,14 @@ class Backend:
         cwd_text = raw_cwd.strip() if isinstance(raw_cwd, str) else ""
         cwd = cwd_text if cwd_text and Path(cwd_text).is_dir() else str(Path.cwd())
         mode = self.new_chat_mode if self.settings is not None else "manual"
+        eff_sid = sid or "__global__"
+        def _fallback_selected_tools(tools):
+            enabled = self.spaces.tool_filters.get(eff_sid)
+            if enabled is None and eff_sid != "__global__":
+                enabled = self.spaces.tool_filters.get("__global__")
+            return list(tools) if enabled is None else [s for s in tools if s["name"] in enabled]
         return SimpleNamespace(
-            id=sid or "__global__",
+            id=eff_sid,
             native_id=None,
             cwd=cwd,
             preset=self.default_agent,
@@ -352,7 +399,7 @@ class Backend:
             jobs={},
             hooks=[],
             logs=[],
-            selected_tools=list,
+            selected_tools=_fallback_selected_tools,
         )
 
     resolve_chat_or_global = resolve_optional_chat

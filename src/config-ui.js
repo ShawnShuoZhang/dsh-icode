@@ -55,15 +55,15 @@
   }
   Object.assign(api.panel,{control,columns,jsonValue})
 
-  const modelFields=[
-    [tr('k0293'),[
+  const getModelFields=()=>[
+    ['basic',tr('k0293'),[
       ['id',tr('k0294')],['name',tr('k0295')],['provider',tr('k0296'),'providers'],['api_style',tr('k0297'),'styles'],
       ['base_url',tr('k0298')],['api_key',tr('k0299'),'password'],['model_id',tr('k0300')],
       ['max_context_tokens',tr('k0301')],['max_output_tokens',tr('k0302')]]],
-    [tr('k0303'),[
+    ['capabilities',tr('k0303'),[
       ['stream',tr('k0304')],['vision',tr('k0305')],['stream_requires_finish_reason',tr('k0306')],
       ['auto_interleaved_thinking',tr('k0307')],['thinking_block_binding',tr('k0308'),'thinking']]],
-    [tr('k0309'),[
+    ['network',tr('k0309'),[
       ['http_connect_timeout',tr('k0310')],['http_read_timeout',tr('k0311')],
       ['http_max_retries',tr('k0312')],['verify_ssl',tr('k0313')],['bypass_proxy',tr('k0314')],
       ['http_headers',tr('k0315'),'password'],['chat_options',tr('k0316'),'jsonText']]],
@@ -86,11 +86,11 @@
   }
   function modelEditor({data,key,marker},catalog,discover,test){
     const controls={},found=stack()
-    const fields=modelFields.map(([label,items])=>card(title(label),columns(items.map(([k,description,kind])=>{
+    const fields=getModelFields().map(([groupKey,label,items])=>card(title(label),columns(items.map(([k,description,kind])=>{
       const c=controls[k]=control(description,data[k],{number:typeof data[k]==='number',secret:kind==='password',
         list:catalog[kind],disabled:k==='id'&&!!key,multi:kind==='jsonText'?5:0,marker})
       return c.node
-    })),label===tr('k0293')?row(button(tr('k0324'),async()=>{
+    })),groupKey==='basic'?row(button(tr('k0324'),async()=>{
       if(!confirm(tr('k0325')))return
       const response=await discover(read())
       const choices=select(response.items)
@@ -173,11 +173,11 @@
     return {node:columns(...options.map(({id,box})=>row(box.node,code(id)))),
       read:()=>options.filter(i=>i.box.box.checked).map(i=>i.id)}
   }
-  const ruleChoices=[['auto',tr('k0355')],['require',tr('k0356')],['skip',tr('k0357')]]
+  const getRuleChoices=()=>[['auto',tr('k0355')],['require',tr('k0356')],['skip',tr('k0357')]]
   function approvalRules(values){
     const list=repeated(Object.entries(values),tr('k0358'),([key='',val='require']=[])=>{
       const kind=input(tr('k0359'),key)
-      const rule=select(ruleChoices,val)
+      const rule=select(getRuleChoices(),val)
       rule.setAttribute('aria-label',tr('k0360'))
       return {compact:true,node:[kind,rule],read:()=>[kind.value.trim(),rule.value]}
     })
@@ -245,7 +245,7 @@
       ['tools',tr('k0390'),title(tr('k0391')),
         fieldFor('tools.builtins',tr('k0391'),{editor:v=>toolPacks(catalog,v)}),
         small(tr('k0392')),
-        title(tr('k0393')),row(fieldFor('approval.default',tr('k0394'),{list:ruleChoices}),
+        title(tr('k0393')),row(fieldFor('approval.default',tr('k0394'),{list:getRuleChoices()}),
           fieldFor('approval.user_can_override',tr('k0395'))),
         fieldFor('approval.overrides',tr('k0396'),{editor:approvalRules}),
         more(tr('k0397'),json('tools.shell_filter',tr('k0398'),null,3),
@@ -283,14 +283,15 @@
   }
 
   function profilePage(type){
-    const agent=type==='agent',page=agent?'agents':'models',label=agent?'Agent':tr('k0266')
-    return async({call,show,go,edit,duplicate,section,session,args,run})=>{
+    const agent=type==='agent',page=agent?'agents':'models'
+    return async({call,show,go,edit,duplicate,section,sessionId,args,run})=>{
+      const label=agent?'Agent':tr('k0266')
       const info=await call('config/profiles')
       const list=info[page]
       const open=(opts={})=>go(page,opts)
       const selectProfile=async key=>{
-        if(agent)await session('agent',{agent:key})
-        else await session('selectModel',{model:key,provider:'icode'})
+        if(agent)await call('bridge/setAgent',{sessionId,agent:key})
+        else await call('bridge/setModel',{sessionId,model:key})
         await open()
         const profile=list.find(r=>r.key===key)
         notify(tr('k0423')+(profile?.name||profile?.model||key))

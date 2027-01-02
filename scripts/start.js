@@ -72,8 +72,8 @@ export async function run(args = process.argv.slice(2)) {
       const nativeToolsUrl = pathToFileURL(join(root, 'src', 'icode-native-tools.js')).href
       mkdirSync(dir, {recursive:true})
       const patchText = readFileSync(join(root, 'cordis.patch.yml'), 'utf8')
-        .replace(/^(\s*name:\s*)dsh-icode(\r?)$/m, '$1' + JSON.stringify(entryUrl) + '$2')
-        .replace(/^(\s*name:\s*)dsh-icode\/native-tools(\r?)$/m, '$1' + JSON.stringify(nativeToolsUrl) + '$2')
+        .replace(/^(\s*name:\s*)dsh-icode(\r?)$/m, (_match, prefix, eol) => prefix + JSON.stringify(entryUrl) + eol)
+        .replace(/^(\s*name:\s*)dsh-icode\/native-tools(\r?)$/m, (_match, prefix, eol) => prefix + JSON.stringify(nativeToolsUrl) + eol)
       writeFileSync(path, patchText)
       overlay.push('--patch', path)
     }

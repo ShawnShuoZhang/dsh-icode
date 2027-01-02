@@ -68,7 +68,8 @@
     return stop
   }
   window.addEventListener('icode:buddy',event=>{
-    const {petted,petId}=event.detail
+    const detail=event.detail||{}
+    const {petted,petId}=detail
     if(petted&&(petId?petId!==localPet:performance.now()-petAt>=2000))playPet()
     else render()
   })
@@ -304,10 +305,23 @@
       node.style.visibility='visible'
     }
 
-    const schedule=()=>{if(!raf)raf=requestAnimationFrame(place)}
+    const schedule=()=>{
+      if(!raf){
+        raf=typeof requestAnimationFrame==='function'?requestAnimationFrame(place):(place(),0)
+      }
+    }
     const observer=new ResizeObserver(schedule)
     for(const el of [viewport,content,card,seat,node])if(el)observer.observe(el)
-    const seatMutation=typeof MutationObserver==='function'?new MutationObserver(schedule):null
+    let mutationRaf=0
+    const onMutation=records=>{
+      if(!records.some(r=>r.target!==node&&!node.contains(r.target)))return
+      if(!mutationRaf){
+        mutationRaf=typeof requestAnimationFrame==='function'
+          ?requestAnimationFrame(()=>{mutationRaf=0;schedule()})
+          :(schedule(),0)
+      }
+    }
+    const seatMutation=typeof MutationObserver==='function'?new MutationObserver(onMutation):null
     if(seatMutation){
       const root=content||viewport
       seatMutation.observe(root,{childList:true,subtree:true})
@@ -317,7 +331,15 @@
     on(viewport,'scroll',schedule,{passive:true})
     bindBuddyDrag(node,card,viewport,content,on,schedule,dragState)
     place()
-    return ()=>{events.abort();observer.disconnect();seatMutation?.disconnect();cancelAnimationFrame(raf)}
+    return ()=>{
+      events.abort()
+      observer.disconnect()
+      seatMutation?.disconnect()
+      if(typeof cancelAnimationFrame==='function'){
+        cancelAnimationFrame(raf)
+        cancelAnimationFrame(mutationRaf)
+      }
+    }
   }
   api.buddyFloat={mount,animate,bindReply,pet,displayReply,moved:()=>!!position,reset:()=>save(null)}
 })()

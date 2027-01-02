@@ -21,11 +21,13 @@ import {
   normalizeUsage,
   parseMaybeJsonArgs,
   safeCall,
+  sanitizeJson,
   sessionCwdOf,
 } from './bridge-utils.js'
 import { IcodeEngineSwitcher } from './icode-engine-switcher.js'
 import { FALLBACK_NATIVE_TOOL, NATIVE_TOOL_NAMES, mapNativeToolCall } from './icode-native-tools.js'
 import { DshSessionSync } from './icode-session-sync.js'
+import { isProxySignal } from './dsh-llm-proxy.js'
 import { workingDirectory } from './worker.js'
 
 export { extractDshInstructions, extractLatestRuntimeContext, extractStepContextUpdates }
@@ -38,6 +40,10 @@ function isToolEvent(event) {
   return event?.type === 'dsh-tool-call' || event?.type === 'native-tool-start'
 }
 
+function isTerminalEvent(event) {
+  return event?.type === 'turn-end' || event?.type === '__stream-end' || event?.type === '__stream-fail'
+}
+
 export class IcodeTurnBridge {
   constructor(ctx, worker, options = {}) {
     this.ctx = ctx
@@ -47,6 +53,7 @@ export class IcodeTurnBridge {
       ? options.getToolsConfig
       : () => options.toolsConfig || {}
     this.safeMode = options.safeMode === true
+    this.dshLlmProxy = options.dshLlmProxy ?? null
     this._onDispose = typeof options.onDispose === 'function' ? options.onDispose : null
     this.activeTurns = new Map()
     this.sessionMeta = new Map()
@@ -57,6 +64,7 @@ export class IcodeTurnBridge {
       runWithPresetSyncGuard: (sid, fn) => this.sessionSync.runWithPresetSyncGuard(sid, fn),
       recordPermissionSnapshot: (sid, agent) => this.sessionSync.recordDshPermissionSnapshot(sid, agent),
       pushTitle: (sid, agent) => this.sessionSync.pushDshTitleIfPresent(sid, agent),
+      hydrateMode: (sid, mode) => this.sessionSync.hydratePersistedMode(sid, mode),
     }
     this.switcher = new IcodeEngineSwitcher(ctx, worker, {
       logger: this.logger,
@@ -70,6 +78,7 @@ export class IcodeTurnBridge {
     this.sessionSync = new DshSessionSync(ctx, worker, {
       logger: this.logger,
       switcher: this.switcher,
+      dshLlmProxy: this.dshLlmProxy,
       isInstalled: () => this._installed,
       isTurnActive: sessionId => this.activeTurns.has(sessionId),
       resolveCwd: agent => this._resolveCwd(agent),
@@ -239,7 +248,7 @@ export class IcodeTurnBridge {
       this.cleanupTurn(sessionId, 'Session closed', { sendCancel: true })
     }
     this.switcher.forgetSession(sessionId)
-    this.sessionSync.forgetSession(sessionId, { unbind: false })
+    this.sessionSync.forgetSession(sessionId, { unbind: false, preserveExplicitMode: true })
     this.sessionMeta.delete(sessionId)
   }
 
@@ -324,6 +333,7 @@ export class IcodeTurnBridge {
   }
 
   interceptStream(options, next) {
+    if (isProxySignal(options?.signal)) return next()
     if (options?.purpose !== undefined) return next()
     const agents = safeCall(() => this.ctx?.get?.('agents'))
     const agent = safeCall(() => agents?.currentInitiator?.())
@@ -370,6 +380,17 @@ export class IcodeTurnBridge {
   _ensureNativeWaiter(turn, callId) {
     let waiter = turn.nativeWaiters.get(callId)
     if (waiter) return waiter
+    if (turn.terminalReason !== null) {
+      const outcome = { isError: true, result: turn.terminalReason }
+      waiter = {
+        promise: Promise.resolve(outcome),
+        resolve() {},
+        settled: true,
+        outcome,
+      }
+      turn.nativeWaiters.set(callId, waiter)
+      return waiter
+    }
     const deferred = Promise.withResolvers()
     waiter = {
       promise: deferred.promise,
@@ -675,7 +696,16 @@ export class IcodeTurnBridge {
       remaining -= serialized.bytesUsed
       content.push(serialized.part)
     }
-    const meta = result.meta !== undefined && result.meta !== null ? result.meta : undefined
+    let meta
+    if (result.meta !== undefined && result.meta !== null) {
+      try {
+        const sanitized = sanitizeJson(result.meta)
+        const encoded = JSON.stringify(sanitized)
+        if (encoded !== undefined) meta = JSON.parse(encoded)
+      } catch {
+        meta = undefined
+      }
+    }
     if (content.some(p => p.type !== 'text') || meta !== undefined) {
       return { result: { content, ...(meta !== undefined ? { meta } : {}) } }
     }
@@ -754,6 +784,18 @@ export class IcodeTurnBridge {
     turn.queue.close()
   }
 
+  _commitPendingSync(turn) {
+    const pending = turn?.pendingSyncCommit
+    if (!pending) return
+    turn.pendingSyncCommit = null
+    this.switcher.commitIcodeTurnStart(
+      turn.sessionId,
+      pending.handoff,
+      pending.messages,
+      pending.newUserMessages,
+    )
+  }
+
   async _openTurn(agent, options, signal) {
     const sessionId = agent.id
     const messages = Array.isArray(options?.messages) ? options.messages : []
@@ -772,6 +814,9 @@ export class IcodeTurnBridge {
       producedMsgIds: new Set(),
       seenMessageCount: messages.length,
       lastUsage: null,
+      terminalReason: null,
+      terminalStatus: null,
+      pendingSyncCommit: null,
       done: false,
     }
     const newUserMessages = this._extractNewUserMessages(messages, turn.seenMessageIds)
@@ -779,22 +824,41 @@ export class IcodeTurnBridge {
     signal?.throwIfAborted()
 
     const handoff = this.switcher.prepareIcodeTurnHandoff(sessionId, messages, newUserMessages)
+    const syncedDshMsgIds = this.switcher.collectTurnSyncIds(handoff, messages, newUserMessages)
     const dshTools = this._computeDshTools(options?.tools)
     const dshInstructions = extractDshInstructions(options)
     const dshRuntimeContext = extractLatestRuntimeContext(messages)
     const cwd = this._resolveCwd(agent)
-    const model = options?.provider === 'icode' ? options.model : undefined
+    const provider = typeof options?.provider === 'string' ? options.provider.trim() : ''
+    const rawModel = typeof options?.model === 'string' ? options.model.trim() : ''
+    const reasoningEffort = typeof options?.reasoningEffort === 'string' && options.reasoningEffort.trim()
+      ? options.reasoningEffort.trim()
+      : undefined
+    let model
+    let dshProxy
+    if (provider === 'icode' && rawModel) {
+      model = rawModel
+    } else if (provider && provider !== 'icode' && rawModel && this.dshLlmProxy) {
+      dshProxy = await this.dshLlmProxy.prepareRoute(sessionId, {
+        provider,
+        model: rawModel,
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+      })
+      signal?.throwIfAborted()
+    }
     const effectiveMode = this.sessionSync.recordDshPermissionSnapshot(sessionId, agent)
     const dshTitle = this.sessionSync.readDshTitle(agent)
+    const metaModel = model || (dshProxy ? `${provider}/${rawModel}` : undefined)
     this._rememberSessionMeta(sessionId, {
       sessionId,
       cwd,
-      ...(model ? { model } : {}),
+      ...(metaModel ? { model: metaModel } : {}),
       ...(dshTitle?.title
         ? { title: dshTitle.title, titleCustom: dshTitle.custom }
         : (this.sessionMeta.get(sessionId)?.title ? { title: this.sessionMeta.get(sessionId).title } : {})),
     })
 
+    turn.pendingSyncCommit = { handoff, messages, newUserMessages }
     this.activeTurns.set(sessionId, turn)
     BridgeRegistry.register(agent, this)
     turn.closeStream = this.worker.open(
@@ -803,10 +867,13 @@ export class IcodeTurnBridge {
         sessionId,
         cwd,
         ...(model ? { model } : {}),
+        ...(model && reasoningEffort ? { reasoningEffort } : {}),
+        ...(dshProxy ? { dshProxy } : {}),
         ...(effectiveMode ? { mode: effectiveMode } : {}),
         ...(dshTitle?.title ? { title: dshTitle.title, titleCustom: dshTitle.custom } : {}),
         prompt: payload.prompt,
         ...(handoff.text ? { contextHandoff: handoff.text } : {}),
+        ...(syncedDshMsgIds.length > 0 ? { syncedDshMsgIds } : {}),
         images: payload.images,
         files: payload.files,
         dshTools,
@@ -819,26 +886,40 @@ export class IcodeTurnBridge {
           if (this._dispatchOutOfBandEvent(turn, cwd, event)) return
           if (event.type === 'turn-end') {
             const reason = event.error || event.message || (event.status === 'cancelled' ? 'Cancelled' : 'iCode turn ended')
+            if (turn.terminalReason === null) {
+              turn.terminalReason = reason
+              turn.terminalStatus = event.status || 'completed'
+            }
             this._settleNativeWaiters(turn, reason)
           }
           turn.queue.push(event)
         },
         end: () => {
-          this._settleNativeWaiters(turn, 'iCode turn stream ended')
+          const reason = 'iCode turn stream ended'
+          if (turn.terminalReason === null) {
+            turn.terminalReason = reason
+            turn.terminalStatus = 'ended'
+          }
+          this._settleNativeWaiters(turn, reason)
           turn.queue.push({ type: '__stream-end' })
         },
         fail: error => {
-          this._settleNativeWaiters(turn, error?.message || String(error || 'iCode turn failed'))
+          const reason = error?.message || String(error || 'iCode turn failed')
+          if (turn.terminalReason === null) {
+            turn.terminalReason = reason
+            turn.terminalStatus = 'failed'
+          }
+          this._settleNativeWaiters(turn, reason)
           turn.queue.push({ type: '__stream-fail', error })
         },
       },
     )
 
-    this.switcher.commitIcodeTurnStart(sessionId, handoff, messages, newUserMessages)
     return turn
   }
 
   async _continueTurn(turn, options, signal) {
+    this._commitPendingSync(turn)
     const messages = Array.isArray(options?.messages) ? options.messages : []
     this.switcher.recordStepMessages(turn.sessionId, messages)
 
@@ -875,7 +956,14 @@ export class IcodeTurnBridge {
       } catch (error) {
         wirePayload = { error: error?.message || String(error), modelVisible: true }
       }
-      this.worker.sendToolResult(pending.bridgeId, wirePayload)
+      try {
+        this.worker.sendToolResult(pending.bridgeId, wirePayload)
+      } catch (error) {
+        this.worker.sendToolResult(pending.bridgeId, {
+          error: error?.message || String(error),
+          modelVisible: true,
+        })
+      }
     }
   }
 
@@ -910,14 +998,20 @@ export class IcodeTurnBridge {
 
   async _collectToolBatch(turn, firstEvent, signal) {
     const batch = [firstEvent]
+    if (turn.terminalReason !== null) {
+      return { aborted: false, batch }
+    }
     const deadline = Date.now() + COALESCE_WINDOW_MS
     while (true) {
       const peek = await turn.queue.nextWithTimeout(deadline - Date.now(), signal)
       if (peek.kind === 'aborted') return { aborted: true, batch }
       if (peek.kind !== 'item') break
-      if (isToolEvent(peek.value)) batch.push(peek.value)
-      else {
+      if (isToolEvent(peek.value)) {
+        batch.push(peek.value)
+        if (turn.terminalReason !== null) break
+      } else {
         turn.queue.unshift(peek.value)
+        if (isTerminalEvent(peek.value)) break
         break
       }
     }
@@ -947,6 +1041,18 @@ export class IcodeTurnBridge {
     const live = this._filterCancelledToolBatch(turn, batch)
     if (live.length === 0) return false
 
+    if (turn.terminalReason !== null) {
+      // Never create new unsettled native waiters or execute DSH tools after
+      // the Python stream already terminated; only emit already-settled native
+      // calls when the turn itself completed cleanly.
+      const allSettledNative = turn.terminalStatus === 'completed'
+        && live.every(({ call, callId }) =>
+          call.type === 'native-tool-start' && turn.nativeWaiters.get(callId)?.settled === true,
+        )
+      if (!allSettledNative) return false
+    }
+
+    this._commitPendingSync(turn)
     const ended = this._flushBlock(state)
     if (ended) yield ended
 
@@ -975,6 +1081,7 @@ export class IcodeTurnBridge {
       yield { type: 'usage', usage: turn.lastUsage }
       turn.lastUsage = null
     }
+    state.finishedStep = true
     yield { type: 'finish', reason: { kind: 'tool-calls' } }
     return true
   }
@@ -1003,6 +1110,10 @@ export class IcodeTurnBridge {
       this.cleanupTurn(sessionId, message, { sendCancel: false })
       yield errorFinish(message)
       return
+    }
+
+    if (event.type === 'turn-end') {
+      this._commitPendingSync(turn)
     }
 
     const ended = this._flushBlock(state)
@@ -1079,7 +1190,8 @@ export class IcodeTurnBridge {
     }
     signal?.addEventListener('abort', onAbort, { once: true })
 
-    const state = { nextIndex: 0, openBlock: null, emittedAnswerText: false }
+    const state = { nextIndex: 0, openBlock: null, emittedAnswerText: false, finishedStep: false }
+    let normalExit = false
 
     try {
       while (true) {
@@ -1087,10 +1199,12 @@ export class IcodeTurnBridge {
         if (next.kind === 'aborted') {
           this.cleanupTurn(sessionId, 'Cancelled', { sendCancel: !cancelRequested })
           yield abortedFinish('Cancelled')
+          normalExit = true
           return
         }
         if (next.kind === 'closed') {
           yield* this._handleQueueClosed(turn, state)
+          normalExit = true
           return
         }
 
@@ -1098,6 +1212,7 @@ export class IcodeTurnBridge {
         if (!event || typeof event !== 'object') continue
 
         if (event.type === 'delta') {
+          this._commitPendingSync(turn)
           yield* this._emitDelta(state, event)
         } else if (event.type === 'discard') {
           const ended = this._flushBlock(state)
@@ -1111,17 +1226,25 @@ export class IcodeTurnBridge {
           if (aborted) {
             this.cleanupTurn(sessionId, 'Cancelled', { sendCancel: !cancelRequested })
             yield abortedFinish('Cancelled')
+            normalExit = true
             return
           }
           const emitted = yield* this._emitToolBatch(turn, state, batch)
-          if (emitted) return
+          if (emitted) {
+            normalExit = true
+            return
+          }
         } else if (event.type === '__stream-fail' || event.type === '__stream-end' || event.type === 'turn-end') {
           yield* this._handleTerminalEvent(turn, state, event, signal)
+          normalExit = true
           return
         }
       }
     } finally {
       signal?.removeEventListener('abort', onAbort)
+      if (!normalExit && !state.finishedStep && !turn.done && this.activeTurns.get(sessionId) === turn) {
+        this.cleanupTurn(sessionId, 'Stream abandoned', { sendCancel: !cancelRequested })
+      }
     }
   }
 }

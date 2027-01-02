@@ -235,7 +235,10 @@ class SessionActions:
     """Methods run on the session object; the RPC layer serializes edits per chat."""
 
     def selected_tools(self, tools):
-        enabled = self.app.spaces.tool_filters.get(self.id)
+        filters = self.app.spaces.tool_filters
+        enabled = filters.get(self.id)
+        if enabled is None:
+            enabled = filters.get("__global__")
         return tools if enabled is None else [s for s in tools if s["name"] in enabled]
 
     def tool_policy(self, req, tools):
@@ -256,13 +259,25 @@ class SessionActions:
             if not child <= allow <= names:
                 raise ValueError("工具列表已变化，请刷新后再选择。")
             if req.get("all") is True:
-                spaces.tool_filters.pop(self.id, None)
+                if "__global__" in spaces.tool_filters:
+                    spaces.tool_filters[self.id] = sorted(names)
+                else:
+                    spaces.tool_filters.pop(self.id, None)
             else:
                 spaces.tool_filters[self.id] = sorted(allow)
             spaces.save()
             self.child_tools = child
         active = {s["name"] for s in self.selected_tools(tools)}
-        return {"all": self.id not in spaces.tool_filters, "items": [
+        effective_filter = spaces.tool_filters.get(self.id)
+        if effective_filter is None:
+            effective_filter = spaces.tool_filters.get("__global__")
+        is_all = effective_filter is None or (
+            self.id in spaces.tool_filters
+            and "__global__" in spaces.tool_filters
+            and bool(tools)
+            and active >= {t["name"] for t in tools}
+        )
+        return {"all": is_all, "items": [
             {"key": t["name"], "name": public_name(t["name"]), "description": t["description"],
              "main": t["name"] in active, "children": t["name"] in self.child_tools} for t in tools]}
 

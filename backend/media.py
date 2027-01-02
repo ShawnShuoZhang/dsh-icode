@@ -54,9 +54,32 @@ def _write_atomic(path: Path, raw: bytes, digest: str) -> None:
                 pass
 
 
+_SAFE_SID_RE = re.compile(r"^[A-Za-z0-9._-]{1,256}$")
+
+
+def _validate_sid(sid) -> str:
+    if (
+        not isinstance(sid, str)
+        or not sid
+        or sid in (".", "..")
+        or ".." in sid
+        or "/" in sid
+        or "\\" in sid
+        or "\x00" in sid
+        or not _SAFE_SID_RE.fullmatch(sid)
+    ):
+        raise ValueError("Invalid sessionId")
+    return sid
+
+
 class Attachments:
     def __init__(self, root, sid):
-        self.root = root / "uploads" / sid
+        safe_sid = _validate_sid(sid)
+        uploads_root = (Path(root) / "uploads").resolve()
+        candidate = (uploads_root / safe_sid).resolve()
+        if not candidate.is_relative_to(uploads_root) or candidate == uploads_root:
+            raise ValueError("Invalid sessionId")
+        self.root = Path(root) / "uploads" / safe_sid
         self.staged = {}
         self.known = {}
         self._lock = threading.Lock()

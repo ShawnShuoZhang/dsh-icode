@@ -413,10 +413,11 @@ class Workspaces:
                 # for the global creation lock while holding chat.lock, so
                 # creation -> chat.lock here cannot invert into a deadlock.
                 try:
-                    await asyncio.wait_for(chat.lock.acquire(), timeout=5)
+                    async with asyncio.timeout(5):
+                        await chat.lock.acquire()
+                        held.append(chat.lock)
                 except TimeoutError as exc:
                     raise ValueError("工作区中的其他操作尚未结束，请稍后重试。") from exc
-                held.append(chat.lock)
             yield
         finally:
             for lock in held:

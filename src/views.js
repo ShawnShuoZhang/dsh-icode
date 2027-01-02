@@ -312,7 +312,7 @@
     })
     show(row(jump('chdir'),small(tr('k1471'))),create,rows)
   }
-  pages.approval=async({args,session,show,call,refresh,live})=>{
+  pages.approval=async({args,session,sessionId,show,call,refresh,live})=>{
     const [state,defaults]=await Promise.all([session('monitor'),call('icode/defaultApproval')])
     if(!live())return
     const modes=[['manual',tr('k0798'),tr('k1472')],['auto',tr('k0799'),tr('k1473')],
@@ -324,7 +324,7 @@
         jump('requests'),jump('grants'),jump('sandbox')),modes.map(([value,label,desc])=>
       choice(label,desc,async()=>{
         if(value!=='manual'&&!window.confirm(tr('k1479')+label+tr('k1480')+desc))return
-        await session('approval',{mode:value})
+        await call('bridge/setMode',{sessionId,mode:value})
         if(live()){close();notify('iCode · '+label)}
       },state.mode===value?tr('k0270'):args===value?tr('k1481'):tr('k1482'))),
       card(title(tr('k1483')),p(tr('k1484')+defaults.newChat+tr('k1485')+defaults.configured+tr('k1486')),

@@ -29,6 +29,7 @@ export class DshSessionSync {
     this.worker = worker
     this.logger = deps.logger ?? ctx?.logger ?? null
     this.switcher = deps.switcher ?? null
+    this.dshLlmProxy = deps.dshLlmProxy ?? null
     this.isInstalled = typeof deps.isInstalled === 'function' ? deps.isInstalled : () => true
     this.isTurnActive = typeof deps.isTurnActive === 'function' ? deps.isTurnActive : () => false
     this.resolveCwd = typeof deps.resolveCwd === 'function' ? deps.resolveCwd : () => ''
@@ -109,15 +110,52 @@ export class DshSessionSync {
     }
   }
 
+  hydratePersistedMode(sessionId, rawMode) {
+    const mode = normalizeApprovalMode(rawMode)
+    if (!sessionId || !mode) return
+    if (this.explicitIcodeMode.has(sessionId)) return
+    const agent = this._agentOf(sessionId)
+    const dsh = agent ? this.readDshPermissionState(agent) : null
+    if (mode === 'auto') {
+      if (!dsh || dsh.mode !== 'bypass') {
+        this.explicitIcodeMode.set(sessionId, 'auto')
+        if (dsh && !this.lastSyncedDshPermission.has(sessionId)) {
+          this.lastSyncedDshPermission.set(sessionId, dsh.key)
+        }
+      }
+      return
+    }
+    if (!dsh || dsh.mode === mode) {
+      this.explicitIcodeMode.set(sessionId, mode)
+      if (dsh && !this.lastSyncedDshPermission.has(sessionId)) {
+        this.lastSyncedDshPermission.set(sessionId, dsh.key)
+      }
+    }
+  }
+
+  _isApprovalPolicyNever(agent) {
+    const session = agent?.session
+    if (!session) return false
+    const approvalSvc = this.ctx?.get?.('approval')
+    const override = safeCall(() => approvalSvc?.overrideOf?.(session))
+    if (override !== undefined && override !== null) return override === 'never'
+    const permissionPresets = this.ctx?.get?.('permissionPresets')
+    const presetApproval = safeCall(() => permissionPresets?.permissionState?.(session))?.approval
+    if (presetApproval === 'never' || approvalSvc?.config?.policy === 'never') return true
+    return false
+  }
+
   resolveEffectiveIcodeMode(agent) {
     if (!agent) return undefined
     const dsh = this.readDshPermissionState(agent)
-    if (!dsh) return this.explicitIcodeMode.get(agent.id)
-    if (
-      this.explicitIcodeMode.has(agent.id)
-      && this.lastSyncedDshPermission.get(agent.id) === dsh.key
-    ) {
-      return this.explicitIcodeMode.get(agent.id)
+    const explicit = this.explicitIcodeMode.get(agent.id)
+    if (!dsh) return explicit
+    if (explicit) {
+      const lastKey = this.lastSyncedDshPermission.get(agent.id)
+      if (lastKey === dsh.key) return explicit
+      if (lastKey === undefined && explicit === 'auto' && dsh.mode !== 'bypass') {
+        return 'auto'
+      }
     }
     return dsh.mode
   }
@@ -163,12 +201,18 @@ export class DshSessionSync {
       if (current !== 'danger-full-access' && safeCall(() => permissionPresets.specOf?.('danger-full-access'))) {
         safeCall(() => permissionPresets.set(agent.session, 'danger-full-access'))
       }
+      if (!this._isApprovalPolicyNever(agent) && typeof agent.session?.append === 'function') {
+        safeCall(() => agent.session.append('approval/policy', { policy: 'never' }))
+      }
       return true
     }
     if (mode === 'manual') {
       if (current !== 'workspace-write' && current !== 'read-only') {
         const target = pickAskPreset(permissionPresets)
         if (target) safeCall(() => permissionPresets.set(agent.session, target))
+      }
+      if (this._isApprovalPolicyNever(agent) && typeof agent.session?.append === 'function') {
+        safeCall(() => agent.session.append('approval/policy', { policy: 'ask' }))
       }
       return true
     }
@@ -180,9 +224,14 @@ export class DshSessionSync {
           appliedAuto = true
         } catch {}
       }
-      if (!appliedAuto && this.readDshPermissionState(agent)?.approval === 'never') {
-        const target = pickAskPreset(permissionPresets)
-        if (target) safeCall(() => permissionPresets.set(agent.session, target))
+      if (!appliedAuto && this._isApprovalPolicyNever(agent)) {
+        if (current !== 'workspace-write' && current !== 'read-only') {
+          const target = pickAskPreset(permissionPresets)
+          if (target) safeCall(() => permissionPresets.set(agent.session, target))
+        }
+      }
+      if (this._isApprovalPolicyNever(agent) && typeof agent.session?.append === 'function') {
+        safeCall(() => agent.session.append('approval/policy', { policy: 'ask' }))
       }
       return true
     }
@@ -190,13 +239,9 @@ export class DshSessionSync {
   }
 
   _applyApprovalPolicy(agent, mode) {
-    const approvalSvc = this.ctx?.get?.('approval')
-    const curPolicy = safeCall(() => approvalSvc?.overrideOf?.(agent.session))
-      ?? approvalSvc?.config?.policy
-      ?? 'ask'
-    if (mode === 'bypass' && curPolicy !== 'never') {
+    if (mode === 'bypass' && !this._isApprovalPolicyNever(agent)) {
       safeCall(() => agent.session.append('approval/policy', { policy: 'never' }))
-    } else if (mode !== 'bypass' && curPolicy === 'never') {
+    } else if (mode !== 'bypass' && this._isApprovalPolicyNever(agent)) {
       safeCall(() => agent.session.append('approval/policy', { policy: 'ask' }))
     }
     return true
@@ -228,10 +273,12 @@ export class DshSessionSync {
   }
 
   ensureManualApprovalPolicy(agent, sessionId) {
-    const approval = safeCall(() => this.ctx?.get?.('approval'))
-    const curPolicy = safeCall(() => approval?.overrideOf?.(agent?.session)) ?? approval?.config?.policy
-    if (curPolicy === 'never' && this.resolveEffectiveIcodeMode(agent) !== 'bypass') {
-      this.syncIcodeModeToDsh(sessionId, 'manual')
+    if (!agent?.session || !sessionId) return
+    const effectiveMode = this.resolveEffectiveIcodeMode(agent)
+    if (this._isApprovalPolicyNever(agent) && effectiveMode !== 'bypass') {
+      const preservedMode = this.explicitIcodeMode.get(sessionId) || effectiveMode || 'manual'
+      const targetMode = preservedMode === 'auto' ? 'auto' : 'manual'
+      this.syncIcodeModeToDsh(sessionId, targetMode)
     }
   }
 
@@ -324,58 +371,97 @@ export class DshSessionSync {
     this.switcher.engineOverrides.set(sessionId, nextEngine)
     this.switcher._localOverrideSessions.add(sessionId)
     queueMicrotask(async () => {
-      if (!this.isInstalled() || this.isTurnActive(sessionId)) return
-      const agent = this._agentOf(sessionId)
-      if (!agent) return
-      const curModel = safeCall(() => agent?.model?.current?.())
-      const modelMismatch =
-        (nextEngine === 'icode' && curModel?.provider !== 'icode')
-        || (nextEngine === 'dsh' && curModel?.provider === 'icode')
-      if (modelMismatch) {
-        await this.switcher._switchPairedModel(agent, sessionId, nextEngine)
-      }
-      const cwd = this.resolveCwd(agent)
-      const mode = nextEngine === 'icode' ? this.recordDshPermissionSnapshot(sessionId, agent) : undefined
-      const mem = this.switcher._ensureModelMemory(sessionId)
-      if (typeof this.worker?.call === 'function') {
-        try {
-          await this.worker.call('bridge/setEngine', {
-            sessionId,
-            engine: nextEngine,
-            ...(cwd ? { cwd } : {}),
-            ...(mode ? { mode } : {}),
-            ...(mem.lastDshModel ? { lastDshModel: mem.lastDshModel } : {}),
-            ...(mem.lastIcodeModel ? { lastIcodeModel: mem.lastIcodeModel } : {}),
-          })
-        } catch {}
-        if (nextEngine === 'icode') this.pushDshTitleIfPresent(sessionId, agent)
-      }
-      const status = this.switcher.getContextStatus(sessionId, agent)
-      this.broadcastSse('icode/engine-changed', { ...status, sessionId, engine: nextEngine })
-      if (nextEngine === 'icode' && mode) {
-        this.broadcastSse('icode/bridge-state', { sessionId, mode })
+      try {
+        if (!this.isInstalled() || this.isTurnActive(sessionId)) return
+        const agent = this._agentOf(sessionId)
+        if (!agent) return
+        const curModel = safeCall(() => agent?.model?.current?.())
+        const modelMismatch =
+          (nextEngine === 'icode' && curModel?.provider !== 'icode')
+          || (nextEngine === 'dsh' && curModel?.provider === 'icode')
+        if (modelMismatch) {
+          await this.switcher._switchPairedModel(agent, sessionId, nextEngine)
+        }
+        const cwd = this.resolveCwd(agent)
+        const mode = nextEngine === 'icode' ? this.recordDshPermissionSnapshot(sessionId, agent) : undefined
+        const mem = this.switcher._ensureModelMemory(sessionId)
+        if (typeof this.worker?.call === 'function') {
+          try {
+            await this.worker.call('bridge/setEngine', {
+              sessionId,
+              engine: nextEngine,
+              ...(cwd ? { cwd } : {}),
+              ...(mode ? { mode } : {}),
+              ...(mem.lastDshModel ? { lastDshModel: mem.lastDshModel } : {}),
+              ...(mem.lastIcodeModel ? { lastIcodeModel: mem.lastIcodeModel } : {}),
+            })
+          } catch {}
+          if (nextEngine === 'icode') this.pushDshTitleIfPresent(sessionId, agent)
+        }
+        const status = this.switcher.getContextStatus(sessionId, agent)
+        this.broadcastSse('icode/engine-changed', { ...status, sessionId, engine: nextEngine })
+        if (nextEngine === 'icode' && mode) {
+          this.broadcastSse('icode/bridge-state', { sessionId, mode })
+        }
+      } catch (error) {
+        this.logger?.warn?.('[dsh-icode] preset selection sync failed: ' + (error?.message || String(error)))
       }
     })
   }
 
   _onModelSelectionEvent(sessionId, event) {
-    if (!event.data) return
+    if (!event?.data) return
+    const provider = typeof event.data.provider === 'string' ? event.data.provider.trim() : ''
+    const model = typeof event.data.model === 'string' ? event.data.model.trim() : ''
+    const reasoningEffort = typeof event.data.reasoningEffort === 'string' && event.data.reasoningEffort.trim()
+      ? event.data.reasoningEffort.trim()
+      : (typeof event.data.reasoning_effort === 'string' && event.data.reasoning_effort.trim()
+        ? event.data.reasoning_effort.trim()
+        : undefined)
     this.switcher?.rememberModel?.(sessionId, event.data)
-    if (
-      event.data.provider === 'icode'
-      && typeof event.data.model === 'string'
-      && event.data.model
-      && !this.isTurnActive(sessionId)
-    ) {
-      const agent = this._agentOf(sessionId)
-      if (this._isTrackedSession(sessionId, agent)) {
-        const cwd = this.resolveCwd(agent)
-        this._callWorkerAsync(
-          'bridge/setModel',
-          { sessionId, model: event.data.model, ...(cwd ? { cwd } : {}) },
-          'bridge/setModel sync',
-        )
-      }
+    if (!model || this.isTurnActive(sessionId)) return
+    const agent = this._agentOf(sessionId)
+    if (!this._isTrackedSession(sessionId, agent)) return
+    const cwd = this.resolveCwd(agent)
+    if (provider === 'icode') {
+      this._callWorkerAsync(
+        'bridge/setModel',
+        {
+          sessionId,
+          model,
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+          ...(cwd ? { cwd } : {}),
+        },
+        'bridge/setModel sync',
+      )
+      return
+    }
+    const engine = typeof this.switcher?.getEngine === 'function'
+      ? this.switcher.getEngine(sessionId, agent)
+      : (typeof this.switcher?.getEffectiveEngine === 'function'
+        ? this.switcher.getEffectiveEngine(agent, sessionId)
+        : undefined)
+    if (provider && engine === 'icode' && this.dshLlmProxy) {
+      Promise.resolve()
+        .then(async () => {
+          if (!this.isInstalled() || this.isTurnActive(sessionId)) return
+          const dshProxy = await this.dshLlmProxy.prepareRoute(sessionId, {
+            provider,
+            model,
+            ...(reasoningEffort ? { reasoningEffort } : {}),
+          })
+          if (!this.isInstalled() || this.isTurnActive(sessionId)) return
+          if (typeof this.worker?.call === 'function') {
+            await this.worker.call('bridge/setModel', {
+              sessionId,
+              dshProxy,
+              ...(cwd ? { cwd } : {}),
+            })
+          }
+        })
+        .catch(error => {
+          this.logger?.debug?.('[dsh-icode] bridge/setModel dshProxy sync skipped: ' + (error?.message || String(error)))
+        })
     }
   }
 
@@ -386,10 +472,12 @@ export class DshSessionSync {
     return true
   }
 
-  forgetSession(sessionId, { unbind = false } = {}) {
+  forgetSession(sessionId, { unbind = false, preserveExplicitMode = !unbind } = {}) {
     if (!sessionId) return
-    this.lastSyncedDshPermission.delete(sessionId)
-    this.explicitIcodeMode.delete(sessionId)
+    if (!preserveExplicitMode) {
+      this.lastSyncedDshPermission.delete(sessionId)
+      this.explicitIcodeMode.delete(sessionId)
+    }
     this._pendingPermissionSync.delete(sessionId)
     this._syncingPermission.delete(sessionId)
     this._syncingPreset.delete(sessionId)
