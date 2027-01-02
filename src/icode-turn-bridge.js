@@ -186,6 +186,15 @@ function normalizeEngine(value) {
   return null
 }
 
+function normalizeApprovalMode(value) {
+  if (typeof value !== 'string') return null
+  const cleaned = value.trim().toLowerCase().replace(/^icode-/, '')
+  if (cleaned === 'bypass' || cleaned === 'danger-full-access') return 'bypass'
+  if (cleaned === 'auto') return 'auto'
+  if (cleaned === 'manual' || cleaned === 'workspace-write' || cleaned === 'read-only') return 'manual'
+  return null
+}
+
 function truncateText(text, max) {
   const str = String(text ?? '')
   if (str.length <= max) return str
@@ -430,6 +439,12 @@ export class IcodeTurnBridge {
     this._lastDshUserKey = new Map()
     this._localOverrideSessions = new Set()
     this._localDefaultEngineSet = false
+    this._syncingPermission = new Set()
+    this._pendingPermissionSync = new Set()
+    this.lastSyncedDshPermission = new Map()
+    this.explicitIcodeMode = new Map()
+    this._syncingPreset = new Set()
+    this._syncingTitle = new Set()
     this._installed = false
     this._dispose = null
   }
@@ -450,6 +465,7 @@ export class IcodeTurnBridge {
       disposers.push(this.ctx.on('llm/stream', (options, next) => this.interceptStream(options, next), { global: true }))
       disposers.push(this.ctx.on('tools/result', (exec, result) => this.onToolResult(exec, result), { global: true }))
       disposers.push(this.ctx.on('session/event', (session, event) => this.onSessionEvent(session, event), { global: true }))
+      disposers.push(this.ctx.on('api-session/removed', sessionId => this.onSessionRemoved(sessionId), { global: true }))
     }
     const cleanup = () => {
       if (!this._installed) return
@@ -714,6 +730,217 @@ export class IcodeTurnBridge {
     return this.getEffectiveEngine(agent) === 'icode'
   }
 
+  readDshPermissionState(agent) {
+    const session = agent?.session
+    if (!session) return null
+    const permissionPresets = this.ctx?.get?.('permissionPresets')
+    const preset = safeCall(() => permissionPresets?.current?.(session)) ?? null
+    const pState = safeCall(() => permissionPresets?.permissionState?.(session)) ?? null
+    const approvalSvc = this.ctx?.get?.('approval')
+    const approvalPolicy =
+      pState?.approval
+      ?? safeCall(() => approvalSvc?.overrideOf?.(session))
+      ?? approvalSvc?.config?.policy
+      ?? 'ask'
+    let mode
+    if (preset === 'danger-full-access') mode = 'bypass'
+    else if (preset === 'auto') mode = 'auto'
+    else if (preset === 'workspace-write' || preset === 'read-only') mode = 'manual'
+    else mode = approvalPolicy === 'never' ? 'bypass' : 'manual'
+    return {
+      preset,
+      approval: approvalPolicy,
+      key: `${preset || 'none'}:${approvalPolicy}`,
+      mode,
+    }
+  }
+
+  resolveEffectiveIcodeMode(agent) {
+    if (!agent) return undefined
+    const dsh = this.readDshPermissionState(agent)
+    if (!dsh) return this.explicitIcodeMode.get(agent.id)
+    if (
+      this.explicitIcodeMode.has(agent.id)
+      && this.lastSyncedDshPermission.get(agent.id) === dsh.key
+    ) {
+      return this.explicitIcodeMode.get(agent.id)
+    }
+    return dsh.mode
+  }
+
+  readDshTitle(agent) {
+    const session = agent?.session
+    if (session) {
+      const titleSvc = this.ctx?.get?.('sessionTitle')
+      const snap = safeCall(() => titleSvc?.get?.(session))
+      if (snap && typeof snap.title === 'string' && snap.title.trim()) {
+        return {
+          title: snap.title.trim(),
+          custom: snap.source?.kind === 'user',
+        }
+      }
+    }
+    const meta = agent?.id ? this.sessionMeta.get(agent.id) : null
+    if (meta && typeof meta.title === 'string' && meta.title.trim()) {
+      return {
+        title: meta.title.trim(),
+        custom: Boolean(meta.titleCustom),
+      }
+    }
+    return null
+  }
+
+  syncIcodeModeToDsh(sessionId, rawMode) {
+    const mode = normalizeApprovalMode(rawMode)
+    if (!sessionId || !mode) return { synced: false, mode }
+    this.explicitIcodeMode.set(sessionId, mode)
+    const agent = safeCall(() => this.ctx?.get?.('agents')?.get?.(sessionId))
+    let synced = false
+    if (agent?.session) {
+      this._syncingPermission.add(sessionId)
+      try {
+        const permissionPresets = this.ctx?.get?.('permissionPresets')
+        if (permissionPresets && typeof permissionPresets.set === 'function') {
+          const current = safeCall(() => permissionPresets.current?.(agent.session))
+          const pickAskPreset = () => {
+            if (safeCall(() => permissionPresets.specOf?.('workspace-write'))) return 'workspace-write'
+            const names = safeCall(() => permissionPresets.names)
+            if (Array.isArray(names)) {
+              return names.find(n => safeCall(() => permissionPresets.specOf?.(n)?.approval) === 'ask') || null
+            }
+            return null
+          }
+          if (mode === 'bypass') {
+            if (current !== 'danger-full-access' && safeCall(() => permissionPresets.specOf?.('danger-full-access'))) {
+              safeCall(() => permissionPresets.set(agent.session, 'danger-full-access'))
+            }
+            synced = true
+          } else if (mode === 'manual') {
+            if (current !== 'workspace-write' && current !== 'read-only') {
+              const target = pickAskPreset()
+              if (target) safeCall(() => permissionPresets.set(agent.session, target))
+            }
+            synced = true
+          } else if (mode === 'auto') {
+            let appliedAuto = false
+            if (safeCall(() => permissionPresets.specOf?.('auto'))) {
+              try {
+                permissionPresets.set(agent.session, 'auto')
+                appliedAuto = true
+              } catch {}
+            }
+            if (!appliedAuto) {
+              const cur = this.readDshPermissionState(agent)
+              if (cur?.approval === 'never') {
+                const target = pickAskPreset()
+                if (target) safeCall(() => permissionPresets.set(agent.session, target))
+              }
+            }
+            synced = true
+          }
+        } else if (typeof agent.session.append === 'function') {
+          const approvalSvc = this.ctx?.get?.('approval')
+          const curPolicy = safeCall(() => approvalSvc?.overrideOf?.(agent.session))
+            ?? approvalSvc?.config?.policy
+            ?? 'ask'
+          if (mode === 'bypass' && curPolicy !== 'never') {
+            safeCall(() => agent.session.append('approval/policy', { policy: 'never' }))
+          } else if (mode !== 'bypass' && curPolicy === 'never') {
+            safeCall(() => agent.session.append('approval/policy', { policy: 'ask' }))
+          }
+          synced = true
+        }
+      } finally {
+        this._syncingPermission.delete(sessionId)
+      }
+      const after = this.readDshPermissionState(agent)
+      if (after) this.lastSyncedDshPermission.set(sessionId, after.key)
+    }
+    this.broadcastSse?.('icode/bridge-state', { sessionId, mode })
+    return { synced, mode }
+  }
+
+  syncIcodeTitleToDsh(sessionId, rawTitle) {
+    const title = typeof rawTitle === 'string' ? rawTitle.trim() : ''
+    if (!sessionId || !title) return false
+    const agent = safeCall(() => this.ctx?.get?.('agents')?.get?.(sessionId))
+    const titleSvc = this.ctx?.get?.('sessionTitle')
+    if (!agent?.session || typeof titleSvc?.rename !== 'function') return false
+    const current = safeCall(() => titleSvc.get?.(agent.session))
+    if (current?.title === title && current?.source?.kind === 'user') return true
+    this._syncingTitle.add(sessionId)
+    try {
+      titleSvc.rename(agent.session, title)
+      return true
+    } catch (error) {
+      this.logger?.debug?.('[dsh-icode] syncIcodeTitleToDsh skipped: ' + (error?.message || String(error)))
+      return false
+    } finally {
+      this._syncingTitle.delete(sessionId)
+    }
+  }
+
+  _schedulePermissionSync(sessionId) {
+    if (!sessionId || this._pendingPermissionSync.has(sessionId)) return
+    this._pendingPermissionSync.add(sessionId)
+    queueMicrotask(() => {
+      this._pendingPermissionSync.delete(sessionId)
+      if (!this._installed || this._syncingPermission.has(sessionId)) return
+      const agent = safeCall(() => this.ctx?.get?.('agents')?.get?.(sessionId))
+      if (!agent) return
+      const dsh = this.readDshPermissionState(agent)
+      if (!dsh) return
+      this.lastSyncedDshPermission.set(sessionId, dsh.key)
+      this.explicitIcodeMode.delete(sessionId)
+      if (this.isIcodeAgent(agent) || this.sessionMeta.has(sessionId)) {
+        const cwd = this._resolveCwd(agent)
+        if (typeof this.worker?.call === 'function') {
+          Promise.resolve()
+            .then(() => this.worker.call('bridge/setMode', {
+              sessionId,
+              ...(cwd ? { cwd } : {}),
+              mode: dsh.mode,
+            }))
+            .catch(error => {
+              this.logger?.debug?.('[dsh-icode] DSH permission -> iCode setMode skipped: ' + (error?.message || String(error)))
+            })
+        }
+        this.broadcastSse?.('icode/bridge-state', { sessionId, mode: dsh.mode })
+      }
+    })
+  }
+
+  onSessionRemoved(sessionId) {
+    const sid = typeof sessionId === 'string' ? sessionId : (sessionId?.sessionId || sessionId?.id || '')
+    if (!sid) return
+    this.cleanupTurn(sid, 'DSH session removed', { sendCancel: true })
+    const overlay = this.toolOverlays.get(sid)
+    if (overlay) {
+      this.toolOverlays.delete(sid)
+      try { overlay.dispose?.() } catch {}
+    }
+    this.sessionMeta.delete(sid)
+    this.engineOverrides.delete(sid)
+    this.modelMemory.delete(sid)
+    this.syncedMessageIds.delete(sid)
+    this.contextHandoffs.delete(sid)
+    this.lastTurnEngine.delete(sid)
+    this.hadDshTurnsSinceLastIcode.delete(sid)
+    this.pendingDshTurnCount.delete(sid)
+    this._lastDshUserKey.delete(sid)
+    this._localOverrideSessions.delete(sid)
+    this.lastSyncedDshPermission.delete(sid)
+    this.explicitIcodeMode.delete(sid)
+    this._pendingPermissionSync.delete(sid)
+    if (typeof this.worker?.call === 'function') {
+      Promise.resolve()
+        .then(() => this.worker.call('bridge/unbind', { sessionId: sid }))
+        .catch(error => {
+          this.logger?.debug?.('[dsh-icode] bridge/unbind skipped: ' + (error?.message || String(error)))
+        })
+    }
+  }
+
   async _applyScopeForEngine(agent, targetEngine) {
     const targetPreset = targetEngine === 'icode' ? 'icode' : 'standard'
     const prevOverlay = this.toolOverlays.get(agent.id)
@@ -949,12 +1176,28 @@ export class IcodeTurnBridge {
     let scopeResult = null
     let selectedModel = null
     if (agent) {
-      scopeResult = await this._applyScopeForEngine(agent, normalized)
+      this._syncingPreset.add(sessionId)
+      try {
+        scopeResult = await this._applyScopeForEngine(agent, normalized)
+      } finally {
+        this._syncingPreset.delete(sessionId)
+      }
       selectedModel = await this._switchPairedModel(agent, sessionId, normalized)
     }
 
     this.engineOverrides.set(sessionId, normalized)
     this._localOverrideSessions.add(sessionId)
+
+    let syncedMode
+    let dshTitle = null
+    if (normalized === 'icode' && agent) {
+      const dshPerm = this.readDshPermissionState(agent)
+      syncedMode = this.resolveEffectiveIcodeMode(agent)
+      if (dshPerm && (!this.explicitIcodeMode.has(sessionId) || this.lastSyncedDshPermission.get(sessionId) !== dshPerm.key)) {
+        this.lastSyncedDshPermission.set(sessionId, dshPerm.key)
+      }
+      dshTitle = this.readDshTitle(agent)
+    }
 
     if (options.setDefault === true) {
       this.defaultEngine = normalized
@@ -970,12 +1213,22 @@ export class IcodeTurnBridge {
           sessionId,
           engine: normalized,
           ...(cwd ? { cwd } : {}),
+          ...(syncedMode ? { mode: syncedMode } : {}),
           ...(mem.lastDshModel ? { lastDshModel: mem.lastDshModel } : {}),
           ...(mem.lastIcodeModel ? { lastIcodeModel: mem.lastIcodeModel } : {}),
           ...(options.setDefault === true ? { setDefault: true } : {}),
         })
       } catch (error) {
         this.logger?.warn?.('[dsh-icode] bridge/setEngine persistence failed: ' + (error?.message || String(error)))
+      }
+      if (normalized === 'icode' && dshTitle?.title) {
+        Promise.resolve()
+          .then(() => this.worker.call('bridge/setTitle', {
+            sessionId,
+            title: dshTitle.title,
+            custom: dshTitle.custom,
+          }))
+          .catch(() => {})
       }
     }
 
@@ -987,10 +1240,14 @@ export class IcodeTurnBridge {
       previousEngine,
       isBlank: scopeResult?.usedSelect === true,
       selectedModel,
+      ...(syncedMode ? { mode: syncedMode } : {}),
       lastDshModel: mem.lastDshModel ?? null,
       lastIcodeModel: mem.lastIcodeModel ?? null,
     }
     this.broadcastSse?.('icode/engine-changed', payload)
+    if (normalized === 'icode' && syncedMode) {
+      this.broadcastSse?.('icode/bridge-state', { sessionId, mode: syncedMode })
+    }
     if (options.setDefault === true) {
       this.broadcastSse?.('icode/default-engine', { engine: normalized })
     }
@@ -1235,8 +1492,136 @@ export class IcodeTurnBridge {
   onSessionEvent(session, event) {
     const sessionId = session?.id
     if (!sessionId || !event) return
+    if (event.type === 'permission/preset' || event.type === 'sandbox/mode' || event.type === 'approval/policy') {
+      if (!this._syncingPermission.has(sessionId)) {
+        this._schedulePermissionSync(sessionId)
+      }
+      return
+    }
+    if (event.type === 'session/title') {
+      if (this._syncingTitle.has(sessionId)) return
+      const agent = safeCall(() => this.ctx?.get?.('agents')?.get?.(sessionId))
+      if (!(this.isIcodeAgent(agent) || this.sessionMeta.has(sessionId))) {
+        return
+      }
+      const title = typeof event.data?.title === 'string' ? event.data.title.trim() : ''
+      const isCustom = event.data?.source?.kind === 'user'
+      if (title) {
+        const prev = this.sessionMeta.get(sessionId) || { sessionId }
+        this.sessionMeta.set(sessionId, { ...prev, title, titleCustom: isCustom })
+      }
+      if (typeof this.worker?.call === 'function') {
+        Promise.resolve()
+          .then(() => this.worker.call('bridge/setTitle', { sessionId, title, custom: isCustom }))
+          .catch(error => {
+            this.logger?.debug?.('[dsh-icode] bridge/setTitle skipped: ' + (error?.message || String(error)))
+          })
+      }
+      return
+    }
+    if (event.type === 'workspace-root/change' || event.type === 'working-directory/change') {
+      const cwd = typeof event.data?.cwd === 'string' ? event.data.cwd.trim() : ''
+      if (cwd) {
+        const prev = this.sessionMeta.get(sessionId)
+        if (prev) this.sessionMeta.set(sessionId, { ...prev, cwd })
+        const agent = safeCall(() => this.ctx?.get?.('agents')?.get?.(sessionId))
+        if (
+          !this.activeTurns.has(sessionId)
+          && typeof this.worker?.call === 'function'
+          && (this.isIcodeAgent(agent) || this.sessionMeta.has(sessionId))
+        ) {
+          Promise.resolve()
+            .then(() => this.worker.call('bridge/setCwd', { sessionId, cwd }))
+            .catch(error => {
+              this.logger?.debug?.('[dsh-icode] bridge/setCwd skipped: ' + (error?.message || String(error)))
+            })
+        }
+      }
+      return
+    }
+    if (event.type === 'agent-preset/selected') {
+      if (this._syncingPreset.has(sessionId)) return
+      const preset = typeof event.data?.agentPreset === 'string' ? event.data.agentPreset : ''
+      if (!preset) return
+      const nextEngine = preset === 'icode' ? 'icode' : 'dsh'
+      if (nextEngine !== 'icode' && !this.engineOverrides.has(sessionId) && !this.sessionMeta.has(sessionId)) {
+        return
+      }
+      this.engineOverrides.set(sessionId, nextEngine)
+      this._localOverrideSessions.add(sessionId)
+      queueMicrotask(async () => {
+        if (!this._installed || this.activeTurns.has(sessionId)) return
+        const agent = safeCall(() => this.ctx?.get?.('agents')?.get?.(sessionId))
+        if (!agent) return
+        const curModel = safeCall(() => agent?.model?.current?.())
+        const modelMismatch =
+          (nextEngine === 'icode' && curModel?.provider !== 'icode')
+          || (nextEngine === 'dsh' && curModel?.provider === 'icode')
+        if (modelMismatch) {
+          await this._switchPairedModel(agent, sessionId, nextEngine)
+        }
+        const cwd = this._resolveCwd(agent)
+        const mode = nextEngine === 'icode' ? this.resolveEffectiveIcodeMode(agent) : undefined
+        const dshPerm = nextEngine === 'icode' ? this.readDshPermissionState(agent) : null
+        if (dshPerm && (!this.explicitIcodeMode.has(sessionId) || this.lastSyncedDshPermission.get(sessionId) !== dshPerm.key)) {
+          this.lastSyncedDshPermission.set(sessionId, dshPerm.key)
+        }
+        const mem = this._ensureModelMemory(sessionId)
+        if (typeof this.worker?.call === 'function') {
+          try {
+            await this.worker.call('bridge/setEngine', {
+              sessionId,
+              engine: nextEngine,
+              ...(cwd ? { cwd } : {}),
+              ...(mode ? { mode } : {}),
+              ...(mem.lastDshModel ? { lastDshModel: mem.lastDshModel } : {}),
+              ...(mem.lastIcodeModel ? { lastIcodeModel: mem.lastIcodeModel } : {}),
+            })
+          } catch {}
+          if (nextEngine === 'icode') {
+            const dshTitle = this.readDshTitle(agent)
+            if (dshTitle?.title) {
+              Promise.resolve()
+                .then(() => this.worker.call('bridge/setTitle', {
+                  sessionId,
+                  title: dshTitle.title,
+                  custom: dshTitle.custom,
+                }))
+                .catch(() => {})
+            }
+          }
+        }
+        const status = this.getContextStatus(sessionId, agent)
+        this.broadcastSse?.('icode/engine-changed', { ...status, sessionId, engine: nextEngine })
+        if (nextEngine === 'icode' && mode) {
+          this.broadcastSse?.('icode/bridge-state', { sessionId, mode })
+        }
+      })
+      return
+    }
     if (event.type === 'model/selection' && event.data) {
       this._rememberModel(sessionId, event.data)
+      if (
+        event.data.provider === 'icode'
+        && typeof event.data.model === 'string'
+        && event.data.model
+        && !this.activeTurns.has(sessionId)
+        && typeof this.worker?.call === 'function'
+      ) {
+        const agent = safeCall(() => this.ctx?.get?.('agents')?.get?.(sessionId))
+        if (this.isIcodeAgent(agent) || this.sessionMeta.has(sessionId)) {
+          const cwd = this._resolveCwd(agent)
+          Promise.resolve()
+            .then(() => this.worker.call('bridge/setModel', {
+              sessionId,
+              model: event.data.model,
+              ...(cwd ? { cwd } : {}),
+            }))
+            .catch(error => {
+              this.logger?.debug?.('[dsh-icode] bridge/setModel sync skipped: ' + (error?.message || String(error)))
+            })
+        }
+      }
       return
     }
     const turn = this.activeTurns.get(sessionId)
@@ -1329,6 +1714,10 @@ export class IcodeTurnBridge {
     const ac = new AbortController()
     turn.approvalControllers.set(requestId, ac)
     try {
+      const curPolicy = safeCall(() => approval.overrideOf?.(turn.agent?.session)) ?? approval.config?.policy
+      if (curPolicy === 'never' && this.resolveEffectiveIcodeMode(turn.agent) !== 'bypass') {
+        this.syncIcodeModeToDsh(turn.sessionId, 'manual')
+      }
       const outcome = await approval.request({
         agent: turn.agent,
         toolName: String(event.toolName ?? event.tool_name ?? 'icode_tool'),
@@ -1461,7 +1850,7 @@ export class IcodeTurnBridge {
     for (let i = lastAssistantIndex + 1; i < messages.length; i++) {
       const msg = messages[i]
       if (!msg || msg.role !== 'user') continue
-      if (msg.source?.kind === 'runtime-context') continue
+      if (msg.source?.kind === 'runtime-context' || msg.source?.kind === 'user-approval') continue
       if (msg.id && seenMessageIds.has(msg.id)) continue
       if (msg.id) seenMessageIds.add(msg.id)
       fresh.push(msg)
@@ -1729,11 +2118,19 @@ export class IcodeTurnBridge {
       const dshTools = this._computeDshTools(options?.tools)
       const cwd = this._resolveCwd(agent)
       const model = options?.provider === 'icode' ? options.model : undefined
+      const dshPerm = this.readDshPermissionState(agent)
+      const effectiveMode = this.resolveEffectiveIcodeMode(agent)
+      if (dshPerm && (!this.explicitIcodeMode.has(sessionId) || this.lastSyncedDshPermission.get(sessionId) !== dshPerm.key)) {
+        this.lastSyncedDshPermission.set(sessionId, dshPerm.key)
+      }
+      const dshTitle = this.readDshTitle(agent)
       this.sessionMeta.set(sessionId, {
         sessionId,
         cwd,
         ...(model ? { model } : {}),
-        ...(this.sessionMeta.get(sessionId)?.title ? { title: this.sessionMeta.get(sessionId).title } : {}),
+        ...(dshTitle?.title
+          ? { title: dshTitle.title, titleCustom: dshTitle.custom }
+          : (this.sessionMeta.get(sessionId)?.title ? { title: this.sessionMeta.get(sessionId).title } : {})),
       })
 
       this.activeTurns.set(sessionId, turn)
@@ -1744,6 +2141,8 @@ export class IcodeTurnBridge {
             sessionId,
             cwd,
             ...(model ? { model } : {}),
+            ...(effectiveMode ? { mode: effectiveMode } : {}),
+            ...(dshTitle?.title ? { title: dshTitle.title, titleCustom: dshTitle.custom } : {}),
             prompt: payload.prompt,
             ...(handoff.text ? { contextHandoff: handoff.text } : {}),
             images: payload.images,

@@ -150,6 +150,8 @@ describe('Real DSH 0.4.0-rc.2 + Real iCode Native Bridge E2E', { skip: skipReaso
       goalRoundDriverMod,
       commandsMod,
       scopeMod,
+      permissionPresetsMod,
+      sessionTitleMod,
     ] = await Promise.all([
       importDshPackage('@deepseek-ai/cordis'),
       importDshPackage('@deepseek-ai/cordis-plugin-loader'),
@@ -172,10 +174,13 @@ describe('Real DSH 0.4.0-rc.2 + Real iCode Native Bridge E2E', { skip: skipReaso
       importDshPackage('@deepseek-ai/dsh-goal-round-driver'),
       importDshPackage('@deepseek-ai/dsh-commands'),
       importDshPackage('@deepseek-ai/dsh-scope'),
+      importDshPackage('@deepseek-ai/dsh-permission-presets'),
+      importDshPackage('@deepseek-ai/dsh-session-title'),
     ])
 
     dsh = {
       Context: cordis.Context,
+      Service: cordis.Service,
       Loader: loaderMod.default,
       SessionStore: sessionStoreMod.default,
       PersistedSessionDataService: sessionDataPersistedMod.default,
@@ -200,6 +205,8 @@ describe('Real DSH 0.4.0-rc.2 + Real iCode Native Bridge E2E', { skip: skipReaso
       goalRoundDriver: goalRoundDriverMod,
       CommandRuntime: commandsMod.default,
       scopeOf: scopeMod.scopeOf,
+      PermissionPresetService: permissionPresetsMod.default,
+      SessionTitleService: sessionTitleMod.default,
     }
 
     fx = await fixture({ models: ['ic-test', 'ic-alt'] })
@@ -207,6 +214,13 @@ describe('Real DSH 0.4.0-rc.2 + Real iCode Native Bridge E2E', { skip: skipReaso
     origCwd = process.cwd()
     process.env = { ...fx.env }
     process.chdir(fx.cwd)
+
+    class StubShellService extends dsh.Service {
+      constructor(serviceCtx) {
+        super(serviceCtx, 'shell')
+        this.sandboxMode = 'workspace-write'
+      }
+    }
 
     ctx = new dsh.Context()
     ctx.baseUrl = pathToFileURL(dshCliPath).href
@@ -225,6 +239,9 @@ describe('Real DSH 0.4.0-rc.2 + Real iCode Native Bridge E2E', { skip: skipReaso
       ctx.plugin(dsh.AgentLoop),
       ctx.plugin(dsh.AgentPresetRegistry, { default: 'standard' }),
       ctx.plugin(dsh.ApprovalService, { policy: 'ask' }),
+      ctx.plugin(StubShellService),
+      ctx.plugin(dsh.PermissionPresetService),
+      ctx.plugin(dsh.SessionTitleService, { fallbackMaxWords: 8, fallbackMaxBytes: 64, maxTitleBytes: 140 }),
       ctx.plugin(dsh.UserQuestionService),
       ctx.plugin(dsh.GoalService, { defaultMaxGoalRounds: 1 }),
       ctx.plugin(dsh.goalRoundDriver),
@@ -1154,5 +1171,186 @@ describe('Real DSH 0.4.0-rc.2 + Real iCode Native Bridge E2E', { skip: skipReaso
     const enginesAfter = await worker.call('bridge/engines', {})
     assert.equal(enginesAfter?.bindings?.[stdAgent.id]?.engine, 'icode', 'Persisted engine override must survive worker restart')
     assert.deepEqual(enginesAfter?.bindings?.[stdAgent.id]?.lastDshModel, { provider: 'std-test', model: 'std-model' })
+  })
+
+  test('11. DSH Full Access (danger-full-access) inherits into iCode bypass & live bidirectional sync fixes manual approval prompts', async () => {
+    const bridge = globalThis.__DSH_ICODE_TURN_BRIDGE__
+    const worker = bridge.worker
+    const signal = new AbortController().signal
+
+    // Create a brand new blank iCode session, then select Full Access (`danger-full-access`) via real /permission BEFORE Turn 1.
+    const permHandle = await ctx.agents.create({
+      meta: { cwd: fx.cwd },
+      agentOptions: { provider: 'icode', model: 'ic-test' },
+      setup: async agentCtx => {
+        await ctx.agentPresets.mount(agentCtx, 'icode')
+      },
+    })
+    const permAgent = permHandle.agent
+    try {
+      const permCmd = await ctx.commands.execute(permAgent, '/permission danger-full-access', [], signal)
+      assert.equal(permCmd?.result.kind, 'success', `Expected /permission danger-full-access success: ${JSON.stringify(permCmd)}`)
+      assert.equal(ctx.permissionPresets.current(permAgent.session), 'danger-full-access')
+      assert.equal(bridge.resolveEffectiveIcodeMode(permAgent), 'bypass', 'iCode effective mode must inherit bypass from danger-full-access')
+
+      // Unbound bridge/state must already report mode === 'bypass' when forwarded from DSH.
+      const unboundState = await worker.call('bridge/state', {
+        sessionId: permAgent.id,
+        mode: bridge.resolveEffectiveIcodeMode(permAgent),
+      })
+      assert.equal(unboundState.mode, 'bypass', 'Unbound bridge/state must immediately reflect inherited bypass mode')
+
+      // Turn 1: write_file must execute directly with ZERO approval/request prompts AND zero leaked user-approval prompt text!
+      const bypassFile = join(fx.cwd, 'bypass-inherited.txt')
+      const approvalRequests = []
+      const offApproval = ctx.on('approval/request', async (req, next) => {
+        if (req.agent?.id === permAgent.id) {
+          approvalRequests.push({ toolName: req.toolName, reason: req.reason })
+          return 'allowed-once'
+        }
+        return next()
+      })
+      const callsBefore = fx.model.calls.length
+      fx.model.actions = [
+        {
+          trigger: 'write-bypass-file',
+          name: 'write_file',
+          args: { path: 'bypass-inherited.txt', content: 'INHERITED-FULL-ACCESS\n', overwrite: true },
+        },
+      ]
+      try {
+        permAgent.followup(dsh.createUserMessage({
+          content: [{ type: 'text', text: 'write-bypass-file' }],
+          source: { kind: 'user' },
+        }))
+        await permAgent.whenIdle()
+      } finally {
+        fx.model.actions = undefined
+        offApproval()
+      }
+
+      assert.equal(approvalRequests.length, 0, 'Full Access inherited bypass must NOT trigger any approval prompt')
+      assert.equal(existsSync(bypassFile), true, 'bypass-inherited.txt must be written directly on disk')
+      assert.equal(readFileSync(bypassFile, 'utf8'), 'INHERITED-FULL-ACCESS\n')
+      const firstUserText = JSON.stringify(fx.model.calls.slice(callsBefore)[0]?.messages || [])
+      assert.doesNotMatch(firstUserText, /never ask the user for approval/, 'Synthetic DSH user-approval notice must not pollute iCode user prompt')
+
+      // Switch back to manual via /icode-approval manual -> MUST sync DSH back to workspace-write (approval=ask) so manual popup works!
+      const manualCmd = await ctx.commands.execute(permAgent, '/icode-approval manual', [], signal)
+      assert.equal(manualCmd?.result.kind, 'success')
+      assert.equal(ctx.permissionPresets.current(permAgent.session), 'workspace-write', 'Switching iCode to manual must sync DSH back to workspace-write')
+      assert.equal(ctx.approval.overrideOf(permAgent.session), 'ask', 'Switching iCode to manual must restore DSH approval/policy=ask')
+
+      // Turn 2: now write_file MUST trigger a real DSH approval/request prompt with rich tool+path reason AND icode/pending SSE!
+      const manualFile = join(fx.cwd, 'manual-popup.txt')
+      const manualApprovals = []
+      const pendingCounts = []
+      const unsubEvents = worker.open('$events', {}, {
+        send(frame) {
+          if (frame?.type === 'emit' && frame.event === 'icode/pending' && frame.args?.[0] === permAgent.id) {
+            pendingCounts.push(frame.args[1])
+          }
+        },
+        end() {},
+        fail() {},
+      })
+      const offManualApproval = ctx.on('approval/request', async (req, next) => {
+        if (req.agent?.id === permAgent.id) {
+          manualApprovals.push({ toolName: req.toolName, reason: req.reason })
+          return 'allowed-once'
+        }
+        return next()
+      })
+      fx.model.actions = [
+        {
+          trigger: 'write-manual-file',
+          name: 'write_file',
+          args: { path: 'manual-popup.txt', content: 'MANUAL-POPUP-OK\n', overwrite: true },
+        },
+      ]
+      try {
+        permAgent.followup(dsh.createUserMessage({
+          content: [{ type: 'text', text: 'write-manual-file' }],
+          source: { kind: 'user' },
+        }))
+        await permAgent.whenIdle()
+      } finally {
+        fx.model.actions = undefined
+        offManualApproval()
+        unsubEvents()
+      }
+
+      assert.equal(manualApprovals.length, 1, 'Manual mode must dispatch real DSH approval/request popup')
+      assert.equal(manualApprovals[0].toolName, 'write_file')
+      assert.match(String(manualApprovals[0].reason || ''), /manual-popup\.txt/, 'Approval reason must include target file path')
+      assert.ok(pendingCounts.includes(1), `Expected icode/pending count 1 during manual approval, got: ${JSON.stringify(pendingCounts)}`)
+      assert.equal(existsSync(manualFile), true)
+      assert.equal(readFileSync(manualFile, 'utf8'), 'MANUAL-POPUP-OK\n')
+
+      // Switching via /icode-approval bypass must sync DSH back to danger-full-access too!
+      const bypassBack = await ctx.commands.execute(permAgent, '/icode-approval bypass', [], signal)
+      assert.equal(bypassBack?.result.kind, 'success')
+      assert.equal(ctx.permissionPresets.current(permAgent.session), 'danger-full-access')
+    } finally {
+      await permHandle.dispose()
+    }
+  })
+
+  test('12. DSH session rename syncs into iCode custom_title (before & after Turn 1) and api-session/removed unbinds cleanly', async () => {
+    const bridge = globalThis.__DSH_ICODE_TURN_BRIDGE__
+    const worker = bridge.worker
+
+    const titleHandle = await ctx.agents.create({
+      meta: { cwd: fx.cwd },
+      agentOptions: { provider: 'icode', model: 'ic-test' },
+      setup: async agentCtx => {
+        await ctx.agentPresets.mount(agentCtx, 'icode')
+      },
+    })
+    const titleAgent = titleHandle.agent
+    try {
+      // Rename BEFORE Turn 1 via real DSH SessionTitleService -> must persist into iCode once Turn 1 creates native_id!
+      ctx.sessionTitle.rename(titleAgent.session, 'pre-turn-title')
+      titleAgent.followup(dsh.createUserMessage({
+        content: [{ type: 'text', text: 'hello title sync' }],
+        source: { kind: 'user' },
+      }))
+      await titleAgent.whenIdle()
+
+      const st1 = await worker.call('bridge/state', { sessionId: titleAgent.id })
+      assert.ok(st1.nativeId, 'Turn 1 must materialize native iCode session')
+      assert.equal(st1.customTitle, 'pre-turn-title', 'Pre-turn DSH rename must populate iCode custom_title')
+      const homeDir = fx.env?.HOME || fx.env?.USERPROFILE || ''
+      const metaPath = homeDir ? join(homeDir, '.chrys', 'sessions', st1.nativeId, 'meta.json') : ''
+      if (metaPath && existsSync(metaPath)) {
+        const meta1 = JSON.parse(readFileSync(metaPath, 'utf8'))
+        assert.equal(meta1.custom_title, 'pre-turn-title', 'On-disk iCode meta.json must persist pre-turn custom_title')
+      }
+
+      // Now rename AFTER Turn 1 via real DSH SessionTitleService -> must live-update iCode meta.json custom_title!
+      ctx.sessionTitle.rename(titleAgent.session, 'renamed-after-turn')
+      await until(async () => {
+        const st2 = await worker.call('bridge/state', { sessionId: titleAgent.id })
+        return st2?.customTitle === 'renamed-after-turn' && st2?.title === 'renamed-after-turn'
+      }, 'iCode session store title updated to renamed-after-turn')
+      if (metaPath && existsSync(metaPath)) {
+        const meta2 = JSON.parse(readFileSync(metaPath, 'utf8'))
+        assert.equal(meta2.custom_title, 'renamed-after-turn', 'On-disk iCode meta.json must persist post-turn custom_title')
+      }
+
+      // Reverse sync: renaming via iCode syncIcodeTitleToDsh updates DSH SessionTitleService cleanly without loop!
+      assert.equal(bridge.syncIcodeTitleToDsh(titleAgent.id, 'from-icode-panel'), true)
+      assert.equal(ctx.sessionTitle.get(titleAgent.session)?.title, 'from-icode-panel')
+
+      // Removing the session via api-session/removed must unbind cleanly from Python & JS maps.
+      ctx.emit('api-session/removed', titleAgent.id)
+      await until(async () => {
+        const engines = await worker.call('bridge/engines', {})
+        return !engines?.bindings?.[titleAgent.id]
+      }, 'bridge/unbind clears dshBindings on api-session/removed')
+      assert.equal(bridge.getSessionMeta(titleAgent.id), null)
+    } finally {
+      await titleHandle.dispose()
+    }
   })
 })

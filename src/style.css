@@ -380,6 +380,11 @@
   max-width: 136px;
   font-size: 12px;
 }
+.di-header-bar .di-status[data-pending="true"] {
+  background: var(--dsw-alias-state-warn-tertiary, color-mix(in srgb, currentColor 12%, transparent));
+  color: var(--dsw-alias-state-warn-label, inherit);
+  font-weight: 600;
+}
 .di-header-action {
   display: inline-flex;
   align-items: center;

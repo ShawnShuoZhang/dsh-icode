@@ -1001,21 +1001,21 @@
             const isBusy = Boolean(sessionId && switchingSessions.has(sessionId))
             const clusterRef = useRef(null)
 
-            // Resolve semantic conflict with DSH's static preset badge on hot-swapped sessions:
-            // mark stale sibling "Standard" / "\u6807\u51c6\u6a21\u5f0f" (when engine === 'icode')
-            // or stale "iCode" (when engine === 'dsh') outside .di-header-cluster.
+            // Resolve semantic conflict & duplicate preset badges in the header:
+            // our EnginePill already renders & toggles the active engine (DSH / iCode),
+            // so suppress DSH's static "Standard" / "\u6807\u51c6\u6a21\u5f0f" / "iCode" preset badge
+            // outside .di-header-cluster (never touching session titles or inputs).
             useLayoutEffect(() => {
               const cluster = clusterRef.current
               if (!cluster || typeof cluster.closest !== 'function') return
               const header = cluster.closest('header') || cluster.closest('[data-slot="conversation.session.header"]')
               if (!header || typeof header.querySelectorAll !== 'function') return
               const marked = new Set()
-              const standardTexts = new Set(['\u6807\u51c6\u6a21\u5f0f', 'standard', 'standard mode'])
+              const supersededTexts = new Set(['\u6807\u51c6\u6a21\u5f0f', 'standard', 'standard mode', 'icode'])
               const isStaleText = raw => {
                 const text = String(raw || '').trim()
                 if (!text) return false
-                if (engine === 'icode') return standardTexts.has(text.toLowerCase())
-                return text === 'iCode'
+                return supersededTexts.has(text.toLowerCase())
               }
               const clearMarked = () => {
                 for (const el of marked) {
@@ -1029,7 +1029,7 @@
                 for (const el of nodes) {
                   if (cluster.contains(el) || el.contains(cluster)) continue
                   if (el.closest?.('[data-dsh-plugin="dsh-icode"]')) continue
-                  if (el.matches?.('h1, h2, h3, h4, input, textarea, [data-session-title]')) continue
+                  if (el.closest?.('h1, h2, h3, h4, input, textarea, [data-session-title]')) continue
                   const text = (el.textContent || '').trim()
                   if (!isStaleText(text)) continue
                   let target = el
@@ -1303,7 +1303,18 @@
 
               void readState()
               const timer = setInterval(readState, 8000)
-              const onRefresh = () => { void readState() }
+              const onRefresh = ev => {
+                const detail = ev?.detail
+                if (
+                  detail
+                  && typeof detail === 'object'
+                  && (!detail.sessionId || detail.sessionId === sessionId)
+                  && detail.mode
+                ) {
+                  setMode(normalizeMode(detail.mode))
+                }
+                void readState()
+              }
               window.addEventListener('icode:bridge-state', onRefresh)
               window.addEventListener('icode:models-updated', onRefresh)
               return () => {
@@ -1689,6 +1700,7 @@
             tier <= 1 && h('button', {
               type: 'button',
               className: 'di-status',
+              'data-pending': pendingCount > 0 ? 'true' : undefined,
               'data-runtime': !pendingCount && !status ? '' : undefined,
               title: pendingCount ? tr('k0101') : status ? tr('k0103') : tr('k0104'),
               onClick: () => pendingCount

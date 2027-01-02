@@ -98,6 +98,25 @@ def _has_chat_binding(binding):
     )
 
 
+def _summarize_approval_args(args, limit=240):
+    if not isinstance(args, dict) or not args:
+        return ""
+    for key in ("command", "cmd", "path", "file_path", "target", "old_path", "new_path", "url", "pattern", "query"):
+        val = args.get(key)
+        if isinstance(val, str) and val.strip():
+            compact = " ".join(val.strip().split())
+            if len(compact) > limit:
+                compact = compact[: limit - 1] + "…"
+            return f"{key}: {compact}"
+    try:
+        raw = json.dumps(_json_safe(args), ensure_ascii=False)
+    except Exception:
+        return ""
+    if raw == "{}":
+        return ""
+    return raw if len(raw) <= limit else raw[: limit - 1] + "…"
+
+
 def _sandbox_meta():
     try:
         guard_mod = importlib.import_module("chrys.foundation.guard")
@@ -326,6 +345,8 @@ class NativeBridge:
             "agent": chat.preset,
             "mode": chat.mode,
         }
+        if getattr(chat, "custom_title", ""):
+            updates["customTitle"] = chat.custom_title
         merged = {**(existing or {}), **updates}
         changed = False
         if existing != merged:
@@ -393,6 +414,12 @@ class NativeBridge:
 
         self.pending_replies[(chat.id, req_id)] = (chat, event)
         chat.pending[req_id] = event
+        self.app.publish("$events", chat.pending_frame())
+        self.app.alert(
+            chat.host,
+            "ask_user" if isinstance(event, ev.QuestionToUser) else "approval_required",
+            sessionId=chat.id,
+        )
 
         if isinstance(event, ev.ApprovalRequest):
             verdict = chat.approvals.reviews.get(req_id) if chat.approvals else None
@@ -414,7 +441,10 @@ class NativeBridge:
                 reason_parts.append(event.intent_summary)
             if event.user_message:
                 reason_parts.append(event.user_message)
-            reason = "\n".join(reason_parts) or f"iCode tool approval: {event.tool_name}"
+            args_summary = _summarize_approval_args(event.args)
+            if args_summary and all(args_summary not in part for part in reason_parts):
+                reason_parts.append(f"iCode · {event.tool_name} ({args_summary})")
+            reason = "\n".join(reason_parts) or f"iCode · {event.tool_name}"
             emit({
                 "type": "approval-request",
                 "requestId": req_id,
@@ -462,9 +492,13 @@ class NativeBridge:
             return orig_dismiss(request_id)
 
         removed = self.pending_replies.pop((chat.id, request_id), None)
+        popped = False
         for key, ev_obj in list(chat.pending.items()):
             if key == request_id or getattr(ev_obj, "request_id", None) == request_id:
                 chat.pending.pop(key, None)
+                popped = True
+        if popped or removed is not None:
+            self.app.publish("$events", chat.pending_frame())
         if removed is not None:
             ev = _ev()
             kind = "question-dismiss" if isinstance(removed[1], ev.QuestionToUser) else "approval-dismiss"
@@ -479,6 +513,8 @@ class NativeBridge:
         ev_obj = chat.pending.pop(key, None)
         req_id = getattr(ev_obj, "request_id", key) if ev_obj is not None else key
         removed = self.pending_replies.pop((chat.id, req_id), None)
+        if ev_obj is not None or removed is not None:
+            self.app.publish("$events", chat.pending_frame())
         if removed is not None:
             ev = _ev()
             kind = "question-dismiss" if isinstance(removed[1], ev.QuestionToUser) else "approval-dismiss"
@@ -513,7 +549,45 @@ class NativeBridge:
             return None
         return await self.ensure_chat(session_id)
 
-    async def ensure_chat(self, session_id, *, cwd=None, model=None, agent=None, mode=None):
+    async def _apply_title(self, chat, title, *, custom=True):
+        cleaned = str(title or "").strip()[:140]
+        if not cleaned and not custom:
+            return None
+        if custom:
+            chat.custom_title = cleaned
+            if cleaned:
+                chat.title = cleaned
+        elif not chat.custom_title and cleaned:
+            chat.title = cleaned
+        meta = None
+        if chat.native_id:
+            try:
+                if custom:
+                    meta = await self.app.store.update_session_titles(chat.native_id, custom_title=cleaned)
+                elif not chat.custom_title:
+                    meta = await self.app.store.update_session_titles(chat.native_id, generated_title=cleaned)
+            except Exception as exc:
+                self.app.debug("update_session_titles failed:", type(exc).__name__, str(exc)[:160])
+            if meta is not None:
+                display = getattr(meta, "display_title", "") or cleaned
+                if display:
+                    chat.title = display
+                if chat.host is not None:
+                    try:
+                        ev = _ev()
+                        await chat.host.event_bus.publish(
+                            ev.SessionTitleUpdated(
+                                session_id=chat.native_id,
+                                title=cleaned,
+                                custom=bool(custom),
+                                display_title=display,
+                            )
+                        )
+                    except Exception:
+                        pass
+        return meta
+
+    async def ensure_chat(self, session_id, *, cwd=None, model=None, agent=None, mode=None, title=None, title_custom=False):
         if not isinstance(session_id, str) or not session_id.strip():
             raise ValueError("Missing sessionId")
         session_id = session_id.strip()
@@ -523,6 +597,7 @@ class NativeBridge:
         req_model = _normalize_model_id(self.app, model)
         req_agent = agent if isinstance(agent, str) and agent in self.app.agents else None
         req_mode = _normalize_mode(mode)
+        req_title = title.strip()[:140] if isinstance(title, str) and title.strip() else None
 
         async with self._bind_lock:
             chat = self.app.chats.get(session_id)
@@ -558,11 +633,24 @@ class NativeBridge:
                         chat.native_id = native_id
                         chat.blank = False
                         chat.loaded = False
+                bound_custom_title = binding.get("customTitle") if isinstance(binding.get("customTitle"), str) else ""
+                if title_custom and req_title:
+                    chat.custom_title = req_title
+                    chat.title = req_title
+                elif bound_custom_title and not chat.custom_title:
+                    chat.custom_title = bound_custom_title
+                    chat.title = bound_custom_title
+                elif req_title and not chat.title:
+                    chat.title = req_title
                 chat.mode = resolved_mode
                 self._ensure_workspace(session_id, chat.cwd)
                 self._install_chat_hooks(chat)
                 self.app.chats[session_id] = chat
                 self.persist_binding(chat)
+                if title_custom and req_title and chat.native_id:
+                    await self._apply_title(chat, req_title, custom=True)
+                elif req_title and not chat.custom_title and chat.native_id:
+                    await self._apply_title(chat, req_title, custom=False)
                 return chat
 
             # Existing chat in memory: ensure hooks & workspace mapping exist.
@@ -591,6 +679,11 @@ class NativeBridge:
                 chat.sync_choices(model=req_model)
             else:
                 chat.model = req_model
+        if req_title:
+            if title_custom and req_title != chat.custom_title:
+                await self._apply_title(chat, req_title, custom=True)
+            elif not title_custom and not chat.custom_title and req_title != chat.title:
+                await self._apply_title(chat, req_title, custom=False)
         self.persist_binding(chat)
         return chat
 
@@ -616,6 +709,8 @@ class NativeBridge:
             "model": chat.model,
             "agent": chat.preset,
             "mode": chat.mode,
+            "title": chat.title or "",
+            "customTitle": chat.custom_title or "",
             "agents": self.app.presets(),
             "models": [_model_entry(m) for m in self.app.models.values()],
             "running": bool(chat.running),
@@ -679,6 +774,13 @@ class NativeBridge:
             raw_cwd = req.get("cwd")
             if isinstance(raw_cwd, str) and raw_cwd.strip():
                 entry["cwd"] = raw_cwd
+            req_mode = _normalize_mode(req.get("mode"))
+            if req_mode:
+                entry["mode"] = req_mode
+                if chat is not None and not chat.running and chat.mode != req_mode:
+                    async with chat.lock:
+                        await chat.set_mode(req_mode)
+                        self.persist_binding(chat)
             if "lastDshModel" in req:
                 norm = _normalize_model_ref(req["lastDshModel"])
                 if norm is not None:
@@ -748,6 +850,8 @@ class NativeBridge:
                 model=req.get("model"),
                 agent=req.get("agent"),
                 mode=req.get("mode"),
+                title=req.get("title"),
+                title_custom=bool(req.get("titleCustom")),
             )
             return await self.state_snapshot(chat)
 
@@ -755,12 +859,15 @@ class NativeBridge:
             sid = req.get("sessionId")
             chat = await self.resolve_chat(sid) if sid else None
             if chat is None:
+                req_mode = _normalize_mode(req.get("mode"))
+                effective_mode = req_mode or self.app.new_chat_mode
                 return {
                     "sessionId": sid or "",
                     "bound": False,
                     "defaultModel": self.app.default_model,
                     "defaultAgent": self.app.default_agent,
-                    "defaultMode": self.app.new_chat_mode,
+                    "defaultMode": effective_mode,
+                    "mode": effective_mode,
                     "agents": self.app.presets(),
                     "models": [_model_entry(m) for m in self.app.models.values()],
                     **_sandbox_meta(),
@@ -776,7 +883,95 @@ class NativeBridge:
             async with chat.lock:
                 await chat.set_mode(mode)
                 self.persist_binding(chat)
+            self._emit_sse("icode/bridge-state", {"sessionId": chat.id, "mode": chat.mode})
             return await self.state_snapshot(chat)
+
+        if action == "setTitle":
+            session_id = str(req.get("sessionId") or "").strip()
+            if not session_id:
+                raise ValueError("Missing sessionId")
+            raw_title = req.get("title")
+            cleaned = str(raw_title or "").strip()[:140]
+            custom = req.get("custom") is not False
+            binding = self._binding(session_id, create=False)
+            chat = await self.resolve_chat(session_id)
+            if binding is not None or chat is not None:
+                entry = self._binding(session_id, create=True)
+                if custom:
+                    if cleaned:
+                        entry["customTitle"] = cleaned
+                    else:
+                        entry.pop("customTitle", None)
+                elif cleaned and not entry.get("customTitle"):
+                    entry["title"] = cleaned
+                self._save_spaces()
+            if chat is not None:
+                await self._apply_title(chat, cleaned, custom=custom)
+                self.persist_binding(chat)
+            return {
+                "ok": True,
+                "sessionId": session_id,
+                "title": cleaned,
+                "custom": custom,
+                "nativeId": chat.native_id if chat is not None else None,
+            }
+
+        if action == "setCwd":
+            session_id = str(req.get("sessionId") or "").strip()
+            raw_cwd = str(req.get("cwd") or "").strip()
+            if not session_id or not raw_cwd:
+                raise ValueError("Missing sessionId or cwd")
+            folder = Path(raw_cwd).expanduser().resolve()
+            if not folder.is_dir():
+                raise ValueError("目标目录不存在")
+            cwd_str = str(folder)
+            binding = self._binding(session_id, create=False)
+            chat = await self.resolve_chat(session_id)
+            if binding is not None:
+                binding["cwd"] = cwd_str
+                self._save_spaces()
+            if chat is not None and not chat.running:
+                try:
+                    same_dir = Path(chat.cwd).resolve() == folder
+                except OSError:
+                    same_dir = chat.cwd == cwd_str
+                if not same_dir:
+                    async with chat.lock:
+                        if chat.host or chat.native_id:
+                            await chat.move({"cwd": cwd_str, "confirm": True})
+                        else:
+                            chat.cwd = cwd_str
+                            self.app.spaces.mapping.pop(session_id, None)
+                            self._ensure_workspace(session_id, chat.cwd)
+                        self.persist_binding(chat)
+            return {"ok": True, "sessionId": session_id, "cwd": cwd_str}
+
+        if action == "unbind":
+            session_id = str(req.get("sessionId") or "").strip()
+            if not session_id:
+                return {"ok": True, "removed": False}
+            chat = self.app.chats.pop(session_id, None)
+            if chat is not None:
+                try:
+                    await chat.shutdown()
+                except Exception as exc:
+                    self.app.debug("bridge/unbind shutdown failed:", type(exc).__name__, str(exc)[:160])
+            spaces = self.app.spaces
+            changed = False
+            if session_id in self.bindings:
+                self.bindings.pop(session_id, None)
+                changed = True
+            for mapping in (spaces.mapping, spaces.tool_filters, spaces.feedback):
+                if session_id in mapping:
+                    mapping.pop(session_id, None)
+                    changed = True
+            for native_id, mapped_sid in list(spaces.aliases.items()):
+                if mapped_sid == session_id:
+                    spaces.aliases.pop(native_id, None)
+                    changed = True
+            if changed:
+                self._save_spaces()
+            return {"ok": True, "removed": True, "sessionId": session_id}
 
         if action == "setAgent":
             agent = req.get("agent")
@@ -851,6 +1046,7 @@ class NativeBridge:
         if chat.host is None:
             self.pending_replies.pop(key, None)
             chat.pending.pop(request_id, None)
+            self.app.publish("$events", chat.pending_frame())
             return
 
         ev = _ev()
@@ -869,6 +1065,7 @@ class NativeBridge:
                 )
                 self.pending_replies.pop(key, None)
                 chat.pending.pop(request_id, None)
+                self.app.publish("$events", chat.pending_frame())
                 if chat.approvals is not None and event.request_id in chat.approvals.active:
                     await chat.approvals.reply(reply)
                 else:
@@ -881,6 +1078,7 @@ class NativeBridge:
                 )
                 self.pending_replies.pop(key, None)
                 chat.pending.pop(request_id, None)
+                self.app.publish("$events", chat.pending_frame())
                 await chat.host.event_bus.publish(reply)
             elif isinstance(event, ev.QuestionToUser):
                 if cancelled:
@@ -894,6 +1092,7 @@ class NativeBridge:
                         reply = ev.AskUserResponse(**ids, answers=(), cancelled=True)
                 self.pending_replies.pop(key, None)
                 chat.pending.pop(request_id, None)
+                self.app.publish("$events", chat.pending_frame())
                 await chat.host.event_bus.publish(reply)
         except Exception as exc:
             self.app.debug("bridge-reply failure:", type(exc).__name__, str(exc)[:160])
@@ -971,6 +1170,8 @@ class NativeBridge:
                 model=req.get("model"),
                 agent=req.get("agent"),
                 mode=req.get("mode"),
+                title=req.get("title"),
+                title_custom=bool(req.get("titleCustom")),
             )
 
             # Hold chat.lock only during short setup, never across the streaming turn loop,
@@ -1008,6 +1209,12 @@ class NativeBridge:
 
                 await chat.start()
                 self._install_chat_hooks(chat)
+                raw_turn_title = req.get("title")
+                if isinstance(raw_turn_title, str) and raw_turn_title.strip() and chat.native_id:
+                    if req.get("titleCustom") is True:
+                        await self._apply_title(chat, raw_turn_title, custom=True)
+                    elif not chat.custom_title:
+                        await self._apply_title(chat, raw_turn_title, custom=False)
                 chat.blank = False
                 chat.updated = now()
                 self.persist_binding(chat)

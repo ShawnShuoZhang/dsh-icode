@@ -32,6 +32,7 @@ const scripts = ['i18n.js',
   'workflow-ui.js',
   'support-ui.js',
   'theme-ui.js',
+  'sidebar.js',
   'buddy.js',
 ]
 
@@ -369,6 +370,8 @@ export function apply(ctx, rawConfig = {}) {
         return turnBridge.setDefaultEngine(engine)
       },
       getContextStatus: (sessionId, agent) => turnBridge?.getContextStatus?.(sessionId, agent) ?? null,
+      resolveEffectiveMode: agent => turnBridge?.resolveEffectiveIcodeMode?.(agent),
+      syncIcodeModeToDsh: (sessionId, mode) => turnBridge?.syncIcodeModeToDsh?.(sessionId, mode),
       restartWorker: signal => restartWorker(signal),
     })
   })
@@ -494,7 +497,16 @@ export function apply(ctx, rawConfig = {}) {
               let state = null
               if (isIcode && args.includeState === true) {
                 try {
-                  state = await worker.call('bridge/state', { sessionId, ...(cwd ? { cwd } : {}) }, signal)
+                  const effectiveMode = agent ? turnBridge?.resolveEffectiveIcodeMode?.(agent) : undefined
+                  state = await worker.call(
+                    'bridge/state',
+                    {
+                      sessionId,
+                      ...(cwd ? { cwd } : {}),
+                      ...(effectiveMode ? { mode: effectiveMode } : {}),
+                    },
+                    signal,
+                  )
                 } catch {
                   state = null
                 }
@@ -549,7 +561,41 @@ export function apply(ctx, rawConfig = {}) {
               }
             }
           } else {
-            value = await worker.call(method, args, signal)
+            let forwardArgs = args
+            const targetSid = typeof args.sessionId === 'string' ? args.sessionId : ''
+            const targetAgent = targetSid ? ctx.get?.('agents')?.get?.(targetSid) : undefined
+            if (method === 'bridge/state' || method === 'bridge/bind') {
+              const extras = {}
+              if (forwardArgs.mode === undefined && targetAgent) {
+                const effectiveMode = turnBridge?.resolveEffectiveIcodeMode?.(targetAgent)
+                if (effectiveMode) extras.mode = effectiveMode
+              }
+              if (method === 'bridge/bind' && targetAgent) {
+                if (forwardArgs.title === undefined) {
+                  const dshTitle = turnBridge?.readDshTitle?.(targetAgent)
+                  if (dshTitle?.title) {
+                    extras.title = dshTitle.title
+                    extras.titleCustom = dshTitle.custom
+                  }
+                }
+                if (forwardArgs.model === undefined) {
+                  const curModel = targetAgent.model?.current?.()
+                  if (curModel?.provider === 'icode' && curModel.model) {
+                    extras.model = curModel.model
+                  }
+                }
+              }
+              if (Object.keys(extras).length > 0) {
+                forwardArgs = { ...forwardArgs, ...extras }
+              }
+            }
+            value = await worker.call(method, forwardArgs, signal)
+            if (method === 'bridge/setMode' && targetSid) {
+              const appliedMode = value?.mode || forwardArgs.mode
+              if (appliedMode) turnBridge?.syncIcodeModeToDsh?.(targetSid, appliedMode)
+            } else if (method === 'session/rename' && targetSid && typeof forwardArgs.title === 'string') {
+              turnBridge?.syncIcodeTitleToDsh?.(targetSid, forwardArgs.title)
+            }
             if (MODEL_MUTATING_METHODS.has(method)) {
               await refreshAdapter(ctx)
             }

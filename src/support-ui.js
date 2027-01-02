@@ -19,7 +19,9 @@
   }
   api.panel.alert=info=>{
     const {sessionId,flow,sound,popup,suppress,type}=info
-    if(suppress&&document.hasFocus()&&!document.hidden)return
+    const isActionPrompt=type==='approval_required'||type==='ask_user'
+    const viewingTarget=!flow&&(!sessionId||sessionId===api.current)&&!api.panel?.active?.()
+    if(suppress&&document.hasFocus()&&!document.hidden&&(!isActionPrompt||viewingTarget))return
     const labels={approval_required:tr('k1126'),ask_user:tr('k1127'),turn_complete:tr('k1128'),turn_error:tr('k1129')}
     const text=(flow?tr('k1130'):'iCode')+' · '+labels[type]
     if(popup){
@@ -38,10 +40,10 @@
           return
         }catch{ /* some WebViews do not implement Notification */ }
       }
-      if(api.selected()){
+      if(api.selected()||isActionPrompt){
         const notice=api.notice(text,true)
         notice.append(button(tr('k1131'),select))
-        setTimeout(()=>notice.remove(),5000)
+        setTimeout(()=>notice.remove(),isActionPrompt?8000:5000)
       }
     }
     // A short local alert is available after the browser permits audio.

@@ -79,9 +79,10 @@ async function ensureBound(ctx, worker, helpers, agent, signal) {
   }
   const cwd = resolveCwd(ctx, helpers, agent, dshSessionId)
   const model = resolveModel(helpers, agent, dshSessionId)
+  const mode = helpers?.resolveEffectiveMode?.(agent)
   const bound = await worker.call(
     'bridge/bind',
-    { sessionId: dshSessionId, cwd, ...(model ? { model } : {}) },
+    { sessionId: dshSessionId, cwd, ...(model ? { model } : {}), ...(mode ? { mode } : {}) },
     signal,
   )
   const sessionId =
@@ -819,6 +820,7 @@ export const ICODE_COMMAND_DEFINITIONS = Object.freeze([
       }
       const result = await worker.call('bridge/setMode', { sessionId: dshSessionId, mode }, signal)
       const effective = result?.mode || result?.approvalMode || result?.approval || mode
+      helpers?.syncIcodeModeToDsh?.(dshSessionId, effective)
       return { kind: 'success', text: `iCode approval mode set to: ${effective}` }
     },
   },

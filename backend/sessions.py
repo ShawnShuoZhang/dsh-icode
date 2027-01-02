@@ -370,13 +370,26 @@ class SessionActions:
         custom = title.strip()
         if len(custom) > 140:
             raise ValueError("标题最多 140 个字符。")
-        await self.history()
+        if self.native_id:
+            await self.history()
         meta = None
         if self.native_id:
             meta = await self.app.store.update_session_titles(self.native_id, custom_title=custom)
         self.custom_title = custom
         automatic = (meta.generated_title or summary_text(meta.title)) if meta else ""
         self.title = custom or automatic or None
+        if self.host and self.native_id:
+            try:
+                await self.host.event_bus.publish(
+                    ev.SessionTitleUpdated(
+                        session_id=self.native_id,
+                        title=custom,
+                        custom=bool(custom),
+                        display_title=self.title or custom,
+                    )
+                )
+            except Exception:
+                pass
         seq = self.event("session/title", {"title": self.title or "", "source": {"kind": "user" if custom else "fallback"}})
         self.project("title")
         return {"title": self.title, "seq": seq}
