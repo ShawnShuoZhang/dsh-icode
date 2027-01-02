@@ -12,12 +12,12 @@ on:
         default: ''
         type: string
       draft:
-        description: Save the GitHub Release as a draft instead of publishing immediately
+        description: Save the GitHub Release as a draft instead of publishing immediately (skips npm publish)
         required: false
         default: false
         type: boolean
       prerelease:
-        description: Prerelease flag (auto marks prerelease when version contains a hyphen, e.g. v0.3.1-rc.1)
+        description: Prerelease flag (auto marks prerelease when version contains a hyphen, e.g. v0.3.2-rc.1)
         required: false
         default: auto
         type: choice
@@ -25,6 +25,11 @@ on:
           - auto
           - 'true'
           - 'false'
+      publish_npm:
+        description: Publish the verified tarball to npmjs.org for DSH native update detection (auto-skipped when draft=true)
+        required: false
+        default: true
+        type: boolean
       native:
         description: Run Windows native acceptance before creating the Release (manual dispatch only)
         required: false
@@ -56,6 +61,8 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
       draft: ${{ steps.meta.outputs.draft }}
+      publish_npm: ${{ steps.meta.outputs.publish_npm }}
+      npm_tag: ${{ steps.meta.outputs.npm_tag }}
       zip_name: ${{ steps.meta.outputs.zip_name }}
       tgz_name: ${{ steps.meta.outputs.tgz_name }}
       sha256_name: ${{ steps.meta.outputs.sha256_name }}
@@ -77,13 +84,14 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_DRAFT: ${{ inputs.draft }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_PUBLISH_NPM: ${{ inputs.publish_npm }}
         run: |
           args=(resolve --event "$GITHUB_EVENT_NAME" --ref-name "$GITHUB_REF_NAME" --output "$GITHUB_OUTPUT")
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             if [ -n "$INPUT_TAG" ]; then
               args+=(--tag "$INPUT_TAG")
             fi
-            args+=(--draft "${INPUT_DRAFT:-false}" --prerelease "${INPUT_PRERELEASE:-auto}")
+            args+=(--draft "${INPUT_DRAFT:-false}" --prerelease "${INPUT_PRERELEASE:-auto}" --publish-npm "${INPUT_PUBLISH_NPM:-true}")
           fi
           node scripts/ci/release.mjs "${args[@]}"
 
@@ -221,7 +229,7 @@ jobs:
         run: node scripts/ci/verify.mjs --suite full --require-supported-node
 
   publish:
-    name: Publish GitHub Release
+    name: Publish to npm & GitHub Release
     needs: [prepare, offline, native-windows]
     if: >-
       always() &&
@@ -236,6 +244,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
     steps:
       - name: Checkout full history for changelog generation
         uses: actions/checkout@v4
@@ -260,11 +269,109 @@ jobs:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: node scripts/ci/release.mjs verify-artifacts --tag "$RELEASE_TAG"
 
+      - name: Preflight GitHub Release and remote tag state
+        id: preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          existing_release=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" | node -e "
+            const tag = process.env.RELEASE_TAG;
+            const list = JSON.parse(require('fs').readFileSync(0, 'utf8')).flat();
+            const hit = list.find(r => r.tag_name === tag);
+            if (hit) console.log(hit.html_url || String(hit.id));
+          ")
+          if [ -n "$existing_release" ]; then
+            echo "Release for ${RELEASE_TAG} already exists (${existing_release}); refusing to duplicate or overwrite." >&2
+            exit 1
+          fi
+
+          tag_mode="create"
+          ref_err=$(mktemp)
+          if ref_out=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" 2>"$ref_err"); then
+            obj_type=$(printf '%s' "$ref_out" | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); console.log(d.object?.type || '')")
+            obj_sha=$(printf '%s' "$ref_out" | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); console.log(d.object?.sha || '')")
+            for _ in 1 2 3 4 5; do
+              if [ "$obj_type" != "tag" ]; then
+                break
+              fi
+              tag_json=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${obj_sha}")
+              obj_type=$(printf '%s' "$tag_json" | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); console.log(d.object?.type || '')")
+              obj_sha=$(printf '%s' "$tag_json" | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); console.log(d.object?.sha || '')")
+            done
+            if [ "$obj_type" != "commit" ] || [ "$obj_sha" != "$GITHUB_SHA" ]; then
+              echo "Remote tag ${RELEASE_TAG} points to ${obj_type}:${obj_sha}, expected commit:${GITHUB_SHA}." >&2
+              exit 1
+            fi
+            tag_mode="verify"
+          elif ! grep -qiE '404|Not Found' "$ref_err"; then
+            cat "$ref_err" >&2
+            exit 1
+          fi
+          echo "tag_mode=${tag_mode}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish verified tarball to npm
+        id: npm
+        if: needs.prepare.outputs.publish_npm == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          PACKAGE_VERSION: ${{ needs.prepare.outputs.version }}
+          NPM_TAG: ${{ needs.prepare.outputs.npm_tag }}
+          TGZ_NAME: ${{ needs.prepare.outputs.tgz_name }}
+        run: |
+          tgz_path="./dist/${TGZ_NAME}"
+          local_sri=$(node -e "
+            const fs = require('fs'), crypto = require('crypto');
+            const digest = crypto.createHash('sha512').update(fs.readFileSync(process.argv[1])).digest('base64');
+            console.log('sha512-' + digest);
+          " "$tgz_path")
+
+          view_err=$(mktemp)
+          if remote_sri=$(npm view "dsh-icode@${PACKAGE_VERSION}" dist.integrity --registry https://registry.npmjs.org/ 2>"$view_err"); then
+            remote_sri=$(printf '%s' "$remote_sri" | tr -d '\r\n')
+            if [ -n "$remote_sri" ]; then
+              if [ "$remote_sri" != "$local_sri" ]; then
+                echo "dsh-icode@${PACKAGE_VERSION} already exists on npm with different integrity (${remote_sri} != ${local_sri})." >&2
+                exit 1
+              fi
+              echo "dsh-icode@${PACKAGE_VERSION} is already published on npm with matching integrity; continuing."
+              echo "status=published" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          elif ! grep -qiE 'E404|404 Not Found' "$view_err"; then
+            cat "$view_err" >&2
+            exit 1
+          fi
+
+          npmrc_tmp=""
+          cleanup() {
+            if [ -n "$npmrc_tmp" ] && [ -f "$npmrc_tmp" ]; then
+              rm -f "$npmrc_tmp"
+            fi
+          }
+          trap cleanup EXIT
+
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            npmrc_tmp="$RUNNER_TEMP/release-publish.npmrc"
+            printf 'registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$npmrc_tmp"
+            chmod 600 "$npmrc_tmp"
+            NPM_CONFIG_USERCONFIG="$npmrc_tmp" npm publish "$tgz_path" --access public --tag "$NPM_TAG" --provenance
+          else
+            echo "NPM_TOKEN secret is not set; attempting npm OIDC Trusted Publishing."
+            npm publish "$tgz_path" --registry https://registry.npmjs.org/ --access public --tag "$NPM_TAG" --provenance
+          fi
+
+          # Trigger best-effort npmmirror sync so DSH fallback registry sees the new version quickly.
+          curl -fsSL --max-time 15 -X PUT "https://registry-direct.npmmirror.com/dsh-icode/sync" >/dev/null 2>&1 || true
+          echo "status=published" >> "$GITHUB_OUTPUT"
+
       - name: Build release notes
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           NATIVE_RESULT: ${{ needs.native-windows.result }}
+          NPM_STATUS: ${{ steps.npm.outputs.status || 'skipped' }}
+          NPM_TAG: ${{ needs.prepare.outputs.npm_tag }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           prev_tag=$(git tag --list 'v*' --merged HEAD --sort=-v:refname | grep -Fxv "$RELEASE_TAG" | head -n 1 || true)
@@ -303,6 +410,8 @@ jobs:
             --tag "$RELEASE_TAG" \
             --sha "$GITHUB_SHA" \
             --native-status "$native_status" \
+            --npm-status "$NPM_STATUS" \
+            --npm-tag "$NPM_TAG" \
             --run-url "$RUN_URL" \
             --changes-file "$changes_file" \
             --out "$RUNNER_TEMP/release-notes.md"
@@ -311,46 +420,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          PACKAGE_VERSION: ${{ needs.prepare.outputs.version }}
           RELEASE_DRAFT: ${{ needs.prepare.outputs.draft }}
           RELEASE_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          NPM_STATUS: ${{ steps.npm.outputs.status || 'skipped' }}
+          NPM_TAG: ${{ needs.prepare.outputs.npm_tag }}
+          TAG_MODE: ${{ steps.preflight.outputs.tag_mode }}
           ZIP_NAME: ${{ needs.prepare.outputs.zip_name }}
           TGZ_NAME: ${{ needs.prepare.outputs.tgz_name }}
           SHA256_NAME: ${{ needs.prepare.outputs.sha256_name }}
         run: |
-          existing_release=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" | node -e "
-            const tag = process.env.RELEASE_TAG;
-            const list = JSON.parse(require('fs').readFileSync(0, 'utf8')).flat();
-            const hit = list.find(r => r.tag_name === tag);
-            if (hit) console.log(hit.html_url || String(hit.id));
-          ")
-          if [ -n "$existing_release" ]; then
-            echo "Release for ${RELEASE_TAG} already exists (${existing_release}); refusing to duplicate or overwrite." >&2
-            exit 1
-          fi
-
-          tag_mode="create"
-          ref_err=$(mktemp)
-          if ref_out=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" 2>"$ref_err"); then
-            obj_type=$(printf '%s' "$ref_out" | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); console.log(d.object?.type || '')")
-            obj_sha=$(printf '%s' "$ref_out" | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); console.log(d.object?.sha || '')")
-            for _ in 1 2 3 4 5; do
-              if [ "$obj_type" != "tag" ]; then
-                break
-              fi
-              tag_json=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${obj_sha}")
-              obj_type=$(printf '%s' "$tag_json" | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); console.log(d.object?.type || '')")
-              obj_sha=$(printf '%s' "$tag_json" | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); console.log(d.object?.sha || '')")
-            done
-            if [ "$obj_type" != "commit" ] || [ "$obj_sha" != "$GITHUB_SHA" ]; then
-              echo "Remote tag ${RELEASE_TAG} points to ${obj_type}:${obj_sha}, expected commit:${GITHUB_SHA}." >&2
-              exit 1
-            fi
-            tag_mode="verify"
-          elif ! grep -qiE '404|Not Found' "$ref_err"; then
-            cat "$ref_err" >&2
-            exit 1
-          fi
-
           release_args=(
             "$RELEASE_TAG"
             "dist/${ZIP_NAME}"
@@ -359,7 +438,7 @@ jobs:
             --title "dsh-icode ${RELEASE_TAG}"
             --notes-file "$RUNNER_TEMP/release-notes.md"
           )
-          if [ "$tag_mode" = "verify" ]; then
+          if [ "$TAG_MODE" = "verify" ]; then
             release_args+=(--verify-tag)
           else
             release_args+=(--target "$GITHUB_SHA")
@@ -377,7 +456,12 @@ jobs:
           {
             echo "## Release ${RELEASE_TAG}"
             echo ""
-            echo "- **URL**: ${release_url}"
+            echo "- **GitHub Release**: ${release_url}"
+            if [ "$NPM_STATUS" = "published" ]; then
+              echo "- **npm**: https://www.npmjs.com/package/dsh-icode/v/${PACKAGE_VERSION} (\`--tag ${NPM_TAG}\`)"
+            else
+              echo "- **npm**: skipped"
+            fi
             echo "- **Commit**: \`${GITHUB_SHA}\`"
             echo "- **Draft**: \`${RELEASE_DRAFT}\`"
             echo "- **Prerelease**: \`${RELEASE_PRERELEASE}\`"

@@ -1,6 +1,6 @@
 # iCode 入口和操作核对
 
-当前基线（2027-01-02）：iCode-TUI **0.43.0**、DSH Web **0.4.0-rc.2**（bundled CLI）、DSH Desktop **0.4.0-rc.2**、dsh-icode **0.3.1**、Windows x64、Node `^24.22.3 || >=26.13.1`。本页说明 iCode 能力在 DSH 界面中的入口及与原 TUI 的主要差异；完整功能见 [COVERAGE.md](COVERAGE.md)，操作说明见 [DETAIL.md](DETAIL.md)（[English](DETAIL.en.md)）。
+当前基线（2027-01-02）：iCode-TUI **0.43.0**、DSH Web **0.4.0-rc.2**（bundled CLI）、DSH Desktop **0.4.0-rc.2**、dsh-icode **0.3.2**、Windows x64、Node `^24.22.3 || >=26.13.1`。本页说明 iCode 能力在 DSH 界面中的入口及与原 TUI 的主要差异；完整功能见 [COVERAGE.md](COVERAGE.md)，操作说明见 [DETAIL.md](DETAIL.md)（[English](DETAIL.en.md)）。
 
 ## 当前状态先读
 

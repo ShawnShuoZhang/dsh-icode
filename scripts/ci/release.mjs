@@ -28,12 +28,15 @@ Options (resolve):
   --tag <vX.Y.Z>                          Explicit tag override (workflow_dispatch/local)
   --draft <true|false>                    Create draft release (default: false)
   --prerelease <auto|true|false>          Prerelease mode (default: auto)
+  --publish-npm <true|false>              Publish verified tarball to npm (default: true; forced false on draft)
   --output <path>                         Append key=value lines (e.g. $GITHUB_OUTPUT)
 
 Options (notes):
   --tag <vX.Y.Z>                          Release tag (defaults to v<package.json version>)
   --sha <commit>                          Verified commit SHA
   --native-status <passed|skipped>        Whether Windows native acceptance passed in this run
+  --npm-status <published|skipped>        Whether the package tarball was published to npm
+  --npm-tag <latest|next|...>             npm dist-tag used when published (default: latest)
   --run-url <url>                         Workflow run URL
   --changes-file <path>                   Optional Markdown changelog section to append
   --out <path>                            Write notes to file instead of stdout
@@ -65,6 +68,7 @@ export function resolveReleaseConfig({
   inputTag = '',
   inputDraft = false,
   inputPrerelease = 'auto',
+  inputPublishNpm = true,
 } = {}) {
   const {pkg} = checkManifest(root)
   const trigger = String(event || 'local').trim()
@@ -97,12 +101,20 @@ export function resolveReleaseConfig({
   else throw new UsageError(`--prerelease must be auto, true, or false (got "${inputPrerelease}")`)
 
   const draft = trigger === 'push' ? false : parseBool(inputDraft, 'draft')
+  const requestedNpm = trigger === 'push' ? true : parseBool(inputPublishNpm, 'publish-npm')
+  const publishNpm = draft ? false : requestedNpm
+  if (publishNpm && pkg.private === true) {
+    throw new Error('Cannot publish to npm while package.json has "private": true')
+  }
+  const npmTag = prerelease ? 'next' : 'latest'
   const base = `dsh-icode-${pkg.version}`
   return {
     tag: parsed.tag,
     version: pkg.version,
     prerelease,
     draft,
+    publish_npm: publishNpm,
+    npm_tag: npmTag,
     zip_name: `${base}.zip`,
     tgz_name: `${base}.tgz`,
     sha256_name: `${base}.sha256`,
@@ -173,6 +185,8 @@ export function formatReleaseNotes({
   tag = '',
   sha = '',
   nativeStatus = 'skipped',
+  npmStatus = 'skipped',
+  npmTag = 'latest',
   runUrl = '',
   changesText = '',
 } = {}) {
@@ -180,9 +194,18 @@ export function formatReleaseNotes({
   if (!['passed', 'skipped'].includes(normalizedNative)) {
     throw new UsageError(`--native-status must be passed or skipped (got "${nativeStatus}")`)
   }
+  const normalizedNpm = String(npmStatus || 'skipped').trim().toLowerCase()
+  if (!['published', 'skipped'].includes(normalizedNpm)) {
+    throw new UsageError(`--npm-status must be published or skipped (got "${npmStatus}")`)
+  }
+  const cleanNpmTag = String(npmTag || 'latest').trim()
+  if (!/^[A-Za-z0-9._-]+$/.test(cleanNpmTag)) {
+    throw new UsageError(`--npm-tag contains invalid characters: "${npmTag}"`)
+  }
   const info = verifyReleaseArtifacts({root, tag})
   const {pkg, assets} = info
   const shortSha = sha ? String(sha).trim().slice(0, 12) : ''
+  const npmUrl = `https://www.npmjs.com/package/${pkg.name}/v/${pkg.version}`
   const lines = [
     `## dsh-icode ${info.tag}`,
     '',
@@ -198,10 +221,22 @@ export function formatReleaseNotes({
     '',
     '### Quick Install (Windows x64)',
     '',
-    `1. Download \`${assets.zip.name}\` (and verify its SHA-256 against \`${assets.sha256.name}\`).`,
-    '2. Extract the archive to a stable directory separate from the DeepSeek Harness installation directory.',
-    '3. **DSH Desktop**: quit DeepSeek Harness completely, then double-click `start-desktop.cmd` (use `start-desktop.cmd install` / `remove` for install-only or uninstall).',
-    '4. **DSH Web**: double-click `start.cmd` (or run `.\\start.cmd --port 0` if the default port is in use).',
+  ]
+  if (normalizedNpm === 'published') {
+    lines.push(
+      `- **DSH Plugin Manager (recommended, native update detection)**: open **Plugins -> Add plugin** in DSH Desktop/Web and enter \`${pkg.name}\` (or run \`dsh plugin --profile desktop add ${pkg.name}\`). Future versions published to npm appear directly in the plugin page for one-click upgrade.`,
+      `- **npm package**: [\`${pkg.name}@${pkg.version}\`](${npmUrl}) (dist-tag \`${cleanNpmTag}\`)`,
+      `- **Offline ZIP**: download \`${assets.zip.name}\`, verify its SHA-256 against \`${assets.sha256.name}\`, extract to a separate folder, quit DeepSeek Harness completely, and run \`start-desktop.cmd\` (or \`start.cmd\` for Web).`,
+    )
+  } else {
+    lines.push(
+      `1. Download \`${assets.zip.name}\` (and verify its SHA-256 against \`${assets.sha256.name}\`).`,
+      '2. Extract the archive to a stable directory separate from the DeepSeek Harness installation directory.',
+      '3. **DSH Desktop**: quit DeepSeek Harness completely, then double-click `start-desktop.cmd` (use `start-desktop.cmd install` / `remove` for install-only or uninstall).',
+      '4. **DSH Web**: double-click `start.cmd` (or run `.\\start.cmd --port 0` if the default port is in use).',
+    )
+  }
+  lines.push(
     '',
     '### Release Assets & SHA-256',
     '',
@@ -214,11 +249,16 @@ export function formatReleaseNotes({
     '### Verification Summary',
     '',
     '- **Offline matrix** (`ubuntu-latest` / `windows-latest` × Node `24.22.3` / `26.13.1`): **PASS** (`verify.mjs --suite offline --require-supported-node`, including manifest/lockfile check, JS/Python syntax parse, core & CI unit tests, and two reproducible package builds).',
-  ]
+  )
   if (normalizedNative === 'passed') {
     lines.push('- **Windows native acceptance** (`verify.mjs --suite full --require-supported-node`): **PASS** in this release workflow run.')
   } else {
     lines.push('- **Windows native acceptance**: **Not run** in this release workflow (offline checks + reproducible packaging only; trigger `Release` or `CI` manually with `native=true` to run hosted Windows native acceptance).')
+  }
+  if (normalizedNpm === 'published') {
+    lines.push(`- **npm registry**: **Published** [\`${pkg.name}@${pkg.version}\`](${npmUrl}) (\`--tag ${cleanNpmTag}\`, exact verified \`.tgz\`).`)
+  } else {
+    lines.push('- **npm registry**: **Skipped** in this release workflow run.')
   }
   if (shortSha || runUrl) {
     const parts = []
@@ -242,9 +282,9 @@ export function parseCliArgs(argv) {
   }
   const flags = {}
   const allowed = {
-    resolve: new Set(['event', 'ref-name', 'tag', 'draft', 'prerelease', 'output']),
+    resolve: new Set(['event', 'ref-name', 'tag', 'draft', 'prerelease', 'publish-npm', 'output']),
     'verify-artifacts': new Set(['tag']),
-    notes: new Set(['tag', 'sha', 'native-status', 'run-url', 'changes-file', 'out']),
+    notes: new Set(['tag', 'sha', 'native-status', 'npm-status', 'npm-tag', 'run-url', 'changes-file', 'out']),
   }[command]
 
   for (let i = 0; i < rest.length; i++) {
@@ -290,6 +330,7 @@ export function run(argv, {root = ROOT, env = process.env} = {}) {
         inputTag: flags.tag ?? '',
         inputDraft: flags.draft ?? false,
         inputPrerelease: flags.prerelease ?? 'auto',
+        inputPublishNpm: flags['publish-npm'] ?? true,
       })
       const output = formatGithubOutputs(config)
       if (flags.output) appendFileSync(flags.output, output, 'utf8')
@@ -316,6 +357,8 @@ export function run(argv, {root = ROOT, env = process.env} = {}) {
         tag: flags.tag ?? '',
         sha: flags.sha ?? env.GITHUB_SHA ?? '',
         nativeStatus: flags['native-status'] ?? 'skipped',
+        npmStatus: flags['npm-status'] ?? 'skipped',
+        npmTag: flags['npm-tag'] ?? 'latest',
         runUrl: flags['run-url'] ?? '',
         changesText,
       })
